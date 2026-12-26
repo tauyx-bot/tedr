@@ -39,7 +39,11 @@ pub(super) struct Controls {
     agent: Agent,
     permission: Sandbox,
     menu: Option<Menu>,
-    models: HashMap<Agent, Field>,
+    pub(crate) agents: HashMap<String, String>,
+    pub(crate) models: HashMap<String, String>,
+    model_input: Option<Field>,
+    choices: Vec<String>,
+    machine: Option<String>,
     files: HashMap<DraftKey, Vec<Attachment>>,
     selected: Option<DraftKey>,
     input_watch: Option<(EntityId, Subscription)>,
@@ -77,7 +81,7 @@ fn allowed(state: &State, key: &DraftKey, cap: &str) -> bool {
         && state.current.as_ref().is_some_and(|s| {
             s.machine_id == key.0
                 && s.id == key.1
-                && !s.status.eq_ignore_ascii_case("blocked")
+                && (cap == "choose" || !s.status.eq_ignore_ascii_case("blocked"))
                 && s.capabilities.iter().any(|c| c == cap)
         })
 }
@@ -93,6 +97,7 @@ fn run_action(command: &str, cwd: &str) -> Option<Action> {
         return None;
     }
     Some(Action::Run {
+        images: vec![],
         argv,
         cwd: (!cwd.trim().is_empty()).then(|| cwd.trim().to_string()),
     })
@@ -185,7 +190,7 @@ impl Desk {
             .form
             .iter()
             .flat_map(|f| [&f.command, &f.cwd])
-            .chain(self.controls.models.values())
+            .chain(self.controls.model_input.iter())
             .find(|f| f.read(cx).focus.is_focused(w));
         if let Some(field) = settings {
             if !field.read(cx).is_composing()
@@ -236,8 +241,9 @@ impl Desk {
             return;
         }
         let text = self.controls.with_files(&key, input.read(cx).text());
-        if !text.trim().is_empty() {
-            self.start_action(key, Action::Send { text }, true, cx);
+        let images = self.controls.images(&key);
+        if !text.trim().is_empty() || !images.is_empty() {
+            self.start_action(key, Action::Send { text, images }, true, cx);
         }
     }
     pub(crate) fn resend(&mut self, text: String, cx: &mut Context<Self>) {
@@ -245,7 +251,15 @@ impl Desk {
             return;
         }
         if let Some(key) = current(&self.state) {
-            self.start_action(key, Action::Send { text }, false, cx);
+            self.start_action(
+                key,
+                Action::Send {
+                    text,
+                    images: vec![],
+                },
+                false,
+                cx,
+            );
         }
     }
     fn interrupt(&mut self, confirmed: bool, cx: &mut Context<Self>) {
@@ -282,6 +296,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) {
         let cap = match &action {
+            Action::Choose { .. } => "choose",
             Action::Send { .. } => "send",
             Action::Put { .. } => "put",
             Action::Interrupt { .. } => "interrupt",
@@ -311,7 +326,7 @@ impl Desk {
         self.controls.notice(
             &key,
             match cap {
-                "send" => "正在发送…",
+                "send" | "choose" => "正在发送…",
                 "put" => "正在上传…",
                 _ => "正在中断…",
             }

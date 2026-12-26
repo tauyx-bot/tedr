@@ -194,13 +194,12 @@ impl Desk {
                 ));
         } else if home {
             if self.controls.agent != Agent::Custom {
-                let label = self
-                    .controls
-                    .models
-                    .get(&self.controls.agent)
-                    .map(|f| f.read(cx).text().trim())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("选择模型");
+                let model = self.controls.model();
+                let label = if model.is_empty() {
+                    "选择模型"
+                } else {
+                    model.rsplit('/').next().unwrap_or(model)
+                };
                 row = row.child(self.chip("model-trigger", label.into(), None, Menu::Model, cx));
             }
             let custom = self.controls.agent == Agent::Custom
@@ -468,6 +467,49 @@ impl Desk {
             .children(self.attachment_strip(&key, cx))
             .child(self.composer_input(input))
             .child(self.toolbar(&key, cx));
+        let mut root = root;
+        if let Some(s) = &self.state.current {
+            if !s.summary.is_empty() {
+                root = root.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted))
+                        .child(s.summary.clone()),
+                );
+            }
+            if !s.actions.is_empty() {
+                let mut bar = div().flex().flex_wrap().gap_1().mb_1();
+                for (i, (choice, label)) in s.actions.iter().enumerate() {
+                    let choice = choice.clone();
+                    let key = key.clone();
+                    let id = format!("choice:{i}");
+                    let button = Button::new(SharedString::from(id.clone()))
+                        .compact()
+                        .label(label.clone())
+                        .disabled(self.controls.busy(&key))
+                        .on_click(cx.listener(move |desk, _, _, cx| {
+                            let Some(input) = desk.input.as_ref() else {
+                                return;
+                            };
+                            if input.read(cx).is_composing() {
+                                return;
+                            }
+                            let value = input.read(cx).text().to_owned();
+                            desk.start_action(
+                                key.clone(),
+                                Action::Choose {
+                                    choice: choice.clone(),
+                                    value,
+                                },
+                                false,
+                                cx,
+                            );
+                        }));
+                    bar = bar.child(self.composer_node(button, &id, "button", label, false));
+                }
+                root = root.child(bar);
+            }
+        }
         let mut root = root
             .children(self.queue_rows(&key))
             .children(self.notice(&key))

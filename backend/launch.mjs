@@ -92,7 +92,7 @@ async function main(){
     const session=process.env.HC_SESSION || 'default';
     const base=process.env.TEDR_HOME || join(process.env.LOCALAPPDATA || homedir(),'.tedr');
     const release=await readFile(join(root,'release.json'),'utf8').then(data=>JSON.parse(data).version,
-        err=>{if(err.code==='ENOENT') return 'dev'; throw err;});
+        async err=>{if(err.code==='ENOENT') return `dev-${(await stat(binary)).mtimeMs}`; throw err;});
     const {port,token}=await ensureBackend(session,base,{...process.env,TEDR_DESKTOP_CORE:session},release);
     const window=spawn(binary,[],{env:{...process.env,TEDR_HOME:base,TEDR_PORT:String(port),TEDR_TOKEN:token},stdio:'ignore',detached:true});
     await once(window,'spawn');

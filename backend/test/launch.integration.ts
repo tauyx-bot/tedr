@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { ensureBackend } from '../launch.mjs';
 import { connect } from 'node:net';
 import { createInterface } from 'node:readline';
-import { transport } from '../src/herdr.ts';
+import { CoreConnection } from '../src/core-client/index.ts';
 
 test('parallel launch and reuse; restart only the dedicated backend',async()=>{
     const temp=mkdtempDisposableSync(join(tmpdir(),'tedr-launch-'));
@@ -37,7 +37,7 @@ test('parallel launch and reuse; restart only the dedicated backend',async()=>{
     }
     cli('start');
     try {
-        const rpc=transport(session,env);
+        const core=await CoreConnection.open({env});
         writeFileSync(join(cwd,'worker.cjs'),`
             const fs=require('node:fs');
             let n=0;
@@ -48,7 +48,7 @@ test('parallel launch and reuse; restart only the dedicated backend',async()=>{
             setTimeout(()=>process.exit(),30000);`);
         execFileSync('hc',['run','--bg','--no-notify','--no-parent','--rm','--cwd',cwd,'--',process.execPath,'worker.cjs'],
             {cwd,env,windowsHide:true,timeout:5000});
-        const [terminal]=(await rpc('terminal.list',AbortSignal.timeout(5000))).terminals;
+        const [terminal]=(await core.list()).terminals;
         assert.ok(terminal.pid);
         async function progress(after:number){
             for(let i=0;i<40;i++){
@@ -85,7 +85,8 @@ test('parallel launch and reuse; restart only the dedicated backend',async()=>{
         assert.notEqual(next.pid,a.pid);
         assert.ok(next.token!==a.token);
         await progress(mid);
-        const [after]=(await rpc('terminal.list',AbortSignal.timeout(5000))).terminals;
+        const [after]=(await core.list()).terminals;
+        core.close();
         assert.equal(after.address,terminal.address);
         assert.equal(after.pid,terminal.pid);
         const peer=connect(next.port,'127.0.0.1');
@@ -96,7 +97,8 @@ test('parallel launch and reuse; restart only the dedicated backend',async()=>{
             let seen=false;
             for await(const line of lines){
                 const frame=JSON.parse(line);
-                if(frame.type==='snapshot' && frame.sessions.some(s=>s.id===`${frame.machines[0].id}/${terminal.address}`)){
+                if(frame.type==='snapshot' && frame.machines.some(m=>m.online)){
+                    assert.equal(frame.sessions.length,0);
                     seen=true;break;
                 }
             }

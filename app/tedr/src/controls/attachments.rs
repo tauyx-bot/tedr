@@ -10,10 +10,11 @@ mod tests {
         let first = ("machine".into(), "new:/one".into());
         let second = ("machine".into(), "new:/two".into());
         c.add_file(&first, "local.png".into(), "/remote/a b.png".into());
-        c.add_file(&first, "local.png".into(), "/remote/a b.png".into());
-        assert_eq!(c.with_files(&first, "draft"), "draft\n/remote/a b.png");
+        c.add_file(&first, "file.txt".into(), "/remote/a b.txt".into());
+        assert_eq!(c.images(&first).len(), 1);
+        assert_eq!(c.with_files(&first, "draft"), "draft\n/remote/a b.txt");
         assert_eq!(c.with_files(&second, "draft"), "draft");
-        assert_eq!(c.with_files(&first, ""), "/remote/a b.png");
+        assert_eq!(c.with_files(&first, ""), "/remote/a b.txt");
     }
 }
 
@@ -42,10 +43,22 @@ impl Attachment {
     }
 }
 impl Controls {
+    pub(super) fn images(&self, key: &DraftKey) -> Vec<(PathBuf, String)> {
+        self.files
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter(|f| f.photo())
+            .map(|f| (f.path.clone(), f.target.clone()))
+            .collect()
+    }
     pub(super) fn with_files(&self, key: &DraftKey, text: &str) -> String {
         let mut result = text.to_owned();
         if let Some(files) = self.files.get(key) {
             for file in files {
+                if file.photo() {
+                    continue;
+                }
                 if !result.is_empty() && !result.ends_with('\n') {
                     result.push('\n');
                 }
@@ -73,12 +86,6 @@ impl Desk {
     pub(super) fn can_attach(&self, key: &DraftKey) -> bool {
         if self.is_home() {
             online(&self.state, &key.0)
-                && self
-                    .state
-                    .data
-                    .machines
-                    .first()
-                    .is_some_and(|m| m.id == key.0)
         } else {
             allowed(&self.state, key, "put")
         }
@@ -120,7 +127,19 @@ impl Desk {
                         cx.notify();
                         return None;
                     }
-                    if desk.is_home() {
+                    if desk.is_home()
+                        && desk
+                            .state
+                            .data
+                            .machines
+                            .first()
+                            .is_some_and(|m| m.id == key.0)
+                    {
+                        if !path.is_file() {
+                            desk.controls.notice(&key, "附件不可用".into());
+                            cx.notify();
+                            return None;
+                        }
                         if let Some(target) = path.to_str() {
                             desk.controls.add_file(&key, path.clone(), target.into());
                         }
@@ -132,7 +151,7 @@ impl Desk {
                     cx.notify();
                     Some(Some(submit(
                         &key.0,
-                        Some(&key.1),
+                        (!desk.is_home()).then_some(key.1.as_str()),
                         Action::Put { path: path.clone() },
                     )))
                 }) else {

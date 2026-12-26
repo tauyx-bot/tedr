@@ -20,13 +20,27 @@ impl Desk {
             }
             match id {
                 "model-clear" | "model-apply" | "preview-close" => {
-                    if let Some(f) = desk.composer_model_input() {
+                    if id != "preview-close"
+                        && let Some(f) = desk.composer_model_input()
+                    {
                         if f.read(cx).is_composing() {
                             return;
                         }
-                        if id == "model-clear" {
-                            f.update(cx, |input, cx| input.clear(cx));
+                        let model = f.read(cx).text().trim().to_owned();
+                        let key = desk.controls.model_key();
+                        if id == "model-clear" || model.is_empty() {
+                            desk.controls.models.remove(&key);
+                        } else if model.starts_with('-')
+                            || model.contains(['\r', '\n', '\0'])
+                            || model.len() > 256
+                        {
+                            return;
+                        } else {
+                            desk.controls.models.insert(key, model);
                         }
+                        desk.controls.model_input = None;
+                        desk.state.touched = true;
+                        desk.save_preferences();
                     }
                     desk.controls.menu = None;
                     if let Some(input) = &desk.input {

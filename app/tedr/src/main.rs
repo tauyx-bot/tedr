@@ -253,7 +253,9 @@ impl Desk {
                     self.nav.collapsed = prefs.collapsed;
                     self.nav.projects = prefs.projects.clone();
                     self.nav.titles = prefs.titles.clone();
-                    self.state.project = prefs.project.clone();
+                    self.controls.agents = prefs.agents.clone();
+                    self.controls.models = prefs.models.clone();
+                    self.controls.reset_machine();
                 }
                 self.state.restore(prefs);
                 self.sync(cx);
@@ -289,6 +291,8 @@ impl Desk {
     fn save_preferences(&self) {
         if let Some(store) = &self.preferences {
             store.save_preferences(&tedr_protocol::drafts::Preferences {
+                agents: self.controls.agents.clone(),
+                models: self.controls.models.clone(),
                 projects: self.nav.projects.clone(),
                 titles: self.nav.titles.clone(),
                 collapsed: self.nav.collapsed,
@@ -325,6 +329,7 @@ impl Desk {
     fn sync(&mut self, cx: &mut Context<Self>) {
         self.sync_page();
         self.sync_controls();
+        self.controls.sync_machine(self.state.machine.as_deref());
         self.sync_chat(cx);
         let p = self.p;
         self.input = None;

@@ -1,35 +1,6 @@
 import { createServer, type Socket } from 'node:net';
-import { controls, type ControlRequest } from './controls.ts';
-import { open } from 'node:fs/promises';
-import { basename, dirname, isAbsolute } from 'node:path';
-import { diagnostic } from './diagnostics.ts';
-import type { TimelineEvent } from './timeline.ts';
-import { outbox, type OutboxItem } from './outbox.ts';
-
 export type Subscription = (options: {machineId:string;sessionId:string;latest:()=>Snapshot;
-    history:(onRequest:()=>void)=>void;
-    signal:AbortSignal;emit:(event:TimelineEvent)=>Promise<void>})=>Promise<void>;
-
-async function controlRequest(query: ControlRequest & { path?: string }, execute: ReturnType<typeof controls>) {
-    if (query?.type !== 'put') return execute(query);
-    if (!query.path || typeof query.path !== 'string' || !isAbsolute(query.path))
-        return {ok:false,error:'invalid_request'};
-    const file = await open(query.path, 'r');
-    try {
-        const stat = await file.stat();
-        if (!stat.isFile()) return {ok:false,error:'invalid_request'};
-        if (stat.size > 8 * 1024 ** 2) return {ok:false,error:'too_large'};
-        const bytes = Buffer.alloc(stat.size);
-        let offset = 0;
-        while (offset < bytes.length) {
-            const {bytesRead} = await file.read(bytes,offset,bytes.length-offset,offset);
-            if (!bytesRead) return {ok:false,error:'file_changed'};
-            offset += bytesRead;
-        }
-        return execute({type:'put', machineId:query.machineId, sessionId:query.sessionId,
-            requestId:query.requestId, name:basename(query.path), data:bytes.toString('base64')});
-    } finally { await file.close(); }
-}
+    history:(onRequest:()=>void)=>void;signal:AbortSignal;emit:(event:unknown)=>Promise<void>})=>Promise<void>;
 
 export type Snapshot = {
     type: 'snapshot';
@@ -39,39 +10,17 @@ export type Snapshot = {
 };
 
 export function gateway(token: string, initial: Snapshot, store?: ReturnType<typeof import('./drafts.ts').drafts>, session?:string,
-    simulate?: (request: ControlRequest) => Promise<unknown>,watch?:Subscription,
-    preferences?: ReturnType<typeof import('./drafts.ts').drafts>, queueFile?: string) {
+    dispatch?: (request:any) => Promise<unknown>, watch?:Subscription,
+    preferences?: ReturnType<typeof import('./drafts.ts').drafts>) {
     if (!token.trim()) throw new Error('TEDR_TOKEN required');
     const peers = new Set<Socket>();
     const sockets = new Set<Socket>();
     let current = JSON.stringify(initial) + '\n';
     let latest = initial;
-    const control = session ? controls(session,()=>latest) : undefined;
-    function delivery(item: OutboxItem, restore=false) {
-        const {machineId,sessionId,requestId,delivery}=item;
-        return JSON.stringify({type:'delivery',machineId,sessionId,requestId,delivery,
-            preview:item.text.slice(0,96),error:item.error,restore:restore?item.text:undefined})+'\n';
-    }
-    const queue=control && queueFile ? outbox({file:queueFile,latest:()=>latest,control,
-        onError:err=>diagnostic(dirname(queueFile),'outbox',err),
-        onChange:item=>{
-            const failed=item.delivery==='failed';
-            if (failed && store) void store([item.machineId,item.sessionId,item.text],true)
-                .catch(err=>diagnostic(dirname(queueFile),'outbox',err));
-            const frame=delivery(item,failed);
-            for(const peer of peers) {
-                if(peer.writableLength>8*1024**2) peer.destroy();
-                else peer.write(frame);
-            }
-        }}) : undefined;
-    if(queue && queueFile) void queue.catch(err=>diagnostic(dirname(queueFile),'outbox',err));
-    async function dispatch(request:ControlRequest & {path?:string}) {
-        if (!control) return simulate!(request);
-        if (!queue || request?.type!=='send') return controlRequest(request,control);
-        const target=latest.sessions.find(s=>s.machineId===request.machineId && s.id===request.sessionId);
-        if (!target?.capabilities.includes('send') || target.status==='blocked') return {ok:false,error:'blocked'};
-        const item=await (await queue).enqueue(request);
-        return {ok:true,type:'send',delivery:item.delivery,requestId:item.requestId};
+    const deliveries=new Map<string,any>();
+    function delivery(row:any) {
+        if(row.delivery==="queued") deliveries.set(row.requestId,row); else deliveries.delete(row.requestId);
+        for(const peer of peers) peer.write(JSON.stringify(row)+"\n");
     }
     const server = createServer(socket => {
         sockets.add(socket);
@@ -127,7 +76,7 @@ export function gateway(token: string, initial: Snapshot, store?: ReturnType<typ
                 });
                 socket.once('close',()=>stop.abort());
                 socket.write('{"type":"ready","version":2}\n');
-                const emit=async(event:TimelineEvent)=>{
+                const emit=async(event:unknown)=>{
                     if (!valid() || socket.destroyed) throw Error('inactive session');
                     const data=JSON.stringify(event)+'\n';
                     if (Buffer.byteLength(data)>16*1024**2) throw Error('oversized timeline');
@@ -138,7 +87,7 @@ export function gateway(token: string, initial: Snapshot, store?: ReturnType<typ
                 return;
             }
             if (hello.channel === 'control') {
-                if (!control && !simulate) return socket.destroy();
+                if (!dispatch) return socket.destroy();
                 socket.removeAllListeners('data');
                 socket.setTimeout(5000,()=>socket.destroy());
                 socket.write('{"type":"ready","version":2}\n');
@@ -179,17 +128,12 @@ export function gateway(token: string, initial: Snapshot, store?: ReturnType<typ
             if (hello.channel) return socket.destroy();
             peers.add(socket);
             socket.write('{"type":"ready","version":2}\n' + current);
-            if (queue) void queue.then(q=>{
-                if (!socket.destroyed) for(const row of q.list()) {
-                    if (row.delivery!=='confirmed') socket.write(delivery(row));
-                }
-            }).catch(()=>{});
+            for(const row of deliveries.values()) socket.write(JSON.stringify(row)+"\n");
         });
     });
     server.maxConnections = 64;
     function publish(snapshot: Snapshot) {
         latest=snapshot;
-        if(queue) void queue.then(q=>q.refresh()).catch(()=>{});
         const next = JSON.stringify(snapshot) + '\n';
         if (current === next) return;
         current = next;
@@ -198,5 +142,5 @@ export function gateway(token: string, initial: Snapshot, store?: ReturnType<typ
             else peer.write(next);
         }
     }
-    return { server, publish };
+    return { server, publish, delivery };
 }

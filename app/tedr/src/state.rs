@@ -104,6 +104,13 @@ impl State {
             self.font = prefs.font;
         }
         self.recent = prefs.recent.into_iter().take(64).collect();
+        if prefs.machine.is_some() {
+            self.machine = prefs.machine.clone();
+            self.project = prefs.project;
+            if self.data.machines.is_empty() {
+                return;
+            }
+        }
         self.select(prefs.machine.as_deref(), None);
     }
     pub fn apply(&mut self, update: Update) {
@@ -117,6 +124,13 @@ impl State {
                 self.link
             }
             Update::Snapshot(data) => {
+                if data.machines.is_empty() {
+                    self.data = data;
+                    self.sessions.clear();
+                    self.current = None;
+                    self.link = Link::Waiting;
+                    return;
+                }
                 let machine = self.machine.clone();
                 let old = self.current.take();
                 self.data = data;
@@ -144,6 +158,8 @@ mod tests {
                 .into(),
             sessions: [("a", "1"), ("a", "2"), ("b", "1")]
                 .map(|(machine, id)| Session {
+                    actions: vec![],
+                    summary: String::new(),
                     agent: "codex".into(),
                     time: String::new(),
                     machine_id: machine.into(),
@@ -174,6 +190,25 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(s.machine.as_deref(), Some("a"));
+    }
+    #[test]
+    fn restore_before_first_machine_snapshot() {
+        let mut s = State::new(
+            Snapshot {
+                machines: vec![],
+                sessions: vec![],
+            },
+            Link::Waiting,
+        );
+        s.restore(tedr_protocol::drafts::Preferences {
+            machine: Some("b".into()),
+            project: Some("/srv/project".into()),
+            ..Default::default()
+        });
+        s.apply(Update::Snapshot(fixture()));
+        assert_eq!(s.machine.as_deref(), Some("b"));
+        assert_eq!(s.project.as_deref(), Some("/srv/project"));
+        assert!(s.current.is_none());
     }
     #[test]
     fn scoped_selection() {

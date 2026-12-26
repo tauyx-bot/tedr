@@ -4,12 +4,8 @@ use super::{Agent, Sandbox, launch::launch};
 #[test]
 fn prompt_is_one_positional_argument_for_each_cli() {
     let prompt = "检查 'a b'\n$HOME; echo literal";
-    for (agent, bin) in [
-        (Agent::Codex, "codex"),
-        (Agent::Pi, "pi"),
-        (Agent::Cursor, "cursor-agent"),
-    ] {
-        let Some(Action::Run { argv, cwd }) = launch(
+    for (agent, bin) in [(Agent::Codex, "codex"), (Agent::Pi, "pi")] {
+        let Some(Action::Run { argv, cwd, .. }) = launch(
             agent,
             Sandbox::ReadOnly,
             "configured",
@@ -93,7 +89,7 @@ fn only_completed_upload_appends_the_returned_remote_path() {
 
 #[test]
 fn run_preserves_quoted_arguments_and_rejects_partial_commands() {
-    let Some(Action::Run { argv, cwd }) = run_action("fixture 'two words'", "") else {
+    let Some(Action::Run { argv, cwd, .. }) = run_action("fixture 'two words'", "") else {
         panic!("missing run action");
     };
     assert_eq!(argv, ["fixture", "two words"]);
@@ -101,4 +97,17 @@ fn run_preserves_quoted_arguments_and_rejects_partial_commands() {
     for command in ["", "fixture 'unfinished", "a\nb", "a\0b"] {
         assert!(run_action(command, "").is_none());
     }
+}
+#[test]
+fn separate_machine_models() {
+    let mut c = super::Controls::default();
+    c.agents.insert("a".into(), "pi".into());
+    c.sync_machine(Some("a"));
+    assert!(c.agent == super::Agent::Pi);
+    c.models.insert(c.model_key(), "provider/deepseek".into());
+    c.sync_machine(Some("b"));
+    assert!(c.agent == super::Agent::Codex);
+    assert_eq!(c.model(), "");
+    c.sync_machine(Some("a"));
+    assert_eq!(c.model(), "provider/deepseek");
 }

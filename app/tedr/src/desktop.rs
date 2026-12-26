@@ -23,7 +23,14 @@ impl Desk {
         self.sync(cx);
     }
     pub(super) fn sync_page(&mut self) {
-        if self.nav.home && self.state.project.is_none() {
+        if self.nav.home
+            && self.state.project.is_none()
+            && !self
+                .state
+                .machine
+                .as_ref()
+                .is_some_and(|m| self.controls.busy(&(m.clone(), "new:".into())))
+        {
             self.state.project = self
                 .state
                 .sessions

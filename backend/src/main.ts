@@ -3,8 +3,7 @@ import { gateway } from './server.ts';
 import { drafts } from './drafts.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { monitor, transport } from './herdr.ts';
-import { watchTimeline } from './timeline.ts';
+import { desktop } from './desktop.ts';
 import { diagnostic } from './diagnostics.ts';
 
 const port = Number(process.env.TEDR_PORT ?? 42871);
@@ -17,17 +16,18 @@ const root = process.env.TEDR_HOME || join(process.env.LOCALAPPDATA || homedir()
 process.on('uncaughtExceptionMonitor',error=>diagnostic(root,'backend',error));
 const store = drafts(join(root, demo ? 'demo-drafts.json' : 'drafts.json'));
 const session = demo ? undefined : process.env.HC_SESSION ?? 'tedr-isolated';
-const hc = session === undefined ? null : transport(session);
-const { server, publish } = gateway(process.env.TEDR_TOKEN ?? '', initial, store, session, undefined,
-    hc ? options=>watchTimeline({...options,request:hc,root,home:homedir()}) : undefined,
-    drafts(join(root, demo ? 'demo-preferences.json' : 'preferences.json')),join(root,'outbox.json'));
+const runtime=session?desktop(root,session):null;
+const gw=gateway(process.env.TEDR_TOKEN ?? '', initial, store, session,runtime?.dispatch,runtime?.watch,
+    drafts(join(root, demo ? 'demo-preferences.json' : 'preferences.json')));
+const {server}=gw;
 server.listen(port, '127.0.0.1', () => {
     const address=server.address();
     if (address && typeof address !== 'string') process.send?.({port:address.port,version:2});
-    if (hc) {
-        const stop = monitor(hc, publish);
-        server.once('close',()=>{stop();process.exit(0);});
-        process.once('SIGINT', () => process.exit());
-        process.once('SIGTERM', () => process.exit());
+    if (runtime) {
+        void runtime.start(gw);
+        const stop=()=>void runtime.close().finally(()=>process.exit());
+        server.once('close',stop);
+        process.once('SIGINT',stop);
+        process.once('SIGTERM',stop);
     }
 });

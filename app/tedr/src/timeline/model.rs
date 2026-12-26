@@ -94,7 +94,8 @@ impl Transcript {
     pub fn apply(&mut self, batch: Batch) {
         self.stale = batch.stale.then(|| {
             match batch.reason.as_deref() {
-                Some("no_agent_session") => "无法确定当前会话 ID",
+                Some("auth_required") => "Agent 需要登录，请完成身份验证",
+                Some("no_agent_session") => "无法确认 Agent 会话 ID，未读取其他会话的记录",
                 Some("record_not_found") => "尚未找到对应的聊天记录",
                 Some("machine_changed" | "association_changed") => "会话关联已变化",
                 Some("unknown_session") => "当前会话不可用",

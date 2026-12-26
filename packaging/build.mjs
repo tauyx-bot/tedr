@@ -35,9 +35,9 @@ export async function build(tag, source = repo, output = join(here, 'out')) {
         add('runtime/LICENSE', join(here, 'node-26.15.1.LICENSE'));
         for (const file of ['setup.mjs', 'setup.cmd', 'README.md']) add(file, join(here, file));
         for (const file of ['tedr.cmd', 'backend/launch.mjs', 'protocol/demo.json', 'THIRD_PARTY_NOTICES.md',
-            'app/THIRD_PARTY_NOTICES.md', 'backend/providers/UPSTREAM.md', 'backend/providers/TRANSCRIPT-LICENSE.txt',
+            'app/THIRD_PARTY_NOTICES.md', 'backend/UPSTREAM.md',
             'COMPONENTS.md']) add(file);
-        for (const dir of ['backend/src', 'backend/providers']) {
+        for (const dir of ['backend/src', ...['core-client','runtime','providers','protocol','storage','history'].map(d=>`backend/src/${d}`)]) {
             for (const file of readdirSync(join(source, dir)).sort()) {
                 if (file.endsWith('.ts') && !file.endsWith('.test.ts')) add(`${dir}/${file}`);
             }

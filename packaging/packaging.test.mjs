@@ -46,9 +46,9 @@ test('Windows ZIP and offline lifecycle without system Node or hc', async t => {
         appendFileSync(process.env.TEST_LOG, JSON.stringify([version, process.version, process.execPath])+'\\n');`);
     put('backend/test/secret.ts', 'excluded');
     put('backend/src/main.ts', 'throw Error("fixture only")');
-    put('backend/providers/mock.ts', 'export {};');
+    for(const d of ['core-client','runtime','providers','protocol','storage','history'])put(`backend/src/${d}/mock.ts`, 'export {};');
     for (const name of ['tedr.cmd', 'protocol/demo.json', 'THIRD_PARTY_NOTICES.md', 'app/THIRD_PARTY_NOTICES.md',
-        'backend/providers/TRANSCRIPT-LICENSE.txt', 'backend/providers/UPSTREAM.md', 'COMPONENTS.md']) {
+        'backend/UPSTREAM.md', 'COMPONENTS.md']) {
         mkdirSync(dirname(join(src, name)), { recursive: true });
         copyFileSync(join(repo, name), join(src, name));
     }

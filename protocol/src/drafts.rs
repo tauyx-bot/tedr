@@ -23,6 +23,8 @@ pub struct Project {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Default)]
 #[serde(default)]
 pub struct Preferences {
+    pub agents: std::collections::HashMap<String, String>,
+    pub models: std::collections::HashMap<String, String>,
     pub projects: Vec<Project>,
     pub home:bool,
     pub project:Option<String>,

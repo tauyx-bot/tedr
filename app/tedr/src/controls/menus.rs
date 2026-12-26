@@ -17,19 +17,46 @@ impl Desk {
             Some(menu)
         };
         if self.controls.menu == Some(Menu::Model) {
-            let agent = self.controls.agent;
-            if !self.controls.models.contains_key(&agent) {
-                let field = self.setup_field("模型 ID", cx);
-                self.controls.models.insert(agent, field);
+            let field = self.setup_field("模型 ID", cx);
+            field.update(cx, |input, cx| {
+                input.set_text_quiet(self.controls.model(), cx)
+            });
+            w.focus(&field.read(cx).focus.clone(), cx);
+            self.controls.choices.clear();
+            if self.controls.agent != Agent::Custom
+                && let Some(machine) = self.state.machine.as_deref()
+            {
+                let rx = submit(
+                    machine,
+                    None,
+                    Action::Models {
+                        provider: self.controls.agent.program().unwrap_or_default().into(),
+                    },
+                );
+                let id = field.entity_id();
+                cx.spawn(async move |this, cx| {
+                    if let Reply::Models(models) = receive(rx, cx).await {
+                        let _ = this.update(cx, |desk, cx| {
+                            if desk
+                                .controls
+                                .model_input
+                                .as_ref()
+                                .is_some_and(|f| f.entity_id() == id)
+                            {
+                                desk.controls.choices = models;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .detach();
             }
-            if let Some(field) = self.controls.models.get(&agent) {
-                w.focus(&field.read(cx).focus.clone(), cx);
-            }
+            self.controls.model_input = Some(field);
         }
         cx.notify();
     }
     pub(crate) fn composer_model_input(&self) -> Option<Field> {
-        self.controls.models.get(&self.controls.agent).cloned()
+        self.controls.model_input.clone()
     }
     fn option(
         &self,
@@ -68,7 +95,6 @@ impl Desk {
                 match id {
                     "agent-codex" => desk.choose_agent(Agent::Codex, w, cx),
                     "agent-pi" => desk.choose_agent(Agent::Pi, w, cx),
-                    "agent-cursor" => desk.choose_agent(Agent::Cursor, w, cx),
                     "agent-custom" | "advanced" => desk.choose_agent(Agent::Custom, w, cx),
                     "permission-default" => desk.controls.permission = Sandbox::Default,
                     "permission-read-only" => desk.controls.permission = Sandbox::ReadOnly,
@@ -96,12 +122,7 @@ impl Desk {
             .shadow_lg();
         match menu {
             Menu::Agent => {
-                for (id, agent) in [
-                    ("agent-codex", Agent::Codex),
-                    ("agent-pi", Agent::Pi),
-                    ("agent-cursor", Agent::Cursor),
-                    ("agent-custom", Agent::Custom),
-                ] {
+                for (id, agent) in [("agent-codex", Agent::Codex), ("agent-pi", Agent::Pi)] {
                     panel = panel.child(self.option(
                         id,
                         agent.label(),
@@ -131,15 +152,6 @@ impl Desk {
                     panel =
                         panel.child(self.option("put", "添加附件", Glyph::Paperclip, false, cx));
                 }
-                if self.is_home() {
-                    panel = panel.child(self.option(
-                        "advanced",
-                        "高级 · 自定义命令",
-                        Glyph::Settings2,
-                        false,
-                        cx,
-                    ));
-                }
             }
             Menu::Model => {
                 let field = self.composer_model_input()?;
@@ -154,6 +166,48 @@ impl Desk {
                             .child("模型"),
                     )
                     .child(self.form_field("model-input", &field))
+                    .children(
+                        self.controls
+                            .choices
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, name)| {
+                                name.to_lowercase()
+                                    .contains(&field.read(cx).text().trim().to_lowercase())
+                            })
+                            .take(5)
+                            .map(|(i, name)| {
+                                let value = name.clone();
+                                let id = format!("model-option:{i}");
+                                self.composer_node(
+                                    div()
+                                        .id(SharedString::from(id.clone()))
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .hover(move |d| d.bg(rgb(p.hover)))
+                                        .text_size(px(12.))
+                                        .child(name.clone())
+                                        .on_click(cx.listener(move |desk, _, w, cx| {
+                                            let key = desk.controls.model_key();
+                                            desk.controls.models.insert(key, value.clone());
+                                            desk.controls.menu = None;
+                                            desk.controls.model_input = None;
+                                            desk.state.touched = true;
+                                            desk.save_preferences();
+                                            if let Some(input) = &desk.input {
+                                                w.focus(&input.read(cx).focus.clone(), cx);
+                                            }
+                                            cx.notify();
+                                        })),
+                                    &id,
+                                    "button",
+                                    name,
+                                    false,
+                                )
+                            }),
+                    )
                     .child(
                         div()
                             .flex()

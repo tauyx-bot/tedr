@@ -1,6 +1,5 @@
 pub mod control;
 pub mod drafts;
-pub mod terminal;
 pub mod timeline;
 use serde::Deserialize;
 use std::{
@@ -28,6 +27,10 @@ pub struct Machine {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    #[serde(default)]
+    pub actions: Vec<(String,String)>,
+    #[serde(default)]
+    pub summary: String,
     #[serde(default)]
     pub agent: String,
     #[serde(default)]

@@ -21,12 +21,16 @@ use std::{
     rename_all_fields = "camelCase"
 )]
 pub enum Action {
+    Models { provider:String },
+    Choose { choice:String, value:String },
     Run {
+        images: Vec<(PathBuf,String)>,
         argv: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
     },
     Send {
+        images: Vec<(PathBuf,String)>,
         text: String,
     },
     Interrupt {
@@ -39,6 +43,7 @@ pub enum Action {
 
 #[derive(Debug, PartialEq)]
 pub enum Reply {
+    Models(Vec<String>),
     Queued,
     Started(String),
     Submitted,
@@ -59,6 +64,8 @@ fn decode(v: &Value) -> Reply {
         return Reply::Unconfirmed;
     }
     match v["type"].as_str() {
+        Some("choose") => Reply::Submitted,
+        Some("models") => Reply::Models(serde_json::from_value(v["models"].clone()).unwrap_or_default()),
         Some("run") => v["sessionId"]
             .as_str()
             .map(|s| Reply::Started(s.to_owned()))

@@ -5,7 +5,6 @@ pub(super) enum Agent {
     #[default]
     Codex,
     Pi,
-    Cursor,
     Custom,
 }
 
@@ -14,7 +13,6 @@ impl Agent {
         match self {
             Self::Codex => "Codex",
             Self::Pi => "Pi",
-            Self::Cursor => "Cursor",
             Self::Custom => "自定义命令",
         }
     }
@@ -22,7 +20,6 @@ impl Agent {
         match self {
             Self::Codex => Some("codex"),
             Self::Pi => Some("pi"),
-            Self::Cursor => Some("cursor-agent"),
             Self::Custom => None,
         }
     }
@@ -94,9 +91,42 @@ pub(super) fn launch(
         return None;
     }
     Some(Action::Run {
+        images: vec![],
         argv,
         cwd: cwd.map(str::to_owned),
     })
+}
+
+impl Controls {
+    pub(crate) fn reset_machine(&mut self) {
+        self.machine = None;
+    }
+    pub(crate) fn sync_machine(&mut self, machine: Option<&str>) {
+        if self.machine.as_deref() == machine {
+            return;
+        }
+        self.machine = machine.map(str::to_owned);
+        self.menu = None;
+        self.model_input = None;
+        self.permission = Sandbox::Default;
+        self.form = None;
+        self.agent = match machine.and_then(|m| self.agents.get(m)).map(String::as_str) {
+            Some("pi") => Agent::Pi,
+            _ => Agent::Codex,
+        };
+    }
+    pub(super) fn model_key(&self) -> String {
+        format!(
+            "{}:{}",
+            self.machine.as_deref().unwrap_or_default(),
+            self.agent.label()
+        )
+    }
+    pub(super) fn model(&self) -> &str {
+        self.models
+            .get(&self.model_key())
+            .map_or("", String::as_str)
+    }
 }
 
 impl Desk {
@@ -125,6 +155,11 @@ impl Desk {
 
     pub(super) fn choose_agent(&mut self, agent: Agent, w: &mut Window, cx: &mut Context<Self>) {
         self.controls.agent = agent;
+        if let (Some(machine), Some(program)) = (&self.state.machine, agent.program()) {
+            self.controls.agents.insert(machine.clone(), program.into());
+            self.state.touched = true;
+            self.save_preferences();
+        }
         self.controls.menu = None;
         if agent == Agent::Custom {
             if self.controls.form.is_none() {
@@ -162,9 +197,9 @@ impl Desk {
             .form
             .as_ref()
             .filter(|_| agent == Agent::Custom);
-        let model = self.controls.models.get(&agent);
+        let model = self.controls.model();
         if form.is_some_and(|f| f.command.read(cx).is_composing() || f.cwd.read(cx).is_composing())
-            || model.is_some_and(|f| f.read(cx).is_composing())
+            || self.controls.menu == Some(Menu::Model)
         {
             return;
         }
@@ -174,11 +209,15 @@ impl Desk {
             .filter(|s| !s.is_empty())
             .or(self.state.project.as_deref());
         let text = field.read(cx).text().to_owned();
-        let prompt = self.controls.with_files(&key, &text);
-        let Some(action) = launch(
+        let mut prompt = self.controls.with_files(&key, &text);
+        let photos = self.controls.images(&key);
+        if !photos.is_empty() && prompt.trim().is_empty() {
+            prompt = "请查看图片".into();
+        }
+        let Some(mut action) = launch(
             agent,
             self.controls.permission,
-            model.map_or("", |f| f.read(cx).text()),
+            model,
             custom,
             project,
             &prompt,
@@ -188,6 +227,9 @@ impl Desk {
             cx.notify();
             return;
         };
+        if let Action::Run { images, .. } = &mut action {
+            *images = photos;
+        }
         self.controls.menu = None;
         self.controls.pending.insert(key.clone());
         self.controls.notice(&key, "正在启动…".into());
