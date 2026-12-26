@@ -1,0 +1,203 @@
+use tedr_protocol::{Session, Snapshot, Update};
+
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub enum Link {
+    Demo,
+    Waiting,
+    Live,
+    Offline,
+    Incompatible,
+}
+
+pub struct State {
+    pub deliveries: Vec<tedr_protocol::Delivery>,
+    pub recent: Vec<(String, String)>,
+    pub project: Option<String>,
+    pub font: u8,
+    pub touched: bool,
+    pub data: Snapshot,
+    pub machine: Option<String>,
+    pub sessions: Vec<Session>,
+    pub current: Option<Session>,
+    pub link: Link,
+}
+
+impl State {
+    pub fn new(data: Snapshot, link: Link) -> Self {
+        let mut view = Self {
+            deliveries: Vec::new(),
+            recent: Vec::new(),
+            project: None,
+            font: 14,
+            touched: false,
+            data,
+            machine: None,
+            sessions: vec![],
+            current: None,
+            link,
+        };
+        view.select(None, None);
+        view
+    }
+    pub fn select(&mut self, machine: Option<&str>, session: Option<&str>) {
+        let before = self.machine.clone();
+        self.machine = self
+            .data
+            .machines
+            .iter()
+            .find(|m| Some(m.id.as_str()) == machine)
+            .or(self.data.machines.first())
+            .map(|m| m.id.clone());
+        if before != self.machine {
+            self.project = None;
+        }
+        self.sessions = self
+            .data
+            .sessions
+            .iter()
+            .filter(|s| Some(&s.machine_id) == self.machine.as_ref())
+            .cloned()
+            .collect();
+        self.sessions.sort_by_cached_key(|s| {
+            self.recent
+                .iter()
+                .position(|(m, id)| m == &s.machine_id && id == &s.id)
+                .unwrap_or(usize::MAX)
+        });
+        let eligible = |s: &&Session| self.project.as_ref().is_none_or(|path| &s.cwd == path);
+        self.current = self
+            .sessions
+            .iter()
+            .filter(eligible)
+            .find(|s| Some(s.id.as_str()) == session)
+            .or_else(|| self.sessions.iter().find(eligible))
+            .cloned();
+    }
+    pub fn choose(&mut self, machine: &str, session: Option<&str>, project: Option<String>) {
+        self.touched = true;
+        self.project = project;
+        self.select(Some(machine), session);
+        if let Some(s) = &self.current {
+            let key = (machine.to_string(), s.id.clone());
+            self.recent.retain(|v| v != &key);
+            self.recent.insert(0, key);
+            self.recent.truncate(64);
+        }
+    }
+    pub fn projects(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        for s in &self.sessions {
+            if !s.cwd.is_empty() && !paths.contains(&s.cwd) {
+                paths.push(s.cwd.clone());
+            }
+            if paths.len() == 64 {
+                break;
+            }
+        }
+        paths
+    }
+    pub fn restore(&mut self, prefs: tedr_protocol::drafts::Preferences) {
+        if self.touched {
+            return;
+        }
+        if (13..=18).contains(&prefs.font) {
+            self.font = prefs.font;
+        }
+        self.recent = prefs.recent.into_iter().take(64).collect();
+        self.select(prefs.machine.as_deref(), None);
+    }
+    pub fn apply(&mut self, update: Update) {
+        self.link = match update {
+            Update::Delivery(event) => {
+                self.deliveries.retain(|e| e.request_id != event.request_id);
+                if self.deliveries.len() >= 1024 {
+                    self.deliveries.remove(0);
+                }
+                self.deliveries.push(event);
+                self.link
+            }
+            Update::Snapshot(data) => {
+                let machine = self.machine.clone();
+                let old = self.current.take();
+                self.data = data;
+                self.select(machine.as_deref(), old.as_ref().map(|s| s.id.as_str()));
+                Link::Live
+            }
+            Update::Disconnected | Update::Restart => Link::Offline,
+            Update::Incompatible => Link::Incompatible,
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tedr_protocol::Machine;
+    fn fixture() -> Snapshot {
+        Snapshot {
+            machines: ["a", "b"]
+                .map(|id| Machine {
+                    id: id.into(),
+                    name: id.into(),
+                    online: true,
+                })
+                .into(),
+            sessions: [("a", "1"), ("a", "2"), ("b", "1")]
+                .map(|(machine, id)| Session {
+                    agent: "codex".into(),
+                    time: String::new(),
+                    machine_id: machine.into(),
+                    id: id.into(),
+                    title: machine.into(),
+                    status: String::new(),
+                    cwd: String::new(),
+                    capabilities: vec![],
+                })
+                .into(),
+        }
+    }
+    #[test]
+    fn project_selection_and_recency_are_machine_scoped() {
+        let mut data = fixture();
+        data.sessions[0].cwd = "one".into();
+        data.sessions[1].cwd = "two".into();
+        data.sessions[2].cwd = "two".into();
+        let mut s = State::new(data, Link::Live);
+        s.choose("a", None, Some("two".into()));
+        assert_eq!(s.current.as_ref().unwrap().id, "2");
+        s.choose("b", None, None);
+        assert_eq!(s.projects(), ["two"]);
+        s.choose("a", None, None);
+        assert_eq!(s.current.as_ref().unwrap().id, "2");
+        s.restore(tedr_protocol::drafts::Preferences {
+            machine: Some("b".into()),
+            ..Default::default()
+        });
+        assert_eq!(s.machine.as_deref(), Some("a"));
+    }
+    #[test]
+    fn scoped_selection() {
+        let mut s = State::new(fixture(), Link::Live);
+        s.select(Some("b"), Some("1"));
+        assert_eq!(s.current.as_ref().unwrap().title, "b");
+        assert_eq!(s.sessions.len(), 1);
+    }
+    #[test]
+    fn stale_then_recover() {
+        let mut s = State::new(fixture(), Link::Live);
+        s.select(Some("a"), Some("2"));
+        for u in [
+            Update::Disconnected,
+            Update::Incompatible,
+            Update::Snapshot(fixture()),
+        ] {
+            s.apply(u);
+            assert_eq!(s.current.as_ref().unwrap().id, "2");
+        }
+        assert_eq!(s.link, Link::Live);
+        let mut next = fixture();
+        next.sessions.clear();
+        s.apply(Update::Snapshot(next));
+        assert!(s.current.is_none());
+    }
+}

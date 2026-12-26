@@ -1,0 +1,18 @@
+[package]
+name = "multiline-input"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "src/sheprd_lib.rs"
+
+[dependencies]
+gpui.workspace = true
+unicode-bidi = "0.3"
+unicode-segmentation = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

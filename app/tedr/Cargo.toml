@@ -1,0 +1,21 @@
+[package]
+name = "tedr"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+automation = ["gpui_platform/test-support", "gpui/test-support", "dep:serde_json", "dep:image"]
+
+[dependencies]
+chat-list = { path = "../vendor/chat-list" }
+shlex = "2.0.1"
+serde_json = { version = "1", optional = true }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+gpui.workspace = true
+gpui-kit.workspace = true
+gpui_platform.workspace = true
+tedr-protocol = { path = "../../protocol" }
+tedr-theme = { path = "../tedr-theme" }
+multiline-input = { path = "../vendor/multiline-input" }

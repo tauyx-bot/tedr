@@ -1,0 +1,5 @@
+[
+  {"type":"timeline","reset":true,"stale":false,"entries":[{"id":"a","kind":"tool","name":"Shell","text":"node --test","callId":"check-1"}]},
+  {"type":"timeline","reset":false,"stale":true,"reason":"offline","entries":[]},
+  {"type":"timeline","reset":false,"stale":false,"entries":[{"id":"b","kind":"result","text":"passed","callId":"check-1"}]}
+]

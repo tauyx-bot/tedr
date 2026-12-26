@@ -1,0 +1,155 @@
+pub mod control;
+pub mod drafts;
+pub mod terminal;
+pub mod timeline;
+use serde::Deserialize;
+use std::{
+    env,
+    io::{BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, TcpStream},
+    sync::mpsc::{Receiver, SyncSender, sync_channel},
+    thread,
+    time::Duration,
+};
+
+#[derive(Clone, Debug, Deserialize, Default)]
+pub struct Snapshot {
+    pub machines: Vec<Machine>,
+    pub sessions: Vec<Session>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Session {
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub time: String,
+    pub id: String,
+    pub machine_id: String,
+    pub title: String,
+    pub status: String,
+    pub cwd: String,
+    pub capabilities: Vec<String>,
+}
+
+pub enum Update {
+    Delivery(Delivery),
+    Restart,
+    Snapshot(Snapshot),
+    Disconnected,
+    Incompatible,
+}
+
+#[derive(Clone,Debug,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct Delivery {
+    pub machine_id:String,
+    pub session_id:String,
+    pub request_id:String,
+    pub delivery:String,
+    pub preview:String,
+    pub restore:Option<String>,
+    pub error:Option<String>,
+}
+
+pub fn demo() -> Snapshot {
+    serde_json::from_str(include_str!("../demo.json")).unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Frame {
+    Delivery(Delivery),
+    Restart,
+    Ready { version: u32 },
+    Incompatible,
+    Snapshot(Snapshot),
+}
+
+fn frame(reader: &mut impl BufRead) -> Option<Frame> {
+    let mut bytes = Vec::new();
+    reader
+        .take(8 * 1024 * 1024)
+        .read_until(b'\n', &mut bytes)
+        .ok()?;
+    if bytes.last() != Some(&b'\n') {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn read_session(tx: &SyncSender<Update>, port: u16, token: &str) -> Option<()> {
+    let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).ok()?;
+    socket.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let hello = serde_json::json!({"type":"hello", "version":2, "token":token});
+    writeln!(socket, "{hello}").ok()?;
+    let mut reader = BufReader::new(socket);
+    match frame(&mut reader)? {
+        Frame::Ready { version: 2 } => (),
+        Frame::Ready { .. } | Frame::Incompatible => {
+            let _ = tx.send(Update::Incompatible);
+            return Some(());
+        }
+        Frame::Restart | Frame::Snapshot(_) | Frame::Delivery(_) => return None,
+    }
+    reader.get_ref().set_read_timeout(None).ok()?;
+    loop {
+        let snapshot = match frame(&mut reader)? {
+            Frame::Delivery(event)=>{
+                if tx.send(Update::Delivery(event)).is_err(){return Some(());}
+                continue;
+            }
+            Frame::Snapshot(snapshot) => snapshot,
+            Frame::Restart => {
+                let _ = tx.send(Update::Restart);
+                return Some(());
+            }
+            _ => return None,
+        };
+        if tx.send(Update::Snapshot(snapshot)).is_err() {
+            return Some(());
+        }
+    }
+}
+
+pub fn connect() -> Receiver<Update> {
+    let (tx, rx) = sync_channel(4);
+    thread::spawn(move || {
+        let port = env::var("TEDR_PORT").unwrap_or_else(|_| "42871".into());
+        let token = env::var("TEDR_TOKEN").unwrap_or_default();
+        let Ok(port) = port.parse::<u16>() else {
+            let _ = tx.send(Update::Disconnected);
+            return;
+        };
+        if token.trim().is_empty() {
+            let _ = tx.send(Update::Disconnected);
+            return;
+        }
+        while read_session(&tx, port, &token).is_none() {
+            if tx.send(Update::Disconnected).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_secs(2));
+        }
+    });
+    rx
+}
+
+#[test]
+fn demo_keeps_machine_scoped_ids() {
+    let snapshot = demo();
+    assert_eq!(snapshot.machines.len(), 3);
+    assert_eq!(snapshot.sessions[0].id, snapshot.sessions[1].id);
+    assert_ne!(
+        snapshot.sessions[0].machine_id,
+        snapshot.sessions[1].machine_id
+    );
+}

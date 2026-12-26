@@ -1,0 +1,240 @@
+mod actions;
+mod cards;
+mod sheprd_interaction;
+mod model;
+mod sheprd_pictures;
+mod sheprd_view;
+use crate::{Desk, Link};
+use gpui::*;
+use model::Transcript;
+use std::collections::HashSet;
+use std::time::Duration;
+use tedr_protocol::timeline::Timeline;
+
+#[derive(Default)]
+struct Display {
+    wrap: bool,
+    code: HashSet<String>,
+    menu: Option<SharedString>,
+    copied: Option<String>,
+}
+
+pub(crate) struct Bookmark {
+    key: (String, String),
+    anchor: Option<(SharedString, SharedString, usize, Pixels)>,
+    groups: HashSet<String>,
+    expanded: HashSet<String>,
+    display: Display,
+}
+
+pub(super) struct Chat {
+    display: Display,
+    restore: Option<Bookmark>,
+    #[cfg(feature = "automation")]
+    measure: (usize, f64),
+    reading: chat_list::Reading,
+    focus: FocusHandle,
+    pictures: sheprd_pictures::Pictures,
+    key: (String, String),
+    data: Transcript,
+    poll: Option<Task<()>>,
+    active: bool,
+}
+
+impl Desk {
+    fn remember_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(mut chat) = self.chat.take() else {
+            return;
+        };
+        chat.pictures.release(cx);
+        if !chat.data.loaded {
+            return;
+        }
+        let top = chat.data.feed.list.logical_scroll_top();
+        let anchor = chat
+            .data
+            .rows
+            .get(top.item_ix)
+            .filter(|_| !chat.data.feed.following())
+            .map(|row| {
+                (
+                    row.id.clone(),
+                    row.kind.clone(),
+                    (row.key.0 & 0xfffff) as usize,
+                    top.offset_in_item,
+                )
+            });
+        chat.display.menu = None;
+        chat.display.copied = None;
+        let cache = &mut self.rich.bookmarks;
+        cache.retain(|b| b.key != chat.key);
+        cache.push_back(Bookmark {
+            key: chat.key,
+            anchor,
+            groups: chat.data.groups,
+            expanded: chat.data.expanded,
+            display: chat.display,
+        });
+        if cache.len() > 32 {
+            cache.pop_front();
+        }
+    }
+    #[cfg(feature = "automation")]
+    pub(super) fn last_batch(&self) -> (usize, f64) {
+        self.chat.as_ref().map_or((0, 0.), |chat| chat.measure)
+    }
+    #[cfg(feature = "automation")]
+    pub(super) fn selected_text(&self) -> Option<String> {
+        self.chat.as_ref()?.reading.text()
+    }
+    #[cfg(feature = "automation")]
+    pub(super) fn timeline_rows(&self) -> usize {
+        self.chat.as_ref().map_or(0, |chat| chat.data.rows.len())
+    }
+
+    pub(super) fn sync_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = &self.state.current else {
+            self.remember_chat(cx);
+            return;
+        };
+        let key = (s.machine_id.clone(), s.id.clone());
+        let capable = s.capabilities.iter().any(|v| v == "timeline");
+        if self.chat.as_ref().is_some_and(|c| c.key != key) {
+            self.remember_chat(cx);
+        }
+        let online = self.state.link == Link::Live
+            && self
+                .state
+                .data
+                .machines
+                .iter()
+                .any(|m| m.id == key.0 && m.online);
+        if !online || !capable {
+            if let Some(chat) = &mut self.chat {
+                chat.poll = None;
+                chat.active = false;
+                chat.data.stale = Some(
+                    if online {
+                        "当前会话不再提供记录"
+                    } else {
+                        "连接中断，显示上次记录"
+                    }
+                    .into(),
+                );
+            }
+            return;
+        }
+        let cache = &mut self.rich.bookmarks;
+        let chat = self.chat.get_or_insert_with(|| Chat {
+            restore: cache
+                .iter()
+                .position(|b| b.key == key)
+                .and_then(|i| cache.remove(i)),
+            display: Default::default(),
+            #[cfg(feature = "automation")]
+            measure: (0, 0.),
+            focus: cx.focus_handle(),
+            reading: Default::default(),
+            pictures: Default::default(),
+            key: key.clone(),
+            data: Default::default(),
+            poll: None,
+            active: false,
+        });
+        if chat.active {
+            return;
+        }
+        chat.active = true;
+        let stream = Timeline::open(&key.0, &key.1);
+        chat.poll = Some(cx.spawn(async move |this, cx| {
+            let mut loading_history = false;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(32))
+                    .await;
+                let batch = stream.poll();
+                if !matches!(
+                    this.update(cx, |desk, cx| {
+                        let Some(chat) = desk.chat.as_mut().filter(|c| c.key == key && c.active)
+                        else {
+                            return false;
+                        };
+                        if let Some(batch) = batch {
+                            #[cfg(feature = "automation")]
+                            let measure = (
+                                batch.entries.iter().map(|entry| entry.text.len()).sum(),
+                                std::time::Instant::now(),
+                            );
+                            if batch.reset || batch.prepend || batch.stale {
+                                loading_history = false;
+                            }
+                            if let Some(mark) = chat.restore.as_mut() {
+                                chat.data.groups.clone_from(&mark.groups);
+                                chat.data.expanded.clone_from(&mark.expanded);
+                            }
+                            chat.data.apply(batch);
+                            if chat.data.loaded
+                                && let Some(mut mark) = chat.restore.take()
+                            {
+                                chat.display = std::mem::take(&mut mark.display);
+                                if let Some((id, kind, part, offset)) = &mark.anchor {
+                                    if let Some(item_ix) = chat.data.rows.iter().position(|r| {
+                                        r.id == *id
+                                            && r.kind == *kind
+                                            && (r.key.0 & 0xfffff) as usize == *part
+                                    }) {
+                                        chat.data.feed.hold();
+                                        chat.data.feed.list.scroll_to(ListOffset {
+                                            item_ix,
+                                            offset_in_item: *offset,
+                                        });
+                                    } else if chat.data.has_more
+                                        && chat.data.stale.is_none()
+                                        && stream.history()
+                                    {
+                                        loading_history = true;
+                                        mark.display = std::mem::take(&mut chat.display);
+                                        chat.restore = Some(mark);
+                                    }
+                                }
+                            }
+                            chat.sync_reading(&desk.rich);
+                            chat.pictures.retain(&chat.data, cx);
+                            #[cfg(feature = "automation")]
+                            {
+                                chat.measure =
+                                    (measure.0, measure.1.elapsed().as_secs_f64() * 1000.);
+                            }
+                            cx.notify();
+                        } else if !loading_history
+                            && chat.data.has_more
+                            && chat.data.stale.is_none()
+                            && !chat.data.feed.following()
+                            && chat.data.feed.list.logical_scroll_top().item_ix < 12
+                        {
+                            loading_history = stream.history();
+                        }
+                        chat.load_picture(cx);
+                        true
+                    }),
+                    Ok(true)
+                ) {
+                    break;
+                }
+            }
+        }));
+    }
+    fn retry_chat(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self
+            .chat
+            .as_mut()
+            .filter(|c| c.active && c.data.stale.is_some())
+        {
+            chat.poll = None;
+            chat.active = false;
+            chat.data.stale = None;
+            self.sync_chat(cx);
+            cx.notify();
+        }
+    }
+}

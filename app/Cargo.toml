@@ -1,0 +1,8 @@
+[workspace]
+resolver = "3"
+members = ["tedr", "tedr-theme", "vendor/multiline-input", "vendor/chat-list"]
+
+[workspace.dependencies]
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }

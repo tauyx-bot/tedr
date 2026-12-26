@@ -1,0 +1,399 @@
+#![cfg_attr(
+    all(windows, not(feature = "automation")),
+    windows_subsystem = "windows"
+)]
+
+#[cfg(feature = "automation")]
+mod automation;
+mod controls;
+mod desktop;
+mod drafts;
+mod rich;
+mod sidebar;
+mod state;
+mod timeline;
+use drafts::{Key as DraftKey, Restore};
+use gpui::*;
+use multiline_input::{Changed, FontConfig, MultilineInput, Theme};
+use state::{Link, State};
+use std::{collections::HashMap, sync::mpsc::TryRecvError, time::Duration};
+use tedr_protocol::drafts::Drafts;
+use tedr_protocol::{Session, Snapshot, Update};
+use tedr_theme::{self as ui, Palette};
+
+fn main() {
+    #[cfg(not(feature = "automation"))]
+    let _instance = {
+        let path = std::env::temp_dir().join("tedr-desktop.lock");
+        let Ok(file) = std::fs::File::options().create(true).write(true).open(path) else {
+            return;
+        };
+        if file.try_lock().is_err() {
+            return;
+        }
+        file
+    };
+    #[cfg(feature = "automation")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--compare-png")) {
+        if let Err(error) = automation::compare_png() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let auto = cfg!(feature = "automation");
+    if !auto && std::env::args_os().any(|arg| arg == "--automation") {
+        return;
+    }
+    let demo = !auto && std::env::args_os().any(|arg| arg == "--demo");
+    gpui_platform::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            let bounds = Bounds::centered(
+                None,
+                if auto {
+                    size(px(1280.), px(788.))
+                } else {
+                    size(px(1200.), px(780.))
+                },
+                cx,
+            );
+            let mut options = WindowOptions {
+                show: !auto,
+                focus: !auto,
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(if auto {
+                    bounds.size
+                } else {
+                    size(px(700.), px(460.))
+                }),
+                ..Default::default()
+            };
+            if auto && cfg!(windows) {
+                // GPUI maps Dialog without a resizing frame to WS_POPUP on Windows.
+                options.kind = WindowKind::Dialog;
+                options.titlebar = None;
+                options.is_resizable = false;
+                options.is_minimizable = false;
+            }
+            let opening = cx.open_window(options, move |window, cx| {
+                window.set_window_title("tedr");
+                let palette = match cx.window_appearance() {
+                    WindowAppearance::Light | WindowAppearance::VibrantLight => ui::LIGHT,
+                    _ => ui::DARK,
+                };
+                let desk = cx.new(|cx| Desk::new(demo, if auto { ui::LIGHT } else { palette }, cx));
+                #[cfg(feature = "automation")]
+                if auto {
+                    desk.update(cx, |d, _| d.layout = Some(Default::default()));
+                }
+                desk
+            });
+            cx.spawn(async move |cx| match opening.await {
+                Ok(handle) if auto => {
+                    #[cfg(feature = "automation")]
+                    automation::run(handle.into(), cx).await;
+                    #[cfg(not(feature = "automation"))]
+                    let _ = handle;
+                }
+                Ok(_) => cx.update(|cx| cx.activate(true)),
+                Err(err) => {
+                    eprintln!("窗口创建失败: {err}");
+                    cx.update(|cx| cx.quit())
+                }
+            })
+            .detach();
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+        });
+}
+
+struct Desk {
+    nav: sidebar::Navigation,
+    preferences: Option<Drafts>,
+    preference_error: bool,
+    rich: rich::Cache,
+    chat: Option<timeline::Chat>,
+    controls: controls::Controls,
+    #[cfg(feature = "automation")]
+    layout: Option<automation::Layout>,
+    state: State,
+    p: Palette,
+    drafts: HashMap<DraftKey, Entity<MultilineInput>>,
+    store: Option<Drafts>,
+    restore: Restore,
+    input: Option<Entity<MultilineInput>>,
+}
+impl Desk {
+    fn new(demo: bool, p: Palette, cx: &mut Context<Self>) -> Self {
+        let state = if demo {
+            State::new(tedr_protocol::demo(), Link::Demo)
+        } else {
+            // connect starts the protocol's own socket worker. Never wait on the UI thread.
+            let rx = tedr_protocol::connect();
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(40))
+                        .await;
+                    let mut batch = Vec::new();
+                    let mut closed = false;
+                    for _ in 0..8 {
+                        match rx.try_recv() {
+                            Ok(u) => batch.push(u),
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Disconnected) => {
+                                closed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!batch.is_empty() || closed)
+                        && this
+                            .update(cx, |desk, cx| {
+                                for update in batch {
+                                    if matches!(update, Update::Restart) {
+                                        cx.quit();
+                                        return;
+                                    }
+                                    desk.state.apply(update);
+                                }
+                                if closed && desk.state.link != Link::Incompatible {
+                                    desk.state.apply(Update::Disconnected);
+                                }
+                                desk.sync(cx);
+                            })
+                            .is_err()
+                    {
+                        break;
+                    }
+                    if closed || this.upgrade().is_none() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            State::new(
+                Snapshot {
+                    machines: vec![],
+                    sessions: vec![],
+                },
+                Link::Waiting,
+            )
+        };
+        let store = drafts::backend(demo, Drafts::open);
+        if store.is_some() {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(80))
+                        .await;
+                    if this.update(cx, |desk, cx| desk.poll_drafts(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        let mut desk = Self {
+            nav: Default::default(),
+            preferences: drafts::backend(demo, Drafts::preferences),
+            preference_error: false,
+            rich: Default::default(),
+            chat: None,
+            controls: Default::default(),
+            #[cfg(feature = "automation")]
+            layout: None,
+            store,
+            restore: Restore::default(),
+            state,
+            p,
+            drafts: HashMap::new(),
+            input: None,
+        };
+        Self::start_rich(cx);
+        desk.sync(cx);
+        desk
+    }
+    fn poll_drafts(&mut self, cx: &mut Context<Self>) {
+        for item in &mut self.state.deliveries {
+            if item.restore.is_none() {
+                continue;
+            }
+            let key = (item.machine_id.clone(), item.session_id.clone());
+            let Some(field) = self.drafts.get(&key) else {
+                continue;
+            };
+            if field.read(cx).is_composing() {
+                continue;
+            }
+            if let Some(mut text) = item.restore.take() {
+                let current = field.read(cx).text();
+                if !current.is_empty() {
+                    text.push('\n');
+                    text.push_str(current);
+                }
+                field.update(cx, |input, cx| {
+                    input.rewrite(&text, text.len()..text.len(), cx)
+                });
+            }
+        }
+        if !self.state.data.machines.is_empty()
+            && let Some(result) = self.preferences.as_ref().and_then(Drafts::poll_preferences)
+        {
+            self.preference_error = result.is_err();
+            if let Ok(prefs) = result {
+                if !self.state.touched {
+                    self.nav.home = prefs.home || prefs.recent.is_empty();
+                    self.nav.collapsed = prefs.collapsed;
+                    self.nav.projects = prefs.projects.clone();
+                    self.nav.titles = prefs.titles.clone();
+                    self.state.project = prefs.project.clone();
+                }
+                self.state.restore(prefs);
+                self.sync(cx);
+                self.update_font(cx);
+            }
+            cx.notify();
+        }
+        let Some(result) = self.store.as_ref().and_then(Drafts::poll) else {
+            return;
+        };
+        match result {
+            Ok(rows) => {
+                self.restore.load(rows);
+                for (key, field) in &self.drafts {
+                    if let Some(text) = self.restore.take(key) {
+                        Self::restore_field(field, &text, cx);
+                    }
+                }
+            }
+            Err(_) => self.restore.failed = true,
+        }
+        cx.notify();
+    }
+
+    fn restore_field(field: &Entity<MultilineInput>, text: &str, cx: &mut Context<Self>) {
+        field.update(cx, |input, cx| {
+            if input.text().is_empty() && !input.is_composing() {
+                input.set_text_quiet(text, cx);
+            }
+        });
+    }
+
+    fn save_preferences(&self) {
+        if let Some(store) = &self.preferences {
+            store.save_preferences(&tedr_protocol::drafts::Preferences {
+                projects: self.nav.projects.clone(),
+                titles: self.nav.titles.clone(),
+                collapsed: self.nav.collapsed,
+                home: self.is_home(),
+                project: self.state.project.clone(),
+                machine: self.state.machine.clone(),
+                recent: self.state.recent.clone(),
+                font: self.state.font,
+            });
+        }
+    }
+    fn update_font(&mut self, cx: &mut Context<Self>) {
+        let p = self.p;
+        let size = f32::from(self.state.font);
+        for input in self.drafts.values() {
+            input.update(cx, |field, cx| {
+                field.set_appearance(
+                    FontConfig {
+                        size,
+                        height: ui::LINE * size / ui::BODY,
+                    },
+                    Theme {
+                        foreground: p.text,
+                        muted: p.muted,
+                        active: p.selected,
+                        cursor: p.accent,
+                    },
+                    cx,
+                )
+            });
+        }
+        cx.notify();
+    }
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        self.sync_page();
+        self.sync_controls();
+        self.sync_chat(cx);
+        let p = self.p;
+        self.input = None;
+        let key = self
+            .state
+            .current
+            .as_ref()
+            .map(|s| (s.machine_id.clone(), s.id.clone()))
+            .or_else(|| {
+                self.state.machine.clone().map(|m| {
+                    (
+                        m,
+                        format!("new:{}", self.state.project.as_deref().unwrap_or_default()),
+                    )
+                })
+            });
+        if let Some(key) = key {
+            if self.drafts.len() >= 64
+                && !self.drafts.contains_key(&key)
+                && (self.store.is_none() || self.restore.loaded)
+            {
+                self.drafts
+                    .retain(|key, e| self.controls.busy(key) || !e.read(cx).text().is_empty());
+            }
+            if self.drafts.len() < 64 || self.drafts.contains_key(&key) {
+                let created = !self.drafts.contains_key(&key);
+                self.input = Some(
+                    self.drafts
+                        .entry(key.clone())
+                        .or_insert_with(|| {
+                            cx.new(|cx| {
+                                let mut input = MultilineInput::new(cx);
+                                input.reset_history(true);
+                                input.set_placeholder_with(|| "发消息或创建任务...".into(), cx);
+                                input.set_appearance(
+                                    FontConfig {
+                                        size: f32::from(self.state.font),
+                                        height: ui::LINE * f32::from(self.state.font) / ui::BODY,
+                                    },
+                                    Theme {
+                                        foreground: p.text,
+                                        muted: p.muted,
+                                        active: p.selected,
+                                        cursor: p.accent,
+                                    },
+                                    cx,
+                                );
+                                input
+                            })
+                        })
+                        .clone(),
+                );
+                if created
+                    && self.store.is_some()
+                    && let Some(field) = &self.input
+                {
+                    if let Some(text) = self.restore.take(&key) {
+                        Self::restore_field(field, &text, cx);
+                    }
+                    cx.subscribe(field, move |desk, field, _: &Changed, cx| {
+                        desk.restore.edit(&key);
+                        if let Some(store) = &desk.store {
+                            store.save(&key.0, &key.1, field.read(cx).text());
+                        }
+                    })
+                    .detach();
+                }
+            }
+        }
+        cx.notify();
+    }
+}

@@ -1,0 +1,13 @@
+{
+  "type":"snapshot",
+  "machines":[
+    {"id":"local","name":"Windows","online":true},
+    {"id":"linux","name":"Ubuntu","online":true},
+    {"id":"mac","name":"Mac mini","online":false}
+  ],
+  "sessions":[
+    {"id":"t1","machineId":"local","title":"Codex · 窗口布局","status":"working","cwd":"C:\\project\\tedr","capabilities":[]},
+    {"id":"t1","machineId":"linux","title":"Pi · 接口测试","status":"blocked","cwd":"/work/api","capabilities":[]},
+    {"id":"t2","machineId":"mac","title":"Cursor · 文档","status":"unknown","cwd":"/work/docs","capabilities":[]}
+  ]
+}

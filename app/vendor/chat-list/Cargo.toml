@@ -1,0 +1,20 @@
+[package]
+name = "chat-list"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+path = "src/sheprd_lib.rs"
+
+[dependencies]
+gpui.workspace = true
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+ratex-layout = "=0.1.16"
+ratex-parser = "=0.1.16"
+ratex-render = { version = "=0.1.16", features = ["embed-fonts"] }
+ratex-types = "=0.1.16"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+unicode-width = "0.2"
+thiserror = "2"
