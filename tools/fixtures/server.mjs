@@ -25,7 +25,7 @@ async function watch({machineId,sessionId,signal,emit,history}) {
                     image:r.image,
                     time:r.time,
                     text:r.count>1?`${r.text} ${i+1}`:r.text,
-                    ...(['tool','result','diff'].includes(r.kind)?{callId:r.callId??'fixture-call',name:r.name??'Shell'}:{})});
+                    ...(['tool','result','diff'].includes(r.kind)?{callId:r.callId??'fixture-call',name:r.name??(r.kind==='diff'?'src/orders/Orders.tsx':'Shell')}:{})});
             }
         }
         let first=model.fixture==='paged-chat' ? Math.max(0,entries.length-100) : 0;
@@ -42,6 +42,7 @@ async function watch({machineId,sessionId,signal,emit,history}) {
 let serial = 0;
 async function simulate(request) {
     if (!request || !delivered.machines.some(m=>m.id===request.machineId && m.online)) return {ok:false,error:'offline'};
+    if (request.type==='models' && request.provider==='cursor') return {ok:true,type:'models',models:['auto','cursor-test']};
     if (request.type==='run') {
         if(['codex','pi','cursor-agent'].includes(request.argv?.[0]) && request.argv.length>1){
             const title=request.argv.at(-1);
@@ -68,6 +69,11 @@ async function simulate(request) {
         return {ok:true,type:'run',sessionId:id};
     }
     const s=model.snapshot.sessions.find(s=>s.machineId===request.machineId && s.id===request.sessionId);
+    if(s?.questionnaire&&request.type==='answer'&&request.askId===s.questionnaire.id){
+        const a=request.answers;
+        if(a.target?.[0]!=='测试环境'||a.checks?.join(',')!=='类型检查,单元测试'||a.note?.[0]!=='仅使用模拟数据')return {ok:false,error:'wrong_answers'};
+        delete s.questionnaire;s.status='idle';s.capabilities=['timeline','send'];update();return {ok:true,type:'answer'};
+    }
     if (!s || !s.capabilities.includes(request.type) || s.status==='blocked') return {ok:false,error:'blocked'};
     if(request.type==='send') {
         if(request.text==='test:failure') return {ok:false,error:'rejected'};
@@ -190,6 +196,13 @@ function inject([kind, ...args]) {
         return;
     }
     if (kind === 'offline' || kind === 'online') return fault([kind, ...args]);
+    if(kind==='photo-update'){
+        const image=scene('media').backendOnly[0].image;
+        for(const sub of subscriptions)if(sub.match({machineId:'local',sessionId:'t1'})){
+            void sub.emit({type:'timeline',reset:false,stale:false,entries:[{id:'row-5',kind:'image',text:'预览',image}]}).catch(()=>subscriptions.delete(sub));
+        }
+        return;
+    }
     if (kind === 'rename') {
         if (!args[1]) throw new Error('Expected machine and name');
         machine(args[0]).name = args.slice(1).join(' ');

@@ -7,7 +7,7 @@ use crate::Desk;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chat_list::{EntryId, picture::Picture};
 use gpui::*;
-use gpui_kit::component::{
+use gpui_component::{
     IconName,
     button::{Button, ButtonVariants},
 };

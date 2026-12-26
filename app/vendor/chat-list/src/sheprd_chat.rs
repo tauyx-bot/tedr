@@ -7,7 +7,7 @@ mod inline;
 mod interaction;
 #[path = "chat/sheprd_selection.rs"]
 mod selection;
-#[path = "chat/sheprd_syntax.rs"]
+#[path = "chat/highlight.rs"]
 mod syntax;
 pub use interaction::{Reading, Selectable};
 #[path = "chat/sheprd_rich.rs"]
@@ -78,13 +78,7 @@ impl Document {
                 ..
             } = block
             {
-                let lines = source
-                    .lines()
-                    .take(rich::MAX_CODE_LINES)
-                    .map(|s| {
-                        syntax::marks(&CodeText::expand(s).text, language, ink.surface < 0x808080)
-                    })
-                    .collect();
+                let lines = syntax::lines(source, language);
                 colors.insert(index, lines);
             }
         }
@@ -350,7 +344,7 @@ impl Document {
     }
     pub fn selectable_view(&self, scope: Option<&Selectable<'_>>) -> Div {
         self.cards(scope, |_, _, _, body| {
-            body(false, rich::MAX_CODE_LINES)
+            body(false, rich::MAX_CODE_LINES, 13.)
                 .text_size(px(13.))
                 .into_any_element()
         })
@@ -362,7 +356,7 @@ impl Document {
             usize,
             &str,
             std::sync::Arc<str>,
-            &dyn Fn(bool, usize) -> Stateful<Div>,
+            &dyn Fn(bool, usize, f32) -> Div,
         ) -> AnyElement,
     ) -> Div {
         div()
@@ -397,57 +391,58 @@ impl Document {
                         .into_any_element(),
                     Block::Code {
                         language, source, ..
-                    } => card(index, language, source.clone(), &|wrap, limit| {
-                        div()
-                            .id(("code-scroll", index))
-                            .min_w_0()
-                            .w_full()
-                            .when(!wrap, |v| v.overflow_x_scroll().whitespace_nowrap())
-                            .font_family("Consolas")
-                            .line_height(relative(1.55))
-                            .children(
-                                source
-                                    .split_inclusive('\n')
-                                    .take(limit.min(rich::MAX_CODE_LINES))
-                                    .enumerate()
-                                    .map(|(row, line)| {
-                                        let line =
-                                            CodeText::expand(line.trim_end_matches(['\r', '\n']))
-                                                .text;
-                                        let f = scope.and_then(|s| {
-                                            s.fragment(Cell {
-                                                block: index,
-                                                row,
-                                                column: 0,
-                                            })
-                                        });
-                                        let spans = self
-                                            .colors
-                                            .get(&index)
-                                            .and_then(|v| v.get(row))
-                                            .into_iter()
-                                            .flatten()
-                                            .map(|(range, color)| {
-                                                (
-                                                    range.clone(),
-                                                    HighlightStyle {
-                                                        color: Some(rgb(*color).into()),
-                                                        ..Default::default()
-                                                    },
-                                                )
-                                            });
-                                        let text = match &f {
-                                            Some(f) => f.styled(line, spans, &self.ink),
-                                            None => StyledText::new(line).with_highlights(spans),
-                                        };
-                                        div()
-                                            .min_h(px(20.))
-                                            .when_some(f, |v, f| {
-                                                f.attach(v, Some(text.layout().clone()))
-                                            })
-                                            .child(text)
-                                    }),
-                            )
+                    } => card(index, language, source.clone(), &|wrap, limit, size| {
+                        let rows = source
+                            .split_inclusive('\n')
+                            .take(limit.min(rich::MAX_CODE_LINES))
+                            .enumerate()
+                            .map(|(row, line)| {
+                                let line =
+                                    CodeText::expand(line.trim_end_matches(['\r', '\n'])).text;
+                                let f = scope.and_then(|s| {
+                                    s.fragment(Cell {
+                                        block: index,
+                                        row,
+                                        column: 0,
+                                    })
+                                });
+                                let spans = self
+                                    .colors
+                                    .get(&index)
+                                    .and_then(|v| v.get(row))
+                                    .into_iter()
+                                    .flatten()
+                                    .map(|(range, color)| {
+                                        (
+                                            range.clone(),
+                                            HighlightStyle {
+                                                color: Some(rgb(*color).into()),
+                                                ..Default::default()
+                                            },
+                                        )
+                                    });
+                                let text = match &f {
+                                    Some(f) => f.styled(line, spans, &self.ink),
+                                    None => StyledText::new(line).with_highlights(spans),
+                                };
+                                let text = div()
+                                    .when_some(f, |v, f| f.attach(v, Some(text.layout().clone())))
+                                    .child(text);
+                                crate::code_block::Row {
+                                    fill: self.ink.surface,
+                                    text: text.into_any_element(),
+                                }
+                            })
+                            .collect();
+                        crate::code_block::body(
+                            &self.ink,
+                            size,
+                            crate::code_block::Look {
+                                wrap,
+                                numbers: source.lines().count() > 4,
+                            },
+                            rows,
+                        )
                     }),
                 };
                 div().id(("chat-rich", index)).min_w_0().child(body)

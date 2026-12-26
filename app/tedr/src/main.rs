@@ -21,6 +21,27 @@ use tedr_protocol::drafts::Drafts;
 use tedr_protocol::{Session, Snapshot, Update};
 use tedr_theme::{self as ui, Palette};
 
+struct DesktopAssets;
+
+impl AssetSource for DesktopAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path == "icons/cursor.svg" {
+            return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!(
+                "../cursor.svg"
+            ))));
+        }
+        gpui_kit_assets::AllAssets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut assets = gpui_kit_assets::AllAssets.list(path)?;
+        if path.trim_end_matches('/') == "icons" {
+            assets.push("icons/cursor.svg".into());
+        }
+        Ok(assets)
+    }
+}
+
 fn main() {
     #[cfg(not(feature = "automation"))]
     let _instance = {
@@ -47,9 +68,10 @@ fn main() {
     }
     let demo = !auto && std::env::args_os().any(|arg| arg == "--demo");
     gpui_platform::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(DesktopAssets)
         .run(move |cx: &mut App| {
-            gpui_kit::init(cx);
+            gpui_component::init(cx);
+            gpui_component::Theme::change(gpui_component::ThemeMode::Light, None, cx);
             let bounds = Bounds::centered(
                 None,
                 if auto {
@@ -79,16 +101,26 @@ fn main() {
             }
             let opening = cx.open_window(options, move |window, cx| {
                 window.set_window_title("tedr");
-                let palette = match cx.window_appearance() {
-                    WindowAppearance::Light | WindowAppearance::VibrantLight => ui::LIGHT,
-                    _ => ui::DARK,
+                let theme = gpui_component::Theme::global(cx);
+                let color = |c: Hsla| u32::from(c.to_rgb()) >> 8;
+                let palette = Palette {
+                    canvas: color(theme.background),
+                    sidebar: color(theme.sidebar),
+                    text: color(theme.foreground),
+                    selected: color(theme.sidebar_accent),
+                    hover: color(theme.muted),
+                    muted: color(theme.muted_foreground),
+                    accent: color(theme.primary),
+                    online: color(theme.success),
+                    warning: color(theme.warning),
+                    border: color(theme.border),
                 };
-                let desk = cx.new(|cx| Desk::new(demo, if auto { ui::LIGHT } else { palette }, cx));
+                let desk = cx.new(|cx| Desk::new(demo, palette, cx));
                 #[cfg(feature = "automation")]
                 if auto {
                     desk.update(cx, |d, _| d.layout = Some(Default::default()));
                 }
-                desk
+                cx.new(|cx| gpui_component::Root::new(desk, window, cx))
             });
             cx.spawn(async move |cx| match opening.await {
                 Ok(handle) if auto => {
@@ -328,7 +360,7 @@ impl Desk {
     }
     fn sync(&mut self, cx: &mut Context<Self>) {
         self.sync_page();
-        self.sync_controls();
+        self.sync_controls(cx);
         self.controls.sync_machine(self.state.machine.as_deref());
         self.sync_chat(cx);
         let p = self.p;

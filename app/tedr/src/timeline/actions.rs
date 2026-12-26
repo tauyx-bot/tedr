@@ -1,7 +1,8 @@
 use super::model::Row;
 use crate::Desk;
 use gpui::{prelude::*, *};
-use gpui_kit::{assets::IconName, component::tooltip::Tooltip};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_kit_assets::IconName;
 use std::time::Duration;
 
 pub(super) fn icon(name: IconName, size: f32) -> Svg {
@@ -24,30 +25,20 @@ impl Desk {
     ) -> Div {
         let p = self.p;
         let copied = self.chat.as_ref().and_then(|c| c.display.copied.as_ref()) == Some(&id);
-        let button = div()
-            .id(SharedString::from(id.clone()))
+        let button = Button::new(SharedString::from(id.clone()))
+            .ghost()
+            .compact()
             .size(px(size))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .cursor_pointer()
-            .text_color(rgb(if copied { p.online } else { p.muted }))
-            .hover(move |v| v.bg(rgb(p.hover)).text_color(rgb(p.text)))
-            .tooltip(move |w, cx| Tooltip::new(if copied { "已复制" } else { title }).build(w, cx))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .icon(
+                gpui_component::Icon::new(if copied { IconName::Check } else { name })
+                    .size(px(15.))
+                    .text_color(rgb(if copied { p.online } else { p.muted })),
+            )
+            .tooltip(if copied { "已复制" } else { title })
             .on_click(cx.listener(move |desk, _, w, cx| {
                 cx.stop_propagation();
                 action(desk, w, cx)
-            }))
-            .child(
-                icon(if copied { IconName::Check } else { name }, 15.).text_color(rgb(if copied {
-                    p.online
-                } else {
-                    p.muted
-                })),
-            );
+            }));
         self.tagged(button, id, "button", title.into(), false)
     }
     pub(super) fn copy_chat(&mut self, id: String, text: String, cx: &mut Context<Self>) {
@@ -188,80 +179,52 @@ impl Desk {
         }
         let id = row.id.clone();
         let open = self.chat.as_ref().and_then(|c| c.display.menu.as_ref()) == Some(&id);
-        bar = bar
-            .child(self.chat_action(
-                format!("more:{id}"),
-                IconName::Ellipsis,
-                "更多",
-                28.,
-                cx,
-                move |d, _, cx| {
-                    if let Some(c) = &mut d.chat {
-                        c.display.menu = (!open).then(|| id.clone());
-                        cx.notify();
+        let name = format!("more:{id}");
+        let mut menu = div().flex().flex_col().w(px(175.));
+        for (key, title, again) in [("retry", "重新生成", true), ("md", "复制 Markdown", false)]
+        {
+            if again && !retry {
+                continue;
+            }
+            let item_id = id.clone();
+            let item = gpui_component::list::ListItem::new(key)
+                .child(title)
+                .on_click(cx.listener(move |d, _, _, cx| d.answer_action(&item_id, again, cx)));
+            menu = menu.child(self.tagged(
+                item,
+                format!("{key}:{id}"),
+                "menuitem",
+                title.into(),
+                false,
+            ));
+        }
+        let pop = gpui_component::popover::Popover::new(SharedString::from(name.clone()))
+            .trigger(
+                Button::new("answer-more")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::Ellipsis)
+                    .tooltip("更多"),
+            )
+            .open(open)
+            .on_open_change(cx.listener(move |d, next: &bool, _, cx| {
+                if let Some(c) = &mut d.chat {
+                    if *next {
+                        c.display.menu = Some(id.clone());
+                    } else if c.display.menu.as_ref() == Some(&id) {
+                        c.display.menu = None;
                     }
-                },
-            ))
+                    cx.notify();
+                }
+            }))
+            .child(menu);
+        bar.child(self.tagged(pop, name, "button", "更多".into(), open))
             .child(
                 div()
-                    .pl(px(6.))
+                    .pl_1()
                     .text_color(rgb(self.p.muted))
                     .text_size(px(12.))
                     .child(row.time.clone()),
-            );
-        if open {
-            let p = self.p;
-            let mut menu = div()
-                .id("answer-menu")
-                .occlude()
-                .w(px(175.))
-                .rounded(px(8.))
-                .shadow_md()
-                .p_1()
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.canvas))
-                .text_size(px(13.))
-                .on_mouse_down_out(cx.listener(|d, _, _, cx| {
-                    if let Some(c) = &mut d.chat {
-                        c.display.menu = None;
-                        cx.notify();
-                    }
-                }));
-            for (key, title, again) in [("retry", "重新生成", true), ("md", "复制 Markdown", false)]
-            {
-                if again && !retry {
-                    continue;
-                }
-                let id = row.id.clone();
-                let item = div()
-                    .id(key)
-                    .px_2()
-                    .py_1()
-                    .cursor_pointer()
-                    .rounded_md()
-                    .hover(move |v| v.bg(rgb(p.hover)))
-                    .child(title)
-                    .on_click(cx.listener(move |d, _, _, cx| d.answer_action(&id, again, cx)));
-                menu = menu.child(self.tagged(
-                    item,
-                    format!("{key}:{}", row.id),
-                    "menuitem",
-                    title.into(),
-                    false,
-                ));
-            }
-            bar = bar.child(
-                deferred(
-                    div()
-                        .absolute()
-                        .bottom(px(29.))
-                        .left(px(if retry { 68. } else { 34. }))
-                        .child(menu),
-                )
-                .with_priority(2),
-            );
-        }
-        bar
+            )
     }
 }

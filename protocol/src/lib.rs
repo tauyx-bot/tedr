@@ -24,9 +24,19 @@ pub struct Machine {
     pub online: bool,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default,rename_all="camelCase")]
+pub struct Question {
+    pub id:String, pub question:String, pub options:Vec<String>, pub multi_select:bool,
+    pub allow_other:bool,pub prefill:Option<String>,pub multiline:bool,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Questionnaire {pub id:String,pub questions:Vec<Question>}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    pub questionnaire:Option<Questionnaire>,
     #[serde(default)]
     pub actions: Vec<(String,String)>,
     #[serde(default)]

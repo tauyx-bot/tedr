@@ -12,6 +12,7 @@ use std::{
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
+    pub status: Option<String>,
     pub time: Option<String>,
     pub id: String,
     pub kind: String,

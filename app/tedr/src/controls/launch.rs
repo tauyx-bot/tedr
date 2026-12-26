@@ -5,6 +5,7 @@ pub(super) enum Agent {
     #[default]
     Codex,
     Pi,
+    Cursor,
     Custom,
 }
 
@@ -13,6 +14,7 @@ impl Agent {
         match self {
             Self::Codex => "Codex",
             Self::Pi => "Pi",
+            Self::Cursor => "Cursor",
             Self::Custom => "自定义命令",
         }
     }
@@ -20,7 +22,14 @@ impl Agent {
         match self {
             Self::Codex => Some("codex"),
             Self::Pi => Some("pi"),
+            Self::Cursor => Some("cursor-agent"),
             Self::Custom => None,
+        }
+    }
+    pub(super) fn provider(self) -> Option<&'static str> {
+        match self {
+            Self::Cursor => Some("cursor"),
+            _ => self.program(),
         }
     }
 }
@@ -112,6 +121,7 @@ impl Controls {
         self.form = None;
         self.agent = match machine.and_then(|m| self.agents.get(m)).map(String::as_str) {
             Some("pi") => Agent::Pi,
+            Some("cursor") if cfg!(feature = "automation") => Agent::Cursor,
             _ => Agent::Codex,
         };
     }
@@ -155,7 +165,7 @@ impl Desk {
 
     pub(super) fn choose_agent(&mut self, agent: Agent, w: &mut Window, cx: &mut Context<Self>) {
         self.controls.agent = agent;
-        if let (Some(machine), Some(program)) = (&self.state.machine, agent.program()) {
+        if let (Some(machine), Some(program)) = (&self.state.machine, agent.provider()) {
             self.controls.agents.insert(machine.clone(), program.into());
             self.state.touched = true;
             self.save_preferences();

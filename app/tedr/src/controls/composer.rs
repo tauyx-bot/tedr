@@ -1,6 +1,7 @@
 // Shared dock, following chat-in-herdr/render/composer.js: attachments and input
 // above a compact toolbar; project context lives outside the bordered surface.
 use super::*;
+use gpui::prelude::FluentBuilder;
 
 impl Desk {
     pub(super) fn composer_node(
@@ -25,13 +26,7 @@ impl Desk {
         host
     }
     fn composer_input(&self, input: &Field) -> Div {
-        let host = div()
-            .w_full()
-            .min_w_0()
-            .px(px(16.))
-            .pt(px(14.))
-            .pb(px(20.))
-            .child(input.clone());
+        let host = div().w_full().min_w_0().min_h(px(24.)).child(input.clone());
         #[cfg(feature = "automation")]
         if let Some(layout) = self.layout.clone() {
             let field = input.clone();
@@ -60,31 +55,30 @@ impl Desk {
         menu: Menu,
         cx: &mut Context<Self>,
     ) -> Div {
-        let p = self.p;
         let selected = self.controls.menu == Some(menu);
-        let mut item = div()
-            .id(id)
-            .h(px(30.))
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .px(px(8.))
-            .rounded_full()
-            .text_size(px(13.))
-            .text_color(rgb(p.muted))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(p.hover)))
-            .when(selected, |d| d.bg(rgb(p.hover)))
-            .on_click(cx.listener(move |desk, _, w, cx| desk.menu_toggle(menu, w, cx)));
+        let mut item = Button::new(id)
+            .ghost()
+            .compact()
+            .selected(selected)
+            .label(label.clone())
+            .dropdown_caret(true);
         if let Some(icon) = icon {
-            item = item.child(Icon::new(icon).size(px(15.)));
+            item = item.icon(
+                if id == "agent-trigger" && self.controls.agent == Agent::Cursor {
+                    Icon::default().path("icons/cursor.svg")
+                } else {
+                    Icon::new(icon)
+                },
+            );
         }
-        item = item
-            .child(div().max_w(px(165.)).truncate().child(label.clone()))
-            .child(Icon::new(Glyph::ChevronDown).size(px(12.)));
-        self.composer_node(item, id, "button", &label, selected)
-            .min_w_0()
+        self.composer_node(
+            self.controls_popover(id, menu, item, cx),
+            id,
+            "button",
+            &label,
+            selected,
+        )
+        .min_w_0()
     }
     fn circle(
         &self,
@@ -94,40 +88,38 @@ impl Desk {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let p = self.p;
-        let send = matches!(id, "send" | "run-submit");
-        let item = div()
-            .id(id)
-            .aria_label(label)
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx))
-            .flex()
-            .size(px(32.))
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(rgb(if send { p.accent } else { p.hover }))
-            .text_color(rgb(if send { 0xffffff } else { p.text }))
-            .when(!enabled, |d| d.opacity(0.38))
-            .when(enabled, |d| {
-                d.cursor_pointer()
-                    .hover(move |s| s.bg(rgb(if send { 0x3966e5 } else { p.selected })))
-            })
-            .child(Icon::new(icon).size(px(if id == "interrupt" { 14. } else { 18. })))
-            .on_click(cx.listener(move |desk, _, w, cx| {
-                if !enabled {
-                    return;
-                }
-                match id {
-                    "attach-trigger" => desk.menu_toggle(Menu::Tools, w, cx),
-                    "put" => desk.attach(cx),
-                    "interrupt" => desk.interrupt(false, cx),
-                    _ => desk.send_draft(cx),
-                }
-            }));
+        let button = Button::new(id)
+            .icon(Icon::new(icon))
+            .tooltip(label)
+            .disabled(!enabled);
+        if id == "attach-trigger" {
+            return self.composer_node(
+                self.controls_popover(id, Menu::Tools, button.ghost(), cx),
+                id,
+                "button",
+                label,
+                false,
+            );
+        }
+        let item = match id {
+            "send" | "run-submit" => button.primary(),
+            "interrupt" => button.danger(),
+            _ => button.ghost(),
+        }
+        .on_click(cx.listener(move |desk, _, _, cx| {
+            if !enabled {
+                return;
+            }
+            match id {
+                "put" => desk.attach(cx),
+                "interrupt" => desk.interrupt(false, cx),
+                _ => desk.send_draft(cx),
+            }
+        }));
         self.composer_node(item, id, "button", label, false)
             .flex_none()
     }
-    fn toolbar(&self, key: &DraftKey, cx: &mut Context<Self>) -> Div {
+    fn toolbar(&self, key: &DraftKey, cx: &mut Context<Self>) -> (Div, Div) {
         let home = self.is_home();
         let busy = self.controls.busy(key);
         let capable = |cap: &str| {
@@ -147,14 +139,7 @@ impl Desk {
                 .files
                 .get(key)
                 .is_some_and(|items| !items.is_empty());
-        let mut row = div()
-            .relative()
-            .mx(px(10.))
-            .mb(px(10.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .min_h(px(32.));
+        let mut row = div().flex().items_center().gap_1();
         if home {
             row = row.child(self.circle("attach-trigger", "附件与设置", Glyph::Plus, !busy, cx));
             if self.controls.agent == Agent::Codex {
@@ -182,9 +167,9 @@ impl Desk {
                 cx,
             ));
         }
-        row = row.child(div().flex_1());
+        let mut send = div().flex().flex_none().items_center().gap_1();
         if self.controls.confirm.as_ref() == Some(key) {
-            row = row
+            send = send
                 .child(self.button("interrupt-cancel", "取消", true, cx))
                 .child(self.button(
                     "interrupt-confirm",
@@ -208,7 +193,7 @@ impl Desk {
                     .form
                     .as_ref()
                     .is_some_and(|f| !f.command.read(cx).text().trim().is_empty());
-            row = row.child(self.circle(
+            send = send.child(self.circle(
                 "run-submit",
                 "启动",
                 Glyph::ArrowUp,
@@ -223,7 +208,7 @@ impl Desk {
                     .as_ref()
                     .is_some_and(|s| s.status != "idle" && s.status != "finished")
             {
-                row = row.child(self.circle(
+                send = send.child(self.circle(
                     "interrupt",
                     "中断",
                     Glyph::Square,
@@ -242,7 +227,7 @@ impl Desk {
                 } else {
                     "发送"
                 };
-                row = row.child(self.circle(
+                send = send.child(self.circle(
                     "send",
                     label,
                     Glyph::ArrowUp,
@@ -251,7 +236,7 @@ impl Desk {
                 ));
             }
         }
-        row.children(self.popup(key, cx))
+        (row, send)
     }
     fn attachment_strip(&self, key: &DraftKey, cx: &mut Context<Self>) -> Option<Div> {
         let files = self.controls.files.get(key).filter(|v| !v.is_empty())?;
@@ -262,38 +247,39 @@ impl Desk {
             .gap_2()
             .px_4()
             .pt_3();
+        let names = files.iter().map(|f| f.name()).collect::<Vec<_>>();
+        let labels = files
+            .iter()
+            .zip(&names)
+            .map(|(f, n)| {
+                if names.iter().filter(|v| *v == n).count() > 1 {
+                    f.path.to_string_lossy().into_owned()
+                } else {
+                    n.clone()
+                }
+            })
+            .collect::<Vec<_>>();
+        let labels = super::zeron_chips::compact_chip_labels(&labels);
         for (i, file) in files.iter().enumerate() {
-            let name = file.name();
+            let name = labels[i].clone();
             let id = format!("attachment:{i}");
-            let open = div()
-                .id(("preview", i))
-                .cursor_pointer()
-                .rounded_md()
-                .overflow_hidden()
-                .on_click(
-                    cx.listener(move |desk, _, w, cx| desk.menu_toggle(Menu::Photo(i), w, cx)),
-                );
+            let open = Button::new(("preview", i))
+                .ghost()
+                .tooltip(file.path.to_string_lossy().into_owned());
             let open = if file.photo() {
-                open.child(
+                open.size(px(72.)).child(
                     img(file.path.clone())
                         .size(px(68.))
                         .object_fit(ObjectFit::Cover),
                 )
             } else {
-                open.flex()
-                    .items_center()
-                    .gap_1()
-                    .bg(rgb(self.p.hover))
-                    .px_2()
-                    .py_1()
-                    .child(Icon::new(Glyph::File).size(px(14.)))
-                    .child(
-                        div()
-                            .max_w(px(146.))
-                            .truncate()
-                            .text_size(px(12.))
-                            .child(name.clone()),
-                    )
+                open.icon(Icon::new(Glyph::File)).child(
+                    div()
+                        .max_w(px(146.))
+                        .truncate()
+                        .text_size(px(12.))
+                        .child(name.clone()),
+                )
             };
             let target = key.clone();
             let remove = Button::new(("remove", i))
@@ -321,7 +307,13 @@ impl Desk {
                 div()
                     .flex()
                     .items_start()
-                    .child(self.composer_node(open, &id, "button", &name, false))
+                    .child(self.composer_node(
+                        self.controls_popover(("photo", i), Menu::Photo(i), open, cx),
+                        &id,
+                        "button",
+                        &name,
+                        false,
+                    ))
                     .child(self.composer_node(
                         remove,
                         &format!("attachment-remove:{i}"),
@@ -333,7 +325,7 @@ impl Desk {
         }
         Some(row)
     }
-    fn queue_rows(&self, key: &DraftKey) -> Option<Div> {
+    fn queue_rows(&self, key: &DraftKey, cx: &Context<Self>) -> Option<Div> {
         let mut items = self
             .state
             .deliveries
@@ -341,22 +333,61 @@ impl Desk {
             .filter(|d| d.machine_id == key.0 && d.session_id == key.1 && d.delivery == "queued")
             .peekable();
         items.peek()?;
+        let count = items.clone().count();
         let list = div()
             .id("composer-queue")
             .max_h(px(112.))
             .overflow_y_scroll()
-            .children(items.map(|d| {
-                let item = div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .h(px(28.))
-                    .px_3()
-                    .text_size(px(12.))
-                    .text_color(rgb(self.p.muted))
-                    .child(Icon::new(Glyph::ListOrdered).size(px(14.)))
-                    .child("排队中")
-                    .child(div().flex_1().truncate().child(d.preview.clone()));
+            .children(items.enumerate().map(|(index, d)| {
+                let mut actions = gpui_component::toolbar::Toolbar::new(("queue-actions", index));
+                for (op, icon, label, enabled) in [
+                    ("up", Glyph::ArrowUp, "上移", index > 0),
+                    ("down", Glyph::ArrowDown, "下移", index + 1 < count),
+                    ("remove", Glyph::X, "撤回", true),
+                ] {
+                    let target = key.clone();
+                    let id = d.request_id.clone();
+                    let button = Button::new(SharedString::from(format!("{op}:{id}")))
+                        .ghost()
+                        .compact()
+                        .icon(Icon::new(icon))
+                        .tooltip(label)
+                        .disabled(
+                            !enabled
+                                || !allowed(&self.state, key, "send")
+                                || self.controls.busy(key),
+                        )
+                        .on_click(cx.listener(move |desk, _, _, cx| {
+                            desk.start_action(
+                                target.clone(),
+                                Action::Queue {
+                                    queue_id: id.clone(),
+                                    op: op.into(),
+                                },
+                                false,
+                                cx,
+                            )
+                        }));
+                    actions = actions.content(button);
+                }
+                let item = gpui_component::list::ListItem::new(SharedString::from(format!(
+                    "queue:{}",
+                    d.request_id
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .h(px(28.))
+                        .px_3()
+                        .text_size(px(12.))
+                        .text_color(rgb(self.p.muted))
+                        .child(Icon::new(Glyph::ListOrdered).size(px(14.)))
+                        .child("排队中")
+                        .child(div().flex_1().truncate().child(d.preview.clone()))
+                        .child(actions),
+                );
                 self.composer_node(
                     item,
                     &format!("queue:{}", d.request_id),
@@ -434,40 +465,16 @@ impl Desk {
                 });
             });
         }
-        let mut card = div()
-            .relative()
-            .w_full()
-            .flex()
-            .flex_col()
-            .rounded(px(28.))
-            .shadow_sm()
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.canvas))
-            .capture_key_down(cx.listener(Self::send_shortcut));
-        if home
-            && self.controls.agent == Agent::Custom
-            && let Some(form) = &self.controls.form
-        {
-            card = card.child(
-                div()
-                    .mx_4()
-                    .mt_3()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        self.form_field("run-command", &form.command)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(self.form_field("run-cwd", &form.cwd).flex_1().min_w_0()),
-            );
+        let (settings, send) = self.toolbar(&key, cx);
+        let card = super::sheprd_composer::ComposerParts {
+            chips: self.attachment_strip(&key, cx),
+            draft: self.composer_input(input),
+            settings,
+            send,
         }
-        card = card
-            .children(self.attachment_strip(&key, cx))
-            .child(self.composer_input(input))
-            .child(self.toolbar(&key, cx));
-        let mut root = root;
+        .render(p)
+        .capture_key_down(cx.listener(Self::send_shortcut));
+        let mut root = root.children(self.questions(&key, cx));
         if let Some(s) = &self.state.current {
             if !s.summary.is_empty() {
                 root = root.child(
@@ -511,9 +518,9 @@ impl Desk {
             }
         }
         let mut root = root
-            .children(self.queue_rows(&key))
+            .children(self.queue_rows(&key, cx))
             .children(self.notice(&key))
-            .child(card);
+            .child(self.tracked(card, "composer-card", "group", "", false));
         if home {
             root = root.child(
                 div()
@@ -548,7 +555,11 @@ impl Desk {
                     .text_color(rgb(p.muted))
                     .child(Icon::new(Glyph::Folder).size(px(13.)))
                     .child(div().max_w(px(280.)).truncate().child(folder.to_owned()))
-                    .child(format!("·  {agent}")),
+                    .child("·")
+                    .when(s.agent == "cursor", |row| {
+                        row.child(Icon::default().path("icons/cursor.svg").size(px(13.)))
+                    })
+                    .child(agent),
             );
         }
         root

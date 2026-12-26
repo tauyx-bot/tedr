@@ -12,12 +12,12 @@ import { readRemoteCodexHistory,readRemotePiHistory,readRemoteCodexPreview,readR
 import { keepImagesIn,keepImage,rememberSentImage,readInlineImage } from './history/inline-images.ts';
 import type { Snapshot, Subscription } from './server.ts';
 import {coreEnvironment} from './environment.ts';
-import {localCatalog,remoteCatalogScript} from './runtime/catalog.ts';
+import {localCatalog,parseCatalog,remoteCatalogScript} from './runtime/catalog.ts';
 
-type Provider='pi'|'codex';
+type Provider=typeof agents[number];
 type Target={machine:string;provider:Provider;id:string;key:string;title:string;cwd:string;updatedAt:number;path?:string};
 const clock=(time:number)=>new Date(time).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
-const agents=['codex','pi'] as const;
+const agents=['codex','pi','cursor'] as const;
 
 async function photos(pairs:[string,string][]=[]){
     if(!Array.isArray(pairs)||pairs.length>10)throw Error('图片数量过多');
@@ -37,7 +37,7 @@ function rows(items:any[]) {
         const id=String(v.id??`history:${i}`);
         const kind=v.kind==='reasoning'?'thinking':v.kind==='notice'?'assistant':v.kind;
         const text=String(v.text||v.input||v.summary||v.title||v.name||'');
-        const entries:any[]=[{id,kind,text,time:v.time?clock(v.time):undefined,name:v.name,callId:kind==='tool'?id:undefined}];
+        const entries:any[]=[{id,kind,text,status:v.status,time:v.time?clock(v.time):undefined,name:v.name,callId:kind==='tool'?id:undefined}];
         for(const [n,ref] of (v.imageRefs??[]).entries()){
             const image=ref&&readInlineImage(ref);
             if(image)entries.push({id:`${id}:photo:${n}`,kind:'image',text:'图片',image:`data:image/${image.extension==='.jpg'?'jpeg':image.extension.slice(1)};base64,${image.bytes.toString('base64')}`});
@@ -53,7 +53,7 @@ export function desktop(root:string,session:string,options:{home?:string;openAge
     keepImagesIn(join(root,'images'));
     const state=new SessionStateStore(randomUUID());
     const targets=new Map<string,Target>();
-    const listeners=new Set<(key:string)=>void>();
+    const listeners=new Set<(key:string,reset:boolean,delta?:{itemId:string;delta:string})=>void>();
     const queued=new Map<string,Set<string>>();
     let machines:Snapshot['machines']=[], closing=false;
     let publish:(s:Snapshot)=>void=()=>{},delivery:(v:any)=>void=()=>{};
@@ -85,7 +85,7 @@ export function desktop(root:string,session:string,options:{home?:string;openAge
             if(current.items.length && current.phase!=='working')save(key);
             refresh();
         }
-        for(const cb of listeners)cb(key);
+        for(const cb of listeners)cb(key,false,message.event==='session.delta'?message:undefined);
     },state,{env:coreEnvironment(session,options.env),route,openAgent:options.openAgent,
         onModels:(machine,provider,models)=>{if(!closing){store.setPreference(`models:${machine}:${provider}`,models);refresh();}}});
     const prior=new Map<string,any[]>();
@@ -97,19 +97,12 @@ export function desktop(root:string,session:string,options:{home?:string;openAge
         const actions=new Map<string,{label:string;run:(value:string)=>Promise<unknown>}>();
         const args=[t.machine,t.provider,t.id] as const;
         if(ask){
-            const add=(id:string,label:string,answer:any)=>actions.set(JSON.stringify([ask.id,id]),{label,run:async value=>{
-                if(answer===null){
-                    if(!value.trim())throw Error('请在输入框填写回答');
-                    const parts=value.split('\n');
-                    if(ask.questions && parts.length!==ask.questions.length)throw Error('请按问题顺序每行填写一个回答');
-                    answer=ask.questions?{answers:Object.fromEntries(ask.questions.map((q:any,i:number)=>[q.id,parts[i]]))}:{value};
-                }
+            const add=(id:string,label:string,answer:any)=>actions.set(JSON.stringify([ask.id,id]),{label,run:async ()=>{
                 return manager.answer(...args,String(ask.id),answer);
             }});
             for(const c of ask.choices??[])add(c.id,c.label,{choice:c.id});
             for(const v of ask.options??[])add(v,v,{value:v});
             if(ask.kind==='confirm'){add('yes','确认',{confirmed:true});add('no','拒绝',{confirmed:false});}
-            if(['input','editor','questions'].includes(ask.kind))add('submit','提交回答',null);
             add('cancel','取消请求',{cancelled:true});
         }else if(s.phase==='idle'||s.phase==='error'){
             if(s.queue.length)actions.set('resume',{label:'继续队列',run:()=>manager.queueOp(t.key,'resume','')});
@@ -136,7 +129,8 @@ export function desktop(root:string,session:string,options:{home?:string;openAge
             const status=!online?'unknown':s.asks.length?'blocked':s.phase==='starting'?'working':s.phase;
             const actions=online?[...choices(t)].map(([id,a])=>[id,a.label]):[];
             const summary=[s.settings.model,s.settings.thinking,s.settings.permission,s.usage?`上下文 ${s.usage.used} / ${s.usage.limit}`:''].filter(Boolean).join(' · ');
-            return {machineId:t.machine,id:t.key,agent:t.provider,title:t.title,cwd:t.cwd,status,time:clock(t.updatedAt),actions,summary,
+            const questionnaire=online?questions(s.asks[0]):undefined;
+            return {machineId:t.machine,id:t.key,agent:t.provider,title:t.title,cwd:t.cwd,status,time:clock(t.updatedAt),actions,summary,questionnaire,
                 capabilities:['timeline',...(actions.length?['choose']:[]),...(!online||status==='blocked'?[]:['send','put',...(status==='working'?['interrupt']:[])])]};
         });
         publish({type:'snapshot',machines,sessions});
@@ -156,6 +150,7 @@ export function desktop(root:string,session:string,options:{home?:string;openAge
     async function discover(machine:string){
         for(const provider of agents){
             if(closing)return;
+            if(machine!=='local' && provider==='cursor')continue;
             try{
                 const found=machine==='local'?readLocalHistory(provider,home):await (provider==='pi'?readRemotePiHistory:readRemoteCodexHistory)(await manager.coreConnection(),route(machine));
                 if(closing)return;
@@ -192,7 +187,7 @@ export function desktop(root:string,session:string,options:{home?:string;openAge
             if(saved.length){prior.set(t.key,saved);return;}
             const s=store.getSession(t.machine,t.id,t.provider);
             if(!s)throw Error('缺少历史记录');
-            const items=t.machine==='local'?readSessionPreview(s,1000,home):s.path?
+            const items=t.machine==='local'?readSessionPreview(s,1000,home):s.path && t.provider!=='cursor'?
                 (await (t.provider==='pi'?readRemotePiPreview:readRemoteCodexPreview)(await manager.coreConnection(),route(t.machine),s.path,1000)).items:[];
             prior.set(t.key,items);
         })().finally(()=>loading.delete(t.key)));
@@ -204,17 +199,33 @@ export function desktop(root:string,session:string,options:{home?:string;openAge
         try{await history(t);}catch{await emit({type:'timeline',stale:true,reason:'record_not_found',reset:false,entries:[]});return;}
         if(signal.aborted)return;
         let limit=100,previous:any[]=[];
-        function send(id:string,reset=false){
+        const positions=new Map<string,number>();
+        function send(id:string,reset=false,delta?:{itemId:string;delta:string}){
             if(id!==key||signal.aborted)return;
+            if(delta){
+                const i=positions.get(delta.itemId);
+                if(i!==undefined){
+                    const row=previous[i];
+                    row.text+=delta.delta;
+                    if(i>=previous.length-limit)void emit({type:'timeline',reset:false,entries:[{...row}],stale:false}).catch(()=>listeners.delete(send));
+                    return;
+                }
+            }
             const s=state.snapshot(key);
             const all=rows([...(prior.get(key)??[]),...s.items]);
-            for(const ask of s.asks as any[])all.push({kind:'question',id:`ask:${ask.id}`,text:[ask.title,ask.message,ask.command,ask.cwd,...(ask.permissions??[]),...(ask.changes??[]).map((c:any)=>[c.path,c.diff].join('\n')),...(ask.questions??[]).map((q:any)=>[q.question,...(q.options??[]).map((o:any)=>o.label)].join(' · '))].filter(Boolean).join('\n')});
+            for(const ask of s.asks as any[]){
+                const approval=ask.kind==='permission';
+                all.push({kind:approval?'approval':'question',id:`ask:${ask.id}`,text:[ask.title,ask.message,ask.command,ask.cwd,...(ask.permissions??[])].filter(Boolean).join('\n')});
+                for(const [i,c] of (ask.changes??[]).entries())all.push({kind:'approval_diff',id:`ask:${ask.id}:${i}`,name:c.path,text:c.diff||c.path||''});
+            }
             if(s.error)all.push({kind:'assistant',id:'error',text:s.error.message});
             if(!reset)limit+=Math.max(0,all.length-previous.length);
             const start=Math.max(0,all.length-limit);
             reset ||= all.length<previous.length||previous.some((v,i)=>v.id!==all[i]?.id);
             const entries=all.slice(start).filter((v,i)=>reset||JSON.stringify(v)!==JSON.stringify(previous[start+i]));
             previous=all;
+            positions.clear();
+            all.forEach((row,i)=>positions.set(row.id,i));
             if(reset||entries.length)void emit({type:'timeline',reset,entries,stale:false,hasMore:start>0}).catch(()=>listeners.delete(send));
         }
         older(()=>{
@@ -245,17 +256,21 @@ export function desktop(root:string,session:string,options:{home?:string;openAge
                     if(machine==='local')models=await localCatalog(provider,home);
                     else{
                         const conn=await manager.coreConnection();
-                        const result=await conn.request<any>('machine.exec',{on:route(machine),argv:['python3','-c',remoteCatalogScript,provider],timeout:10},15000);
+                        const argv=provider==='cursor'?['cursor-agent','--list-models']:['python3','-c',remoteCatalogScript,provider];
+                        const result=await conn.request<any>('machine.exec',{on:route(machine),argv,timeout:10},15000);
                         if(result.code!==0)throw Error('远端模型目录读取失败');
-                        models=JSON.parse(Buffer.from(result.stdout,'base64').toString());
+                        const output=Buffer.from(result.stdout,'base64').toString();
+                        models=provider==='cursor'?parseCatalog(provider,output):JSON.parse(output);
                     }
                     if(models.length)store.setPreference(key,models);
                 }
                 return {ok:true,type:'models',models:models.map(m=>m.id)};
             }
             if(r.type==='run'){
-                const [provider,...args]=r.argv;
+                const [program,...args]=r.argv;
+                const provider=program==='cursor-agent'?'cursor':program;
                 if(!agents.includes(provider))throw Error('不支持此 Agent');
+                if(provider==='cursor'&&!options.openAgent)throw Error('Cursor 新建仅在模拟测试中开放');
                 const text=args.pop();
                 if(!text?.trim())throw Error('任务不能为空');
                 const images=await photos(r.images);
@@ -265,7 +280,7 @@ export function desktop(root:string,session:string,options:{home?:string;openAge
                 index(target);prior.set(created.key,[]);refresh();
                 const model=args.indexOf('--model'), mode=args.indexOf('--sandbox');
                 if(model>=0)await manager.control(machine,provider,created.id,'set_model',{modelId:args[model+1]});
-                if(mode>=0)await manager.control(machine,provider,created.id,'set_permission_mode',{mode:args[mode+1]});
+                if(provider==='codex'&&mode>=0)await manager.control(machine,provider,created.id,'set_permission_mode',{mode:args[mode+1]});
                 await manager.send(machine,provider,created.id,text,images,r.requestId);
                 return {ok:true,type:'run',sessionId:created.key};
             }
@@ -278,7 +293,22 @@ export function desktop(root:string,session:string,options:{home?:string;openAge
                 t.updatedAt=Date.now();index(t);refresh();
                 return {ok:true,type:'send',delivery:result.queued?'queued':'submitted'};
             }
-            if(r.type==='interrupt')await manager.interrupt(...params);
+            if(r.type==='queue'){
+                const s=state.snapshot(t.key);
+                if(s.asks.length||!['remove','up','down','promote'].includes(r.op)||!s.queue.some(q=>q.id===r.queueId))throw Error('队列操作已失效');
+                await manager.queueOp(t.key,r.op,r.queueId);
+            }
+            else if(r.type==='answer'){
+                const ask=state.snapshot(t.key).asks[0];
+                const form=questions(ask);
+                if(!form||r.askId!==form.id||!r.answers||Object.keys(r.answers).length!==form.questions.length)throw Error('问题已失效或回答不完整');
+                for(const q of form.questions){
+                    const values=r.answers[q.id];
+                    if(!Array.isArray(values)||!values.length||(!q.multiSelect&&values.length!==1)||new Set(values).size!==values.length||values.some(v=>typeof v!=='string'||!v.trim()||(!q.allowOther&&!q.options.includes(v)))) throw Error('回答无效');
+                }
+                await manager.answer(...params,form.id,ask.kind==='questions'?{answers:r.answers}:{value:r.answers.value[0]});
+            }
+            else if(r.type==='interrupt')await manager.interrupt(...params);
             else if(r.type==='choose'){
                 const selected=choices(t).get(r.choice);
                 if(!selected)throw Error('操作已失效');
@@ -291,4 +321,13 @@ export function desktop(root:string,session:string,options:{home?:string;openAge
     return {dispatch,watch,manager,state,store,
         start(gw:{publish:typeof publish;delivery:typeof delivery}){publish=gw.publish;delivery=gw.delivery;return poll();},
         async close(){if(closing)return;closing=true;clearTimeout(timer);for(const key of prior.keys())if(state.has(key))save(key);await manager.close();store.close();}};
+}
+
+function questions(ask:any){
+    if(!ask||!['questions','input','editor'].includes(ask.kind))return;
+    const fields=ask.kind==='questions'?ask.questions:[{id:'value',question:ask.message||ask.title,prefill:ask.prefill}];
+    if(!fields?.length)return;
+    return {id:String(ask.id),questions:fields.map((q:any)=>({id:q.id,question:q.question,
+        options:(q.options??[]).map((o:any)=>o.label),multiSelect:!!q.multiSelect,allowOther:!!q.allowOther||!q.options?.length,
+        multiline:ask.kind==='editor',prefill:q.prefill}))};
 }

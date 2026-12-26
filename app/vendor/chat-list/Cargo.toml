@@ -9,6 +9,7 @@ license = "Apache-2.0"
 path = "src/sheprd_lib.rs"
 
 [dependencies]
+gpui-component = { workspace = true, features = ["tree-sitter-rust", "tree-sitter-typescript", "tree-sitter-tsx", "tree-sitter-javascript", "tree-sitter-python", "tree-sitter-bash", "tree-sitter-sql", "tree-sitter-toml", "tree-sitter-yaml"] }
 gpui.workspace = true
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 ratex-layout = "=0.1.16"

@@ -8,6 +8,7 @@ function desktop() {
     box('nav',0,0,264,1080),box('main',264,0,1656,1080),
     box('header',264,0,1656,56),box('composer',652,980,880,24),
     box('machine:a',10,100,240,40),{...box('session:a:t',10,160,240,40),selected:true},
+    box('composer-card',632,974,920,45),
   ]};
 }
 
@@ -18,7 +19,7 @@ test('desktop checks reject clipping, wrong viewport, overlap and off-center inp
   tree.nodes[5].y=110;
   assert.throws(()=>layout(tree),/overlap/);
   tree.nodes[5].y=160;
-  tree.nodes[3].x+=10;
+  tree.nodes[6].x+=10;
   assert.throws(()=>layout(tree),/center/);
   tree.nodes[0].clipped=true;
   assert.throws(()=>layout(tree),/clipped/);

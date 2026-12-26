@@ -1,6 +1,6 @@
 use crate::{Desk, DraftKey, Link, State};
 use gpui::*;
-use gpui_kit::component::{
+use gpui_component::{
     Disableable,
     button::{Button, ButtonVariants},
 };
@@ -15,12 +15,16 @@ mod attachments;
 mod composer;
 mod launch;
 mod menus;
+mod questions;
+mod sheprd_composer;
 #[cfg(test)]
 mod tests;
 mod view;
+mod zeron_chips;
+mod zeron_wizard;
 use attachments::Attachment;
-use gpui::prelude::FluentBuilder;
-use gpui_kit::{assets::IconName as Glyph, component::Icon};
+use gpui_component::{Icon, Selectable};
+use gpui_kit_assets::IconName as Glyph;
 use launch::{Agent, Sandbox};
 use menus::Menu;
 
@@ -31,6 +35,7 @@ pub(super) struct Form {
 }
 #[derive(Default)]
 pub(super) struct Controls {
+    wizard: Option<(DraftKey, zeron_wizard::Wizard, Vec<Field>)>,
     pub form: Option<Form>,
     pending: HashSet<DraftKey>,
     notices: HashMap<DraftKey, String>,
@@ -41,8 +46,8 @@ pub(super) struct Controls {
     menu: Option<Menu>,
     pub(crate) agents: HashMap<String, String>,
     pub(crate) models: HashMap<String, String>,
-    model_input: Option<Field>,
-    choices: Vec<String>,
+    model_input: Option<Entity<gpui_component::input::InputState>>,
+    choices: Option<gpui_component::searchable_list::SearchableVec<String>>,
     machine: Option<String>,
     files: HashMap<DraftKey, Vec<Attachment>>,
     selected: Option<DraftKey>,
@@ -139,7 +144,8 @@ impl Desk {
             current(&self.state)
         }
     }
-    pub(super) fn sync_controls(&mut self) {
+    pub(super) fn sync_controls(&mut self, cx: &mut Context<Self>) {
+        self.sync_questions(cx);
         let selected = self.composer_key();
         if self.controls.selected != selected {
             self.controls.selected = selected.clone();
@@ -190,7 +196,6 @@ impl Desk {
             .form
             .iter()
             .flat_map(|f| [&f.command, &f.cwd])
-            .chain(self.controls.model_input.iter())
             .find(|f| f.read(cx).focus.is_focused(w));
         if let Some(field) = settings {
             if !field.read(cx).is_composing()
@@ -296,8 +301,8 @@ impl Desk {
         cx: &mut Context<Self>,
     ) {
         let cap = match &action {
-            Action::Choose { .. } => "choose",
-            Action::Send { .. } => "send",
+            Action::Choose { .. } | Action::Answer { .. } => "choose",
+            Action::Send { .. } | Action::Queue { .. } => "send",
             Action::Put { .. } => "put",
             Action::Interrupt { .. } => "interrupt",
             _ => return,

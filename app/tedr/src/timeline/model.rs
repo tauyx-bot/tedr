@@ -1,4 +1,12 @@
-use chat_list::{EntryId, Feed};
+use super::zeron_viewport::Viewport;
+use chat_list::EntryId;
+use std::hash::{DefaultHasher, Hash, Hasher};
+// The selection projection stores its rich/plain flag in the low bit.
+fn fingerprint(v: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish() >> 1
+}
 use gpui::SharedString;
 use std::collections::{HashMap, HashSet};
 use tedr_protocol::timeline::{Batch, Entry};
@@ -9,10 +17,9 @@ const CHUNK: usize = 3072;
 #[cfg(test)]
 mod tests;
 
-struct Message {
-    entry: Entry,
+pub(super) struct Message {
+    pub(super) entry: Entry,
     base: u64,
-    revision: u64,
     blocks: Vec<SharedString>,
 }
 
@@ -28,6 +35,7 @@ pub(super) struct Row {
     pub nested: bool,
     pub divider: bool,
     pub completed: bool,
+    pub failed: bool,
     pub time: SharedString,
     pub answer: Option<(usize, usize)>,
     pub prompt: Option<usize>,
@@ -39,8 +47,7 @@ pub(super) struct Transcript {
     messages: Vec<Message>,
     pub expanded: HashSet<String>,
     pub groups: HashSet<String>,
-    next: u64,
-    pub feed: Feed,
+    pub feed: Viewport,
     pub rows: Vec<Row>,
     pub stale: Option<String>,
     pub loaded: bool,
@@ -63,6 +70,54 @@ fn blocks(text: &str) -> Vec<SharedString> {
         out.push(rest.to_owned().into());
     }
     out
+}
+
+fn update_blocks(entry: &Entry, previous: &mut Vec<SharedString>) {
+    use pulldown_cmark::{Event, Options, Parser};
+    if entry.kind == "user" {
+        *previous = vec![entry.text.clone().into()];
+        return;
+    }
+    if entry.kind != "assistant" {
+        *previous = blocks(&entry.text);
+        return;
+    }
+    // Revisit the last open block; a later line can turn it into a table or heading.
+    let mut offset = 0;
+    let mut keep = 0;
+    for block in previous.iter().take(previous.len().saturating_sub(1)) {
+        if !entry.text[offset..].starts_with(block.as_ref()) {
+            break;
+        }
+        offset += block.len();
+        keep += 1;
+    }
+    if offset > 0 && !entry.text[offset..].starts_with(|c: char| !c.is_whitespace()) {
+        offset = 0;
+        keep = 0;
+    }
+    previous.truncate(keep);
+    let tail = &entry.text[offset..];
+    let mut depth = 0;
+    let mut start = 0;
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH;
+    for (event, range) in Parser::new_ext(tail, options).into_offset_iter() {
+        if depth == 0 && range.start > start && !tail[start..range.start].trim().is_empty() {
+            previous.push(tail[start..range.start].to_owned().into());
+            start = range.start;
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+    }
+    if start < tail.len() || previous.is_empty() {
+        previous.push(tail[start..].to_owned().into());
+    }
 }
 fn bytes(e: &Entry) -> usize {
     e.text.len()
@@ -138,9 +193,8 @@ impl Transcript {
                 }
                 let m = &mut self.messages[index];
                 if m.entry != entry {
-                    m.blocks = blocks(&entry.text);
+                    update_blocks(&entry, &mut m.blocks);
                     m.entry = entry;
-                    m.revision += 1;
                     changed = true;
                 }
                 continue;
@@ -149,17 +203,17 @@ impl Transcript {
             indices.insert(entry.id.clone(), self.messages.len());
             if let Some(mut m) = old.remove(&entry.id) {
                 if m.entry != entry {
-                    m.blocks = blocks(&entry.text);
+                    update_blocks(&entry, &mut m.blocks);
                     m.entry = entry;
-                    m.revision += 1;
                 }
                 self.messages.push(m);
             } else {
-                self.next += 1;
+                let base = fingerprint(&entry.id);
+                let mut parts = vec![];
+                update_blocks(&entry, &mut parts);
                 self.messages.push(Message {
-                    base: self.next,
-                    revision: 1,
-                    blocks: blocks(&entry.text),
+                    base,
+                    blocks: parts,
                     entry,
                 });
             }
@@ -202,7 +256,7 @@ impl Transcript {
         }
         self.prepare(false);
     }
-    fn prepare(&mut self, reset: bool) {
+    fn prepare(&mut self, _reset: bool) {
         let mut rows = Vec::new();
         let mut start = 0;
         let mut prompt = None;
@@ -218,23 +272,24 @@ impl Transcript {
                     .iter()
                     .take_while(|m| m.entry.kind != "user")
                     .count();
-            let kind = |i: usize| self.messages[i].entry.kind.as_str();
-            let step = |i| matches!(kind(i), "thinking" | "tool" | "result" | "diff");
-            let last_step = (start..end).rfind(|&i| step(i));
-            let last_answer = (start..end).rfind(|&i| kind(i) == "assistant");
-            let done = last_answer.is_some_and(|a| last_step.is_none_or(|s| a > s));
-            let progress = |i| done && kind(i) == "assistant" && last_step.is_some_and(|s| i < s);
-            let steps: Vec<_> = (start..end).filter(|&i| step(i) || progress(i)).collect();
-            let first_answer = (start..end).find(|&i| kind(i) == "assistant" && !progress(i));
-            if let Some(&first) = steps.first() {
-                if steps.len() == 1 && kind(first) == "thinking" {
-                    self.push(&mut rows, first, false, done, None, None);
+            let group = super::zeron_groups::rows_for_entry(&self.messages, start..end);
+            let mut grouped = HashSet::new();
+            if let Some(group) = group {
+                grouped.extend(group.visible.iter().copied());
+                grouped.extend(group.linked.values().flatten().copied());
+                let first = group.visible[0];
+                if grouped.len() == 1 && self.messages[first].entry.kind == "thinking" {
+                    self.push(&mut rows, first, false, group.done, None, None);
                 } else {
-                    self.process_rows(&mut rows, &steps, done);
+                    self.process_rows(&mut rows, group);
                 }
             }
+            let mut answers = (start..end)
+                .filter(|i| !grouped.contains(i) && self.messages[*i].entry.kind == "assistant");
+            let first_answer = answers.next();
+            let last_answer = answers.next_back().or(first_answer);
             for i in start..end {
-                if step(i) || progress(i) {
+                if grouped.contains(&i) {
                     continue;
                 }
                 let answer = first_answer
@@ -244,45 +299,23 @@ impl Transcript {
             }
             start = end;
         }
-        let keys = rows.iter().map(|r| (r.key, r.revision)).collect();
+        self.feed.sync(&self.rows, &rows);
         self.rows = rows;
-        self.feed.sync(keys, reset);
     }
 
-    fn process_rows(&self, rows: &mut Vec<Row>, steps: &[usize], done: bool) {
-        let first = steps[0];
+    fn process_rows(&self, rows: &mut Vec<Row>, group: super::zeron_groups::Group) {
+        let super::zeron_groups::Group {
+            visible,
+            linked,
+            summary: title,
+            failed,
+            done,
+        } = group;
+        let first = visible[0];
         let m = &self.messages[first];
         let open = self.groups.contains(&m.entry.id);
-        let mut owners = HashMap::new();
-        let mut linked: HashMap<usize, Vec<usize>> = HashMap::new();
-        let mut visible = Vec::new();
-        let mut count = 0;
-        for &i in steps {
-            let e = &self.messages[i].entry;
-            if let Some(call) = e.call_id.as_deref().filter(|s| !s.is_empty()) {
-                if matches!(e.kind.as_str(), "result" | "diff")
-                    && let Some(&owner) = owners.get(call)
-                {
-                    linked.entry(owner).or_default().push(i);
-                    continue;
-                }
-                if matches!(e.kind.as_str(), "tool" | "diff") {
-                    owners.insert(call, i);
-                }
-            }
-            if matches!(e.kind.as_str(), "tool" | "diff" | "result") {
-                count += 1;
-            }
-            visible.push(i);
-        }
-        let title = match (count, done) {
-            (0, true) => "思考完成".to_owned(),
-            (0, false) => "思考过程".to_owned(),
-            (_, true) => format!("已完成 · {count} 项操作"),
-            (_, false) => format!("{count} 项操作"),
-        };
         rows.push(Row {
-            revision: m.revision * 2 + u64::from(open),
+            revision: fingerprint((&title, open, done)),
             message: first,
             key: EntryId((m.base << 20) + (1 << 19)),
             id: m.entry.id.clone().into(),
@@ -293,6 +326,7 @@ impl Transcript {
             nested: false,
             divider: false,
             completed: done,
+            failed,
             time: "".into(),
             answer: None,
             prompt: None,
@@ -349,7 +383,7 @@ impl Transcript {
         let name = e.name.as_deref().unwrap_or("");
         let title: SharedString = match e.kind.as_str() {
             "thinking" => "思考过程",
-            "tool" | "diff" if !name.is_empty() => name,
+            "tool" | "diff" | "approval_diff" if !name.is_empty() => name,
             "tool" => "工具",
             "diff" => "文件变更",
             "result" => "执行结果",
@@ -364,9 +398,16 @@ impl Transcript {
         for (i, body) in m.blocks.iter().take(length).enumerate() {
             let last = i + 1 == length;
             rows.push(Row {
-                revision: m.revision * 4
-                    + u64::from(expanded) * 2
-                    + u64::from(last && answer.is_some()),
+                revision: fingerprint((
+                    body.as_ref(),
+                    &title,
+                    &e.status,
+                    expanded,
+                    completed,
+                    last && answer.is_some(),
+                    &e.time,
+                    &e.image,
+                )),
                 message,
                 key: EntryId((m.base << 20) + i as u64),
                 id: e.id.clone().into(),
@@ -376,7 +417,8 @@ impl Transcript {
                 first: i == 0,
                 nested,
                 divider: false,
-                completed,
+                completed: completed || e.status.as_deref() == Some("done"),
+                failed: matches!(e.status.as_deref(), Some("error" | "failed")),
                 time: e.time.clone().unwrap_or_default().into(),
                 answer: answer.filter(|_| last),
                 prompt,

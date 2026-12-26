@@ -52,6 +52,10 @@ export class CursorAdapter implements AgentAdapter {
     this.rpc.onRequest((id, method, params) => {
       if (method === "session/request_permission") {
         const p = params ?? {};
+        if (p.sessionId != null && p.sessionId !== this.sessionId) {
+          this.rpc.respond(id, { outcome: { outcome: "cancelled" } });
+          return;
+        }
         const options: any[] = Array.isArray(p.options) ? p.options : [];
         const choices = options
           .filter((option) => typeof option?.optionId === "string")
@@ -115,6 +119,7 @@ export class CursorAdapter implements AgentAdapter {
   }
 
   private onSessionUpdate(params: any): void {
+    if (params.sessionId != null && params.sessionId !== this.sessionId) return;
     const update = params?.update ?? {};
     const kind = update.sessionUpdate;
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
@@ -190,7 +195,7 @@ export class CursorAdapter implements AgentAdapter {
       }
     }
     const id = typeof result?.sessionId === "string" ? result.sessionId : sessionId ?? null;
-    if (!id) throw new Error("Cursor did not return a sessionId");
+    if (!id?.trim() || id === "current" || (sessionId && sessionId !== id)) throw new Error("Cursor 未确认会话身份");
     this.sessionId = id;
     this.models = (result?.models?.availableModels ?? []).map((m: any) => ({ id: m.modelId, name: m.name || m.modelId }));
     return { sessionId: id };

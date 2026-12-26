@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn markdown_tail_preserves_fenced_code_and_previous_identity() {
+    let mut t = Transcript::default();
+    let text = format!(
+        "说明\n\n```rust\n{}\n```\n\n|字段|值|\n|---|---|\n|a|1|\n\n尾部",
+        "let a=1;\n".repeat(400)
+    );
+    t.apply(batch(&text));
+    assert_eq!(t.rows.len(), 4);
+    let before = (t.rows[1].key, t.rows[1].revision);
+    t.apply(batch(&(text.clone() + "新增")));
+    assert_eq!((t.rows[1].key, t.rows[1].revision), before);
+    assert_eq!(
+        t.rows.iter().map(|r| r.body.as_ref()).collect::<String>(),
+        text + "新增"
+    );
+}
+
 fn batch(text: &str) -> Batch {
     Batch {
         prepend: false,
@@ -8,6 +26,7 @@ fn batch(text: &str) -> Batch {
         stale: false,
         reason: None,
         entries: vec![Entry {
+            status: None,
             time: None,
             id: "same".into(),
             kind: "assistant".into(),
@@ -40,7 +59,10 @@ fn process_links_results_and_preserves_answer_target() {
     let mut data = Transcript::default();
     data.apply(turn);
     assert_eq!(data.rows.len(), 3);
-    assert_eq!(data.rows[1].title.as_ref(), "已完成 · 2 项操作");
+    assert_eq!(
+        data.rows[1].title.as_ref(),
+        "思考过程 · 修改 1 个文件 · 调用 1 次工具"
+    );
     assert_eq!(data.rows[2].prompt, Some(0));
     data.process("row-2");
     assert!(!data.rows.iter().any(|r| r.id.as_ref() == "row-4"));
@@ -58,6 +80,29 @@ fn process_links_results_and_preserves_answer_target() {
     );
 }
 
+#[test]
+fn collapsed_summary_counts_files_once_even_when_result_arrives_first() {
+    let mut b = batch("");
+    let e = b.entries.pop().unwrap();
+    for (i, k) in ["result", "tool", "tool", "assistant"]
+        .into_iter()
+        .enumerate()
+    {
+        b.entries.push(Entry {
+            id: format!("part{i}"),
+            kind: k.into(),
+            text: "a.ts".into(),
+            name: Some("edit".into()),
+            call_id: Some(if i < 2 { "a" } else { "b" }.into()),
+            status: (i == 2).then(|| "error".into()),
+            ..e.clone()
+        });
+    }
+    let mut t = Transcript::default();
+    t.apply(b);
+    assert_eq!(t.rows[0].title.as_ref(), "修改 1 个文件 · 1 项失败");
+    assert_eq!(t.rows[0].id.as_ref(), "part1");
+}
 #[test]
 fn image_source_survives_prepend_and_counts_towards_bytes() {
     let mut data = Transcript::default();

@@ -57,11 +57,7 @@ impl Desk {
                         jobs?,
                         Ink {
                             text: p.text,
-                            surface: if p.canvas == tedr_theme::DARK.canvas {
-                                0x1e1f23
-                            } else {
-                                0xf7f8fa
-                            },
+                            surface: p.hover,
                             border: p.border,
                             muted: p.muted,
                             accent: p.accent,

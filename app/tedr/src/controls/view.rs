@@ -26,7 +26,7 @@ impl Desk {
                         if f.read(cx).is_composing() {
                             return;
                         }
-                        let model = f.read(cx).text().trim().to_owned();
+                        let model = f.read(cx).value().trim().to_owned();
                         let key = desk.controls.model_key();
                         if id == "model-clear" || model.is_empty() {
                             desk.controls.models.remove(&key);

@@ -21,6 +21,8 @@ use std::{
     rename_all_fields = "camelCase"
 )]
 pub enum Action {
+    Queue {queue_id:String,op:String},
+    Answer {ask_id:String,answers:std::collections::BTreeMap<String,Vec<String>>},
     Models { provider:String },
     Choose { choice:String, value:String },
     Run {
@@ -64,7 +66,7 @@ fn decode(v: &Value) -> Reply {
         return Reply::Unconfirmed;
     }
     match v["type"].as_str() {
-        Some("choose") => Reply::Submitted,
+        Some("choose"|"answer"|"queue") => Reply::Submitted,
         Some("models") => Reply::Models(serde_json::from_value(v["models"].clone()).unwrap_or_default()),
         Some("run") => v["sessionId"]
             .as_str()

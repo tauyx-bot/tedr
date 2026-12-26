@@ -4,7 +4,8 @@
 
 | 本地文件 | 上游及用途 | 改动与边界 |
 | --- | --- | --- |
-| [app/vendor/chat-list/src](app/vendor/chat-list/UPSTREAM.md) 下的 `sheprd_*.rs` | Sheprd `crates/sheprd-gpui/src/chat`，列表、富文本、选字、图片 | 接入本地行模型和主题。`sheprd_syntax.rs` 为本地着色逻辑，`sheprd_terminal_painter.rs` 只提取图片处理。 |
+| `app/tedr/src/timeline/zeron_viewport.rs` | [Zeron transcript.rs](https://github.com/zeronsh/zeron/blob/b0e62255daa56530ddb00ba8f9994c13b5d65c10/crates/ui/src/transcript.rs)，MIT，Copyright 2026 Wing | 移植行差异、阅读锚点、跟随弹簧和测试，适配 GPUI 0.3 ListState；不引入 ZUI。 |
+| [app/vendor/chat-list/src](app/vendor/chat-list/UPSTREAM.md) 下的 `sheprd_*.rs` | Sheprd `crates/sheprd-gpui/src/chat`，富文本、代码框、补丁、选字、图片 | 接入本地行模型和主题。`sheprd_terminal_painter.rs` 只提取图片处理。 |
 | `app/tedr/src/timeline/sheprd_{view,interaction,pictures}.rs` | 同一 Sheprd 提交的 `chat/view.rs`、`chat/view/selection.rs`、`chat/view/viewer.rs` 等 | 接入单窗口、选择、预览和只读提问。 |
 | [app/vendor/multiline-input/src](app/vendor/multiline-input/UPSTREAM.md) 下的 `sheprd_*.rs` | Sheprd `multiline_input`、`caret`、`words`、`text_editing` | 输入法、撤销、选择、滚动；`sheprd_lib.rs` 是本地入口。 |
 | [backend/src](backend/UPSTREAM.md) 和 `backend/test` | 原 chat-in-herdr 的 core-client、providers、runtime、history、storage、protocol 与测试 | 已合入 tedr 自有后端，按职责命名，保留来源记录。 |
@@ -16,4 +17,38 @@
 
 ## 未移植源码的部分
 
-`gpui-kit` 通过 Cargo 引入。界面参考图在 `.plans/reference/`。当前没有移植 Ghostex 或 Alma 源文件。
+直接锁定 `gpui-component 1.1.0`、`gpui-kit-assets 1.1.0`、`gpui 0.3.0`，已移除仅转导的 gpui-kit。官方组件直接使用 Cargo 依赖，不复制源码。界面参考图在 `.plans/reference/`。未移植 Zed、Ghostex 或 Alma 源文件。
+
+## 桌面组件清单
+
+| 位置 | 实际实现 | 来源与边界 |
+| --- | --- | --- |
+| 窗口和主题 | Root、ThemeMode::Light、GPUI 布局 | 官方依赖，旧绘制模块通过 Palette 取同一主题的颜色 |
+| 导航、最近会话 | Sidebar、SidebarMenu、SidebarMenuItem | 官方依赖，时间和运行状态用 suffix |
+| 项目和机器 | Tree、TreeState、ListItem、Popover、Button | 直接依赖。Tree 管理父子项与展开事件，业务层保留收藏、重命名、新建、机器路由和展开偏好 |
+| 标题、筛选、项目和消息菜单 | Toolbar、Popover、ListItem、Tooltip | 标准组合，弹层由库管理位置和关闭 |
+| 搜索、添加、重命名、模型 | Input、Popover、SearchableVec、ListItem | 直接使用 searchable_list 的搜索委托；模型 ID 仍可手填，结果列表不再限制五项 |
+| 输入工具栏、附件、队列、审批 | Toolbar、Button、ListItem、Popover | 标准组件组合，实际能力由会话提供 |
+| 状态 | Spinner、Alert、文字 | 直接依赖，运行与连接警告；上下文用量仍按后端摘要显示 |
+| 消息 | Message、MessageContent、Bubble、MessageFooter、Toolbar | 默认气泡，消息身份和回调由本地管理 |
+| 代码、工具和 Diff | Button、ListItem、Sheprd 富文本及 Diff 行 | 标准操作控件，折叠由虚拟行模型管理，保留跨块选字与公式投影 |
+| 主输入框 | Sheprd multiline-input | 标准 TextareaState 写入依赖窗口且 set_value 清空撤销历史、replace_all 重置光标。保留移植组件以支持异步恢复、中文组字保护和失败回填 |
+| 消息图片 | Sheprd Picture、GPUI 图片及标准按钮 | 保留原有跨图切换、解码和纹理释放逻辑 |
+| 滚动 | GPUI ListState、gpui-component Scrollbar、Zeron 锚点 | MessageScroller 1.1.0 未公开选字拖动和图片定位所需的底层接口；仅一套滚动控制器 |
+
+查不到满足需求的官方组件时，先查其他持续维护的库，再移植其他开源项目已有的组件和相关测试。记录缺口及授权，不把自行实现标为移植。
+
+## 高层组件审计
+
+固定版本与许可见上表。Zeron 路径相对 `crates/ui/src`，Sheprd 路径相对 `crates/sheprd-gpui/src/chat`。Zeron 桌面端已停止维护，只选取和 GPUI 分支无关的部分，不引入 ZUI、原文档服务器或终端界面。
+
+| 功能 | 来源和复用程度 | 仍由 tedr 负责 |
+| --- | --- | --- |
+| 分块和分组 | `timeline/zeron_groups.rs` 局部移植 `transcript.rs` 紧凑模式末尾回复规则、`crates/proto/src/view.rs` 工具摘要分类 | `model.rs` 通过 pulldown-cmark 切块、缓存内容指纹；按 call ID 关联独立结果，适配中文。没有移植完整 Zeron 文档模型和 `render_tool_group` |
+| 代码 | `sheprd_code_block.rs` 移植 `code_block.rs` 的 frame/header/body、横向滚动、行号与测试 | 主题、复制、换行和展开由宿主提供，不含上游条纹主题和设置预览 |
+| 高亮 | 直接依赖 gpui-component 的 SyntaxHighlighter 与 Tree-sitter 语法包 | `chat/highlight.rs` 仅映射别名和分行字节偏移，保留跨消息选字；无手写词法规则 |
+| 补丁 | `sheprd_diff.rs` 和 `sheprd_diff_tests.rs` 移植 `rich/diff.rs` 及其测试 | 行号、颜色、复制和折叠由现有渲染适配；上游仅在 512 行及字节预算内分类 |
+| Composer | `controls/sheprd_composer.rs` 局部移植 `view/layout.rs` 和 `view/layout/bubbles.rs`，沿用 Sheprd 编辑器 | 输入提交、工具栏设置、失败回填由宿主绑定；不移植 SheprdWindow、终端、语音和自动审批 |
+| 附件 | `controls/zeron_chips.rs` 移植 `composer.rs` 的字素截断、重名消歧及测试 | 预览、删除和传输是本地组件组合，未引入原编辑器内联提及系统 |
+| 多题表单 | `controls/zeron_wizard.rs` 移植 `composer.rs` 的 Wizard 状态及测试；Sheprd 的 `view/entries/questions.rs` 仅用于已回答历史 | `questions.rs` 绑定 Radio、Checkbox、独立输入和显式提交。后端核验请求及选项，不自动提交 |
+| 队列和消息栏 | 现有 SessionManager 队列、标准按钮和菜单组合 | 队列排序、撤回和继续绑定本地协议；Sheprd `view/panels.rs` 的 steer 与当前协议不同。消息编辑、重发和复制未移植完整上游操作栏 |

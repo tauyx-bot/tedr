@@ -1,4 +1,11 @@
 use super::*;
+use gpui_component::{
+    IndexPath,
+    input::{Input, InputEvent, InputState},
+    list::ListItem,
+    popover::Popover,
+    searchable_list::{SearchableListDelegate, SearchableVec},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Menu {
@@ -10,19 +17,55 @@ pub(super) enum Menu {
 }
 
 impl Desk {
-    pub(super) fn menu_toggle(&mut self, menu: Menu, w: &mut Window, cx: &mut Context<Self>) {
-        self.controls.menu = if self.controls.menu == Some(menu) {
-            None
-        } else {
-            Some(menu)
-        };
-        if self.controls.menu == Some(Menu::Model) {
-            let field = self.setup_field("模型 ID", cx);
-            field.update(cx, |input, cx| {
-                input.set_text_quiet(self.controls.model(), cx)
+    pub(super) fn controls_popover(
+        &self,
+        id: impl Into<ElementId>,
+        menu: Menu,
+        trigger: Button,
+        cx: &mut Context<Self>,
+    ) -> Popover {
+        let open = self.controls.menu == Some(menu);
+        let mut pop = Popover::new(id)
+            .trigger(trigger)
+            .open(open)
+            .on_open_change(cx.listener(move |desk, next: &bool, w, cx| {
+                if *next {
+                    desk.open_controls_menu(menu, w, cx);
+                } else if desk.controls.menu == Some(menu) {
+                    desk.controls.menu = None;
+                    cx.notify();
+                }
+            }));
+        if open && let Some(key) = self.composer_key() {
+            if menu == Menu::Model
+                && let Some(field) = self.composer_model_input()
+            {
+                pop = pop.track_focus(&field.read(cx).focus_handle(cx));
+            }
+            pop = pop.children(self.popup(&key, cx));
+        }
+        pop
+    }
+    fn open_controls_menu(&mut self, menu: Menu, w: &mut Window, cx: &mut Context<Self>) {
+        self.controls.menu = Some(menu);
+        if menu == Menu::Model {
+            let model = self.controls.model().to_owned();
+            let field = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder("搜索或填写模型 ID")
+                    .default_value(model)
             });
-            w.focus(&field.read(cx).focus.clone(), cx);
-            self.controls.choices.clear();
+            field.update(cx, |input, cx| input.focus(w, cx));
+            cx.subscribe_in(&field, w, |desk, field, _: &InputEvent, w, cx| {
+                if let Some(items) = desk.controls.choices.as_mut() {
+                    items
+                        .perform_search(field.read(cx).value().trim(), w, cx)
+                        .detach();
+                }
+                cx.notify();
+            })
+            .detach();
+            self.controls.choices = None;
             if self.controls.agent != Agent::Custom
                 && let Some(machine) = self.state.machine.as_deref()
             {
@@ -30,22 +73,29 @@ impl Desk {
                     machine,
                     None,
                     Action::Models {
-                        provider: self.controls.agent.program().unwrap_or_default().into(),
+                        provider: self.controls.agent.provider().unwrap_or_default().into(),
                     },
                 );
                 let id = field.entity_id();
+                let window = w.window_handle();
                 cx.spawn(async move |this, cx| {
                     if let Reply::Models(models) = receive(rx, cx).await {
-                        let _ = this.update(cx, |desk, cx| {
-                            if desk
-                                .controls
-                                .model_input
-                                .as_ref()
-                                .is_some_and(|f| f.entity_id() == id)
-                            {
-                                desk.controls.choices = models;
-                                cx.notify();
-                            }
+                        let _ = window.update(cx, |_, w, cx| {
+                            this.update(cx, |desk, cx| {
+                                if let Some(field) = desk
+                                    .controls
+                                    .model_input
+                                    .as_ref()
+                                    .filter(|f| f.entity_id() == id)
+                                {
+                                    let mut items = SearchableVec::new(models);
+                                    items
+                                        .perform_search(field.read(cx).value().trim(), w, cx)
+                                        .detach();
+                                    desk.controls.choices = Some(items);
+                                    cx.notify();
+                                }
+                            })
                         });
                     }
                 })
@@ -55,7 +105,7 @@ impl Desk {
         }
         cx.notify();
     }
-    pub(crate) fn composer_model_input(&self) -> Option<Field> {
+    pub(crate) fn composer_model_input(&self) -> Option<Entity<InputState>> {
         self.controls.model_input.clone()
     }
     fn option(
@@ -66,35 +116,31 @@ impl Desk {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let p = self.p;
-        let el = div()
-            .id(id)
-            .flex()
-            .w_full()
-            .items_center()
-            .gap_2()
-            .h(px(32.))
-            .px_2()
-            .rounded_md()
-            .cursor_pointer()
-            .text_size(px(13.))
-            .text_color(rgb(p.text))
-            .when(selected, |d| d.bg(rgb(p.selected)))
-            .hover(move |s| s.bg(rgb(p.hover)))
-            .child(Icon::new(icon).size(px(15.)).text_color(rgb(p.muted)))
-            .child(div().flex_1().child(label))
-            .when(selected, |d| {
-                d.child(
-                    Icon::new(Glyph::Check)
-                        .size(px(14.))
-                        .text_color(rgb(p.accent)),
-                )
-            })
+        let el = ListItem::new(id)
+            .selected(selected)
+            .confirmed(selected)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        if id == "agent-cursor" {
+                            Icon::default().path("icons/cursor.svg")
+                        } else {
+                            Icon::new(icon)
+                        }
+                        .size(px(15.)),
+                    )
+                    .child(label),
+            )
             .on_click(cx.listener(move |desk, _, w, cx| {
                 desk.controls.menu = None;
                 match id {
                     "agent-codex" => desk.choose_agent(Agent::Codex, w, cx),
                     "agent-pi" => desk.choose_agent(Agent::Pi, w, cx),
+                    #[cfg(feature = "automation")]
+                    "agent-cursor" => desk.choose_agent(Agent::Cursor, w, cx),
                     "agent-custom" | "advanced" => desk.choose_agent(Agent::Custom, w, cx),
                     "permission-default" => desk.controls.permission = Sandbox::Default,
                     "permission-read-only" => desk.controls.permission = Sandbox::ReadOnly,
@@ -109,20 +155,15 @@ impl Desk {
     pub(super) fn popup(&self, key: &DraftKey, cx: &mut Context<Self>) -> Option<Div> {
         let menu = self.controls.menu?;
         let p = self.p;
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .w(px(188.))
-            .gap_1()
-            .p_2()
-            .bg(rgb(p.canvas))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(rgb(p.border))
-            .shadow_lg();
+        let mut panel = div().flex().flex_col().w(px(188.)).gap_1();
         match menu {
             Menu::Agent => {
-                for (id, agent) in [("agent-codex", Agent::Codex), ("agent-pi", Agent::Pi)] {
+                for (id, agent) in [
+                    ("agent-codex", Agent::Codex),
+                    ("agent-pi", Agent::Pi),
+                    #[cfg(feature = "automation")]
+                    ("agent-cursor", Agent::Cursor),
+                ] {
                     panel = panel.child(self.option(
                         id,
                         agent.label(),
@@ -165,48 +206,52 @@ impl Desk {
                             .text_color(rgb(p.muted))
                             .child("模型"),
                     )
-                    .child(self.form_field("model-input", &field))
-                    .children(
-                        self.controls
-                            .choices
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, name)| {
-                                name.to_lowercase()
-                                    .contains(&field.read(cx).text().trim().to_lowercase())
-                            })
-                            .take(5)
-                            .map(|(i, name)| {
-                                let value = name.clone();
-                                let id = format!("model-option:{i}");
-                                self.composer_node(
-                                    div()
-                                        .id(SharedString::from(id.clone()))
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .hover(move |d| d.bg(rgb(p.hover)))
-                                        .text_size(px(12.))
-                                        .child(name.clone())
-                                        .on_click(cx.listener(move |desk, _, w, cx| {
-                                            let key = desk.controls.model_key();
-                                            desk.controls.models.insert(key, value.clone());
-                                            desk.controls.menu = None;
-                                            desk.controls.model_input = None;
-                                            desk.state.touched = true;
-                                            desk.save_preferences();
-                                            if let Some(input) = &desk.input {
-                                                w.focus(&input.read(cx).focus.clone(), cx);
-                                            }
-                                            cx.notify();
-                                        })),
-                                    &id,
-                                    "button",
-                                    name,
-                                    false,
-                                )
-                            }),
+                    .child(self.composer_node(
+                        Input::new(&field),
+                        "model-input",
+                        "textbox",
+                        &field.read(cx).value(),
+                        false,
+                    ))
+                    .child(
+                        div()
+                            .id("model-results")
+                            .max_h(px(180.))
+                            .overflow_y_scroll()
+                            .children(
+                                self.controls
+                                    .choices
+                                    .iter()
+                                    .flat_map(|items| {
+                                        (0..items.items_count(0)).filter_map(move |i| {
+                                            items.item(IndexPath::new(i)).map(|name| (i, name))
+                                        })
+                                    })
+                                    .map(|(i, name)| {
+                                        let value = name.clone();
+                                        let id = format!("model-option:{i}");
+                                        self.composer_node(
+                                            ListItem::new(SharedString::from(id.clone()))
+                                                .child(name.clone())
+                                                .on_click(cx.listener(move |desk, _, w, cx| {
+                                                    let key = desk.controls.model_key();
+                                                    desk.controls.models.insert(key, value.clone());
+                                                    desk.controls.menu = None;
+                                                    desk.controls.model_input = None;
+                                                    desk.state.touched = true;
+                                                    desk.save_preferences();
+                                                    if let Some(input) = &desk.input {
+                                                        w.focus(&input.read(cx).focus.clone(), cx);
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                            &id,
+                                            "button",
+                                            name,
+                                            false,
+                                        )
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -232,27 +277,6 @@ impl Desk {
                 panel = panel.child(self.button("preview-close", "关闭", true, cx));
             }
         }
-        let host = div()
-            .absolute()
-            .bottom(px(39.))
-            .when(menu == Menu::Model, |d| d.right(px(40.)))
-            .when(menu != Menu::Model, |d| {
-                d.left(px(match menu {
-                    Menu::Agent if self.controls.agent == Agent::Codex => 148.,
-                    Menu::Agent | Menu::Permission => 36.,
-                    _ => 0.,
-                }))
-            })
-            .child(
-                panel
-                    .occlude()
-                    .on_mouse_down_out(cx.listener(move |desk, _, _, cx| {
-                        if desk.controls.menu == Some(menu) {
-                            desk.controls.menu = None;
-                            cx.notify();
-                        }
-                    })),
-            );
-        Some(host)
+        Some(panel)
     }
 }

@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
-import { basename, isAbsolute, normalize, parse } from 'node:path';
 import type { HistoryStore } from '../storage/index.ts';
 import { posix, win32 } from 'node:path';
 
@@ -22,6 +21,7 @@ export function workspaceId(machine: string, cwd?: string | null): string | unde
 }
 
 interface RegisteredProject {
+  machine: string;
   id: string;
   workspaceId: string;
   cwd: string;
@@ -33,47 +33,41 @@ interface RegisteredProject {
 const projectsKey = 'registered-projects:v1';
 export const registeredProjects = (store: HistoryStore) => store.getPreference<RegisteredProject[]>(projectsKey) ?? [];
 
-async function directory(path: string) {
-  return isAbsolute(path) && await stat(path).then(s => s.isDirectory(), () => false);
-}
+export type RemoteDirectory=(machine:string,path:string,browse:boolean)=>Promise<string[]>;
 
-export async function projectRequest(store: HistoryStore, op: string, request: Record<string, unknown>) {
-  if (request.machine && request.machine !== 'local') throw new Error('仅支持本机项目');
-  let path: string | undefined;
-  if (op === 'project.add' || (op === 'project.update' && request.cwd !== undefined)) {
-    if (typeof request.cwd !== 'string' || !await directory(request.cwd)) throw new Error('文件夹不可用，请重新选择');
-    path = normalize(request.cwd);
+export async function projectRequest(store:HistoryStore, op:string, request:Record<string,unknown>, remote?:RemoteDirectory){
+  const machine=String(request.machine??'local');
+  if(op==='project.list')return registeredProjects(store).filter(p=>p.machine===machine);
+  const api=machine==='local'?win32:posix;
+  const raw=String(request.cwd??'').trim();
+  const path=api.normalize(raw);
+  const key=workspaceId(machine,path);
+  if(!key||!api.isAbsolute(path)||/[\0\r\n]/.test(path))throw Error('请输入绝对目录路径');
+  if(op==='project.add'||op==='project.browse'){
+    if(machine==='local'){
+      if(!await stat(path).then(s=>s.isDirectory(),()=>false))throw Error('文件夹不可用，请重新选择');
+    }else{
+      if(!remote)throw Error('机器离线');
+      const paths=await remote(machine,path,op==='project.browse');
+      if(op==='project.browse')return paths;
+    }
   }
-  // Read after filesystem validation so concurrent windows merge against the latest list.
-  let projects = registeredProjects(store);
-  const match = path && projects.find(p => p.workspaceId === workspaceId('local', path));
-  let project = projects.find(p => p.id === request.projectId);
-  if (op === 'project.add' && path) {
-    if (match) { project = match; project.collapsed = false; }
-    else {
-      project = { id: randomUUID(), workspaceId: workspaceId('local', path)!, cwd: path,
-        name: basename(path) || parse(path).root, pinned: false, collapsed: false };
+  const projects=registeredProjects(store);
+  let project=projects.find(p=>p.machine===machine&&p.workspaceId===key);
+  const name=typeof request.name==='string'?request.name.trim():'';
+  if(op==='project.add'){
+    if(project)project.collapsed=false;
+    else{
+      project={machine,id:randomUUID(),workspaceId:key,cwd:path,name:name||api.basename(path)||path,pinned:false,collapsed:false};
       projects.push(project);
     }
-  } else if (op !== 'project.list') {
-    if (!project) throw new Error('项目不存在，请刷新');
-    if (op === 'project.remove') projects = projects.filter(p => p !== project);
-    else {
-      if (match && match !== project) throw new Error('文件夹已绑定其他项目');
-      if (path) {
-        const old = project.workspaceId;
-        project.workspaceId = workspaceId('local', path)!;
-        project.cwd = path;
-        const agent = store.getPreference<string>(`workspace-agent:${old}`);
-        if (agent) store.setPreference(`workspace-agent:${project.workspaceId}`, agent);
-      }
-      if (typeof request.name === 'string' && request.name.trim()) project.name = request.name.trim();
-      if (typeof request.collapsed === 'boolean') project.collapsed = request.collapsed;
-      if (typeof request.pinned === 'boolean') project.pinned = request.pinned;
-    }
-  }
-  if (op !== 'project.list') store.setPreference(projectsKey, projects);
-  return { projectId: project?.id, projects: await Promise.all(projects.map(async ({ cwd, ...p }) => ({
-    ...p, parentLabel: basename(parse(cwd).dir), available: await directory(cwd),
-  }))) };
+  }else if(!project)throw Error('项目不存在');
+  else if(op==='project.remove')projects.splice(projects.indexOf(project),1);
+  else if(op==='project.update'){
+    if(name)project.name=name;
+    if(typeof request.pinned==='boolean')project.pinned=request.pinned;
+    if(typeof request.collapsed==='boolean')project.collapsed=request.collapsed;
+  }else throw Error('未知项目操作');
+  store.setPreference(projectsKey,projects);
+  return project.cwd;
 }

@@ -28,7 +28,7 @@ impl State {
             deliveries: Vec::new(),
             recent: Vec::new(),
             project: None,
-            font: 14,
+            font: 15,
             touched: false,
             data,
             machine: None,
@@ -158,6 +158,7 @@ mod tests {
                 .into(),
             sessions: [("a", "1"), ("a", "2"), ("b", "1")]
                 .map(|(machine, id)| Session {
+                    questionnaire: None,
                     actions: vec![],
                     summary: String::new(),
                     agent: "codex".into(),

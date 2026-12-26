@@ -1,6 +1,9 @@
 mod actions;
 mod cards;
 mod model;
+mod zeron_groups;
+mod zeron_viewport;
+use zeron_viewport::ViewportAnchor;
 mod sheprd_interaction;
 mod sheprd_pictures;
 mod sheprd_view;
@@ -21,7 +24,7 @@ struct Display {
 
 pub(crate) struct Bookmark {
     key: (String, String),
-    anchor: Option<(SharedString, SharedString, usize, Pixels)>,
+    anchor: Option<ViewportAnchor>,
     groups: HashSet<String>,
     expanded: HashSet<String>,
     display: Display,
@@ -51,19 +54,8 @@ impl Desk {
             return;
         }
         let top = chat.data.feed.list.logical_scroll_top();
-        let anchor = chat
-            .data
-            .rows
-            .get(top.item_ix)
-            .filter(|_| !chat.data.feed.following())
-            .map(|row| {
-                (
-                    row.id.clone(),
-                    row.kind.clone(),
-                    (row.key.0 & 0xfffff) as usize,
-                    top.offset_in_item,
-                )
-            });
+        let anchor =
+            ViewportAnchor::capture(&chat.data.rows, top).filter(|_| !chat.data.feed.following());
         chat.display.menu = None;
         chat.display.copied = None;
         let cache = &mut self.rich.bookmarks;
@@ -177,17 +169,16 @@ impl Desk {
                                 && let Some(mut mark) = chat.restore.take()
                             {
                                 chat.display = std::mem::take(&mut mark.display);
-                                if let Some((id, kind, part, offset)) = &mark.anchor {
-                                    if let Some(item_ix) = chat.data.rows.iter().position(|r| {
-                                        r.id == *id
-                                            && r.kind == *kind
-                                            && (r.key.0 & 0xfffff) as usize == *part
-                                    }) {
+                                if let Some(anchor) = &mark.anchor {
+                                    if let Some(top) =
+                                        anchor.resolve_exact(&chat.data.rows).or_else(|| {
+                                            (!chat.data.has_more)
+                                                .then(|| anchor.resolve(&chat.data.rows))
+                                                .flatten()
+                                        })
+                                    {
                                         chat.data.feed.hold();
-                                        chat.data.feed.list.scroll_to(ListOffset {
-                                            item_ix,
-                                            offset_in_item: *offset,
-                                        });
+                                        chat.data.feed.list.scroll_to(top);
                                     } else if chat.data.has_more
                                         && chat.data.stale.is_none()
                                         && stream.history()
@@ -206,7 +197,8 @@ impl Desk {
                                     (measure.0, measure.1.elapsed().as_secs_f64() * 1000.);
                             }
                             cx.notify();
-                        } else if !loading_history
+                        }
+                        if !loading_history
                             && chat.data.has_more
                             && chat.data.stale.is_none()
                             && !chat.data.feed.following()

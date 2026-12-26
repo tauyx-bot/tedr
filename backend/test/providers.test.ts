@@ -28,12 +28,13 @@ test("Cursor CLI events: partial text once, tools shown, refused tools explained
   assert.deepEqual(read({ type: "result", result: "开始完成" }), []);
 });
 
-test("Cursor CLI: a connection lost while starting is retried, one lost later is not", async () => {
+test("Cursor CLI never resends unconfirmed input after a disconnect", async () => {
   const run = async (plays: Array<{ lines?: object[]; stderr?: string }>) => {
     const sent: string[] = [];
     const events: AgentEvent[] = [];
     let closed = 0;
-    const cli = new CursorCli(null as any, "/work", "b61219f8-3dcf-4886-8a43-89a4744ae287", async () => {
+    const cli = new CursorCli(null as any, "/work", "b61219f8-3dcf-4886-8a43-89a4744ae287", async (options) => {
+      assert.match(options.commandLine, /--resume b61219f8-3dcf-4886-8a43-89a4744ae287 --model auto$/);
       const play = plays[sent.length]!;
       let line = (_: string) => {};
       let exit = () => {};
@@ -47,11 +48,12 @@ test("Cursor CLI: a connection lost while starting is retried, one lost later is
         },
         close: async () => void closed++,
       };
-    }, 1);
+    });
     const ended = new Promise<void>((done) => cli.onEvent((event) => {
       events.push(event);
       if (event.type === "error" || event.type === "turn-completed") done();
     }));
+    await cli.setModel("auto");
     await cli.send("你好");
     await ended;
     await new Promise((done) => setTimeout(done, 150));
@@ -61,13 +63,13 @@ test("Cursor CLI: a connection lost while starting is retried, one lost later is
   const lost = { stderr: "Error: [aborted] socket hang up" };
   const answer = [{ type: "assistant", message: { content: [{ type: "text", text: "好" }] } }, { type: "result", result: "好" }];
 
-  const recovered = await run([lost, lost, { lines: answer }]);
-  assert.deepEqual(recovered.sent, ["你好\n", "你好\n", "你好\n"]);
+  const recovered = await run([{ lines: answer }]);
+  assert.deepEqual(recovered.sent, ["你好\n"]);
   assert.deepEqual(recovered.types, ["turn-started", "text-delta", "turn-completed"]);
 
   const down = await run([lost, lost, lost]);
-  assert.equal(down.sent.length, 3);
-  assert.match(String(down.last.message), /没有送达.*socket hang up/);
+  assert.equal(down.sent.length, 1);
+  assert.match(String(down.last.message), /未确认.*socket hang up/);
 
   // Cursor has the message once it has said anything, and other errors don't go away by themselves.
   assert.equal((await run([{ ...lost, lines: [{ type: "system", subtype: "init" }] }])).sent.length, 1);
@@ -249,6 +251,17 @@ test("Pi adapter: state, new session, prompt stream, tool events and abort", asy
   await adapter.close();
 });
 
+test("Cursor rejects missing or mismatched identities before sending", async () => {
+  const tr = new FakeTransport();
+  tr.onSent = (m) => tr.reply(m.id, m.method === "session/load" ? {sessionId:"other"} : {});
+  const adapter = await CursorAdapter.start({transport:tr,cwd:"/work"});
+  await assert.rejects(adapter.openSession(), /未确认会话身份/);
+  await assert.rejects(adapter.openSession("expected"), /未确认会话身份/);
+  await assert.rejects(adapter.send("no"), /no Cursor session/);
+  assert.ok(!tr.sent.some(m=>m.method === "session/prompt"));
+  await adapter.close();
+});
+
 test("Cursor adapter: ACP initialize, session list/new/load, prompt chunks and cancel", async () => {
   const tr = new FakeTransport();
   const events: AgentEvent[] = [];
@@ -256,7 +269,8 @@ test("Cursor adapter: ACP initialize, session list/new/load, prompt chunks and c
   tr.onSent = (m) => {
     if (m.method === "initialize") tr.reply(m.id, { agentInfo: { name: "cursor", version: "2026" }, protocolVersion: 1 });
     else if (m.method === "session/list") tr.reply(m.id, { sessions: [{ sessionId: "s1", title: "Old", updatedAt: "2026-01-01T00:00:00Z" }] });
-    else if (m.method === "session/new") tr.reply(m.id, { sessionId: "s2" });
+    else if (m.method === "session/new") tr.reply(m.id, { sessionId: "s2", models: {availableModels: [{modelId:"auto"}]} });
+    else if (m.method === "session/set_model") tr.reply(m.id, {});
     else if (m.method === "session/load") tr.reply(m.id, {});
     else if (m.method === "session/prompt") promptId = m.id;
   };
@@ -267,14 +281,20 @@ test("Cursor adapter: ACP initialize, session list/new/load, prompt chunks and c
   assert.deepEqual(await adapter.openSession("s1"), { sessionId: "s1" });
   assert.equal(tr.sent.find((m) => m.method === "session/load")?.params.sessionId, "s1");
   assert.deepEqual(await adapter.openSession(), { sessionId: "s2" });
+  assert.deepEqual(await adapter.listModels(), [{id:"auto",name:"auto"}]);
+  await adapter.setModel("auto");
+  assert.deepEqual(tr.sent.at(-1).params, {sessionId:"s2", modelId:"auto"});
+  tr.receive({jsonrpc:"2.0",method:"session/update",params:{sessionId:"s1",update:{sessionUpdate:"agent_message_chunk",content:{text:"wrong"}}}});
 
   assert.deepEqual(await adapter.send("hi"), { accepted: true });
   assert.equal(promptId !== null, true);
+  tr.receive({jsonrpc:"2.0",method:"session/update",params:{sessionId:"s2",update:{sessionUpdate:"agent_thought_chunk",content:{text:"thinking"}}}});
   tr.receive({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s2", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "yo" } } } });
   tr.receive({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s2", update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "read", status: "pending" } } });
   tr.receive({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
   await tick();
   assert.equal(events.find((e) => e.type === "text-delta")?.delta, "yo");
+  assert.equal(events.find((e) => e.type === "thinking-delta")?.delta, "thinking");
   assert.equal(events.some((e) => e.type === "tool-started" && e.callId === "t1"), true);
   assert.equal(events.some((e) => e.type === "turn-completed"), true);
 

@@ -6,9 +6,6 @@ import type { AgentAdapter, AgentEvent, AgentAttachment } from "./types.ts";
 type LocalPipeOptions = Parameters<typeof LocalPipeProcess.start>[1];
 export type CliProcess = Pick<LocalPipeProcess, "onLine" | "onExit" | "finishInput" | "close" | "stderrTail">;
 
-/** cursor-agent now and then loses its connection while starting, before the message is on file. */
-const NETWORK = /socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|fetch failed|network/i;
-const ATTEMPTS = 3;
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 const clip = (value: unknown): unknown => (typeof value === "string" && value.length > 4000 ? value.slice(0, 4000) + "…" : value);
@@ -83,9 +80,9 @@ export class CursorCli implements AgentAdapter {
   private model = "";
   private closed = false;
   private readonly start: (options: LocalPipeOptions) => Promise<CliProcess>;
-  private cwd:string; private id:string; private retryMs:number;
-  constructor(conn: CoreConnection, cwd: string, id: string, start?: (options: LocalPipeOptions) => Promise<CliProcess>, retryMs = 1000) {
-    this.cwd=cwd; this.id=id; this.retryMs=retryMs;
+  private cwd:string; private id:string;
+  constructor(conn: CoreConnection, cwd: string, id: string, start?: (options: LocalPipeOptions) => Promise<CliProcess>) {
+    this.cwd=cwd; this.id=id;
     this.start = start ?? ((options) => LocalPipeProcess.start(conn, options));
     if (!/^[\da-f-]{36}$/i.test(id)) throw new Error("无效的 Cursor CLI 会话 ID");
   }
@@ -110,7 +107,7 @@ export class CursorCli implements AgentAdapter {
     const proc = await this.launch();
     if (this.closed) { await proc.close(); throw new Error("会话已关闭"); }
     this.emit({ type: "turn-started" });
-    this.run(proc, text, 1);
+    this.run(proc, text);
     return { accepted: true as const };
   }
   private launch(): Promise<CliProcess> {
@@ -119,9 +116,8 @@ export class CursorCli implements AgentAdapter {
       commandLine: `cursor-agent --print --output-format stream-json --stream-partial-output --resume ${this.id}${this.model ? ` --model ${this.model}` : ""}`,
     });
   }
-  private run(proc: CliProcess, text: string, attempt: number): void {
+  private run(proc: CliProcess, text: string): void {
     this.proc = proc;
-    let heard = false; // any event: from then on Cursor has the message, and sending it again would repeat it
     let replied = false;
     const read = cursorCliReader();
     const finish = (error?: string) => {
@@ -133,7 +129,6 @@ export class CursorCli implements AgentAdapter {
       if (this.proc !== proc) return;
       let event;
       try { event = JSON.parse(line); } catch { return; }
-      heard = true;
       for (const shown of read(event)) {
         if (shown.type === "text-delta") replied = true;
         this.emit(shown);
@@ -149,17 +144,8 @@ export class CursorCli implements AgentAdapter {
       const reason = proc.stderrTail.trim().slice(-400);
       void proc.close().catch(() => {}); // its pipes
       if (this.proc !== proc) return;
-      if (heard || !NETWORK.test(reason)) return finish(reason || "Cursor CLI 未返回完成状态");
-      if (attempt >= ATTEMPTS) return finish(`连不上 Cursor，已自动重试 ${ATTEMPTS - 1} 次，这条消息没有送达：${reason}`);
-      await sleep(this.retryMs * attempt);
-      if (this.proc !== proc) return; // stopped meanwhile
-      try {
-        const next = await this.launch();
-        if (this.proc === proc) this.run(next, text, attempt + 1);
-        else await next.close();
-      } catch (error) {
-        finish(error instanceof Error ? error.message : String(error));
-      }
+      // Once stdin was written, even a silent disconnect cannot prove non-delivery.
+      finish(`Cursor CLI 未确认完成，未重发：${reason || "进程已退出"}`);
     });
     proc.finishInput(text + "\n");
   }

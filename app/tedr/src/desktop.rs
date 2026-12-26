@@ -1,6 +1,6 @@
 use super::*;
 use crate::sidebar::Menu;
-use gpui_kit::component::label::Label;
+use gpui_component::alert::Alert;
 
 impl Desk {
     pub(crate) fn is_home(&self) -> bool {
@@ -118,7 +118,7 @@ impl Desk {
             )
             .child(
                 self.tracked(
-                    div().min_w(px(1.)).h(px(22.)),
+                    div().flex().items_center().gap_1().min_w(px(1.)).h(px(22.)),
                     "session-status",
                     "status",
                     s.status.clone(),
@@ -126,9 +126,17 @@ impl Desk {
                 )
                 .text_color(rgb(color))
                 .text_size(px(12.))
+                .children((s.status == "working").then(gpui_component::spinner::Spinner::new))
                 .child(status),
             )
-            .child(self.nav_icon("session-more", "ellipsis", "会话选项", cx))
+            .child(
+                gpui_component::toolbar::Toolbar::new("session-tools").content(self.nav_icon(
+                    "session-more",
+                    "ellipsis",
+                    "会话选项",
+                    cx,
+                )),
+            )
     }
 }
 
@@ -244,11 +252,8 @@ impl Render for Desk {
                     .right_6()
                     .top_2()
                     .text_color(rgb(p.warning))
-                    .child(Label::new(warning)),
+                    .child(Alert::warning("connection-warning", warning)),
             );
-        }
-        if self.nav.menu == Menu::Header {
-            main = main.child(self.header_menu(cx));
         }
         let mut root = div()
             .flex()

@@ -95,6 +95,14 @@ fn number(s: &str) -> Result<f32, &'static str> {
 }
 fn position(nodes: &[Value], a: &[String]) -> Result<Point<Pixels>, &'static str> {
     match a {
+        [id] if id.starts_with("scrollbar:") => {
+            let [x, y, w, h] = rect(nodes, "timeline")?;
+            let fraction = number(&id[10..])?;
+            if !(0.0..=1.0).contains(&fraction) {
+                return Err("invalid scrollbar fraction");
+            }
+            Ok(point(px(x + w - 6.), px(y + h * fraction)))
+        }
         [id] => {
             let [x, y, w, h] = rect(nodes, id)?;
             Ok(point(px(x + w / 2.), px(y + h / 2.)))
@@ -111,7 +119,15 @@ fn execute(
     a: &[String],
     frame: u64,
 ) -> Reply {
-    let root = view.downcast::<Desk>().map_err(|_| "invalid root")?;
+    let host = view
+        .downcast::<gpui_component::Root>()
+        .map_err(|_| "invalid root")?;
+    let root = host
+        .read(cx)
+        .view()
+        .clone()
+        .downcast::<Desk>()
+        .map_err(|_| "invalid desk")?;
     let desk = root.read(cx);
     let nodes = desk
         .layout
@@ -164,18 +180,26 @@ fn execute(
                 }
                 _ => return Err("expected text or key"),
             };
-            {
+            if matches!(a,[id,_] if id=="nav-input") {
+                let field = desk
+                    .nav
+                    .edit
+                    .as_ref()
+                    .ok_or("no navigation input")?
+                    .1
+                    .clone();
+                field.update(cx, |input, cx| {
+                    input.focus(w, cx);
+                    input.set_value(text.to_owned(), w, cx);
+                });
+            } else if matches!(a,[id,_] if id=="model-input") {
+                let field = desk.composer_model_input().ok_or("model menu closed")?;
+                field.update(cx, |input, cx| {
+                    input.focus(w, cx);
+                    input.set_value(text.to_owned(), w, cx);
+                });
+            } else {
                 let field = match a {
-                    [id, _] if id == "nav-input" => desk
-                        .nav
-                        .edit
-                        .as_ref()
-                        .ok_or("no navigation input")?
-                        .1
-                        .clone(),
-                    [id, _] if id == "model-input" => {
-                        desk.composer_model_input().ok_or("model menu closed")?
-                    }
                     [id, _] if id == "run-command" || id == "run-cwd" => {
                         let form = desk.controls.form.as_ref().ok_or("no run form")?;
                         rect(&nodes, id)?;

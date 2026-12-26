@@ -63,18 +63,15 @@ fn changes(text: &str) -> std::borrow::Cow<'_, str> {
     text.into()
 }
 
-fn header(line: &str) -> bool {
-    line.starts_with("+++ ") || line.starts_with("--- ") || line.starts_with("@@")
-}
+use crate::diff::Kind;
 
 pub fn counts(text: &str) -> (usize, usize) {
-    changes(text)
-        .lines()
-        .filter(|line| !header(line))
-        .fold((0, 0), |(a, d), line| {
+    crate::diff::rows(&changes(text), usize::MAX)
+        .iter()
+        .fold((0, 0), |(a, d), r| {
             (
-                a + usize::from(line.starts_with('+')),
-                d + usize::from(line.starts_with('-')),
+                a + usize::from(r.kind == Kind::Added),
+                d + usize::from(r.kind == Kind::Removed),
             )
         })
 }
@@ -89,11 +86,23 @@ pub fn diff(text: &str, surface: u32, added: u32, removed: u32, muted: u32) -> D
         .text_size(px(13.))
         .line_height(px(20.));
     let mut next = None;
-    for line in changes(text).lines() {
-        if line.starts_with("*** ") {
-            continue;
+    let mut old = None;
+    let source = changes(text);
+    let parsed = crate::diff::rows(&source, usize::MAX);
+    for (i, line) in source.lines().enumerate() {
+        let kind = parsed.get(i).map_or(Kind::Meta, |r| r.kind);
+        if line.starts_with("diff --git ") || line.starts_with("*** ") {
+            old = None;
+            next = None;
         }
         if line.starts_with("@@") {
+            old = line.split_whitespace().find_map(|p| {
+                p.strip_prefix('-')?
+                    .split(',')
+                    .next()?
+                    .parse::<usize>()
+                    .ok()
+            });
             next = line.split_whitespace().find_map(|part| {
                 part.strip_prefix('+')?
                     .split(',')
@@ -103,22 +112,26 @@ pub fn diff(text: &str, surface: u32, added: u32, removed: u32, muted: u32) -> D
             });
         }
         let mut row = div().flex().px_2();
-        if header(line) {
+        if kind == Kind::Meta {
             row = row.text_color(rgb(muted));
-        } else if line.starts_with('+') {
+        } else if kind == Kind::Added {
             row = row.bg(rgba((added << 8) | 0x19)).text_color(rgb(added));
-        } else if line.starts_with('-') {
+        } else if kind == Kind::Removed {
             row = row.bg(rgba((removed << 8) | 0x19)).text_color(rgb(removed));
         }
-        let number = if !header(line)
-            && !line.starts_with('-')
-            && let Some(n) = next
-        {
-            next = Some(n.saturating_add(1));
-            n.to_string()
-        } else {
-            String::new()
-        };
+        let number = match kind {
+            Kind::Removed => old,
+            Kind::Meta => None,
+            _ => next,
+        }
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+        if matches!(kind, Kind::Context | Kind::Removed) {
+            old = old.map(|n| n.saturating_add(1));
+        }
+        if matches!(kind, Kind::Context | Kind::Added) {
+            next = next.map(|n| n.saturating_add(1));
+        }
         block = block.child(
             row.child(
                 div()

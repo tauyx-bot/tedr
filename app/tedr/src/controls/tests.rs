@@ -4,7 +4,11 @@ use super::{Agent, Sandbox, launch::launch};
 #[test]
 fn prompt_is_one_positional_argument_for_each_cli() {
     let prompt = "检查 'a b'\n$HOME; echo literal";
-    for (agent, bin) in [(Agent::Codex, "codex"), (Agent::Pi, "pi")] {
+    for (agent, bin) in [
+        (Agent::Codex, "codex"),
+        (Agent::Pi, "pi"),
+        (Agent::Cursor, "cursor-agent"),
+    ] {
         let Some(Action::Run { argv, cwd, .. }) = launch(
             agent,
             Sandbox::ReadOnly,
@@ -110,4 +114,16 @@ fn separate_machine_models() {
     assert_eq!(c.model(), "");
     c.sync_machine(Some("a"));
     assert_eq!(c.model(), "provider/deepseek");
+}
+
+#[test]
+fn cursor_preference_is_only_restored_in_automation() {
+    let mut c = super::Controls::default();
+    assert_eq!(Agent::Cursor.provider(), Some("cursor"));
+    c.agents.insert("a".into(), "cursor".into());
+    c.sync_machine(Some("a"));
+    assert_eq!(c.agent == Agent::Cursor, cfg!(feature = "automation"));
+    if !cfg!(feature = "automation") {
+        assert!(c.agent == Agent::Codex);
+    }
 }

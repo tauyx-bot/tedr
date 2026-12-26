@@ -5,9 +5,8 @@ Copyright 2026 Fabien Penso. Apache-2.0, see LICENSE and NOTICE.
 
 Source paths below are relative to `crates/sheprd-gpui/src`. For local `src/` paths below, prefix each Rust basename with `sheprd_` (e.g. `src/sheprd_lib.rs`). The host adapters are `timeline/sheprd_view.rs`, `timeline/sheprd_interaction.rs` and `timeline/sheprd_pictures.rs`.
 
-- `chat/list.rs` and `chat/tests/list.rs`: splice calculation and tests. Adapted imports; `EntryId` from `crates/sheprd-chat-protocol/src/model.rs` represents local row IDs only.
-- `chat/glide.rs`, `chat/glide/tests.rs`: scroll following, remeasurement and tests. `motion.rs` retains toggle easing with a normal clock.
-- `chat/chats/view_sync.rs`, `chat/view.rs`: adapted incremental splice, restart anchor, list processor and scroll watcher in `src/lib.rs` and `app/tedr/src/timeline/view.rs`.
+- `EntryId` from `crates/sheprd-chat-protocol/src/model.rs` represents local row IDs only. Glide, Feed and numeric-order splices were removed.
+- The desktop viewport instead adapts `StickSpring`, `diff_rows`, `ViewportAnchor` and spring regression tests from [Zeron](https://github.com/zeronsh/zeron/blob/b0e62255daa56530ddb00ba8f9994c13b5d65c10/crates/ui/src/transcript.rs) in `app/tedr/src/timeline/zeron_viewport.rs`. MIT, Copyright (c) 2026 Wing; full license in the root THIRD_PARTY_NOTICES.md.
 - `chat/view/layout.rs`, `chat/view/layout/bubbles.rs`, `chat/prepared.rs`, `chat/view/entries.rs`, `chat/view/rich/code.rs`: `src/rows.rs` adapts bubble layout, disclosure headers, thought preview and diff tint for plain text.
 - `chat/view/entries/questions.rs`: read-only presentation. No terminal attachment or automatic decisions.
 
@@ -15,7 +14,10 @@ Source paths below are relative to `crates/sheprd-gpui/src`. For local `src/` pa
 
 - `chat/rich.rs`, `chat/rich/{parse,math,math_input,quote,fence,size,code}.rs`: bounded pulldown-cmark parsing, structured blocks, code expansion, TeX normalization and RaTeX rasterization. Kept the associated fence, quote, code, display math, sizing and prose tests. Removed tests specific to Sheprd URL routing and the review syntax grammar; explicit HTTP links have display styling only.
 - `chat/visual.rs`, `terminal_painter/images.rs` and `crates/sheprd-client/src/text.rs`: extracted content identities, math jobs, texture preparation and the control-character filter. No remote media or filesystem access.
-- `chat/view/rich.rs` and `chat/view/rich/inline.rs`: adapted paragraph runs, word/formula grouping, markers, headings and table layout to GPUI. The host's `tedr/src/rich.rs` schedules bounded background preparation for nearby rows. `src/chat/syntax.rs` supplies lightweight lexical colors on expanded lines, without the upstream review grammar dependency.
+- `chat/view/rich.rs` and `chat/view/rich/inline.rs`: adapted paragraph runs, word/formula grouping, markers, headings and table layout to GPUI. The host schedules preparation for nearby rows. `src/chat/highlight.rs` bridges gpui-component SyntaxHighlighter spans to the selection renderer.
+- `chat/code_block.rs` and `chat/code_block/tests.rs`: `sheprd_code_block.rs` retains the frame, header, numbered body, horizontal scrolling and line number test. Replaced font, palette and controls with host inputs; no stripes.
+- `chat/rich/diff.rs` and `chat/rich/diff/tests.rs`: `sheprd_diff.rs` and `sheprd_diff_tests.rs` retain the unified, fragment and apply_patch classifier and tests. Module paths and visibility adapted.
+- `chat/view/layout.rs` and `chat/view/layout/bubbles.rs`: desktop `controls/sheprd_composer.rs` adapts ComposerParts and the bubble layout. The original SheprdWindow is not required.
 - `src/rows.rs`, `src/chat.rs` and `src/picture.rs` were further modified for tedr's diff metadata, code controls and thumbnail sizing. Design reference: `chat-in-herdr/mods/chat-in-herdr/render/{timeline,code-view,tokens}.js`; the host owns command callbacks and reading-position restoration.
 
 ## Selection and image preview

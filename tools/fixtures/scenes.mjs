@@ -66,6 +66,14 @@ export function scene(fixture) {
         case 'no-capabilities':
             for (const s of sessions) s.capabilities = [];
             break;
+        case 'wizard':
+            first.status='blocked';first.capabilities=['timeline','choose'];
+            first.questionnaire={id:'test-form',questions:[
+                {id:'target',question:'部署到哪个环境？',options:['开发环境','测试环境']},
+                {id:'checks',question:'需要执行哪些检查？',multiSelect:true,options:['类型检查','单元测试']},
+                {id:'note',question:'填写备注',options:[],allowOther:true,prefill:'仅使用模拟数据'}
+            ]};
+            record('question','请确认部署范围');break;
         case 'approval':
         case 'question':
             first.status = 'blocked';
@@ -76,6 +84,28 @@ export function scene(fixture) {
                 record('image','预览');
                 backendOnly.at(-1).image=sampleImage(color);
             }
+            break;
+        case 'fold-review':
+            first.status='idle';
+            record('user','查看这次修改');
+            record('tool','src/main.rs');
+            record('result','已读取文件');
+            record('message','```rust\n'+Array.from({length:32},(_,i)=>`let value_${i} = ${i};`).join('\n')+'\n```');
+            record('message','说明',30);
+            break;
+        case 'reading-review':
+            first.status='idle';
+            record('user','筛选以后，第二页为什么是空的？');
+            record('message','筛选缩小了结果范围，列表却保留了之前的页码。先把页码重置为 **第一页**，再读取数据。');
+            record('user','给我一个例子，再列出验证方法。');
+            record('message','## 修改筛选条件\n\n把页码和筛选条件放在同一次更新里，避免中间状态触发重复请求。\n\n```ts\nconst query = { status, page: 1 };\nawait fetchOrders(query);\n```\n\n| 场景 | 预期结果 |\n| --- | --- |\n| 切换状态 | 从第一页加载 |\n| 返回上一页 | 保留筛选条件 |\n\n```sql\nSELECT * FROM orders WHERE status = ? LIMIT 20;\n```\n\n> 需要同时验证空结果和最后一页。');
+            break;
+        case 'error-review':
+            first.status='error';
+            record('user','检查配置文件');
+            record('approval','是否允许读取项目中的配置文件？');
+            record('question','使用开发环境还是测试环境？');
+            record('notice','配置文件读取失败：文件不存在。');
             break;
         case 'selection':
             for(const name of ['甲','乙','丙']) record('message',name.repeat(100));

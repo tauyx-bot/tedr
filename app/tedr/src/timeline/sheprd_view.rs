@@ -2,7 +2,12 @@
 use crate::Desk;
 use crate::rich::Job;
 use gpui::{prelude::*, *};
-use gpui_kit::component::button::Button;
+use gpui_component::button::Button;
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::{
+    bubble::{Bubble, BubbleContent, BubbleVariant},
+    message::{Message, MessageAlignment, MessageContent, MessageFooter},
+};
 
 impl Desk {
     pub(crate) fn rich_jobs(&self) -> Option<Vec<Job>> {
@@ -149,7 +154,10 @@ impl Desk {
         )
         .flex_1()
         .min_h_0();
-        body = body.child(entries).child(watch);
+        body = body
+            .child(entries)
+            .child(watch)
+            .vertical_scrollbar(&feed.list);
         if feed.away() {
             let label = if feed.waiting() {
                 "新消息"
@@ -209,8 +217,14 @@ impl Desk {
         } else {
             format!("block:{id}")
         };
-        let width = self.body_width(window);
-        let mut body = div().flex().flex_col().min_w_0();
+        let width = self.body_width(window).min(800.);
+        let font = f32::from(self.state.font);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .text_size(px(font))
+            .line_height(px(font * 1.6));
         let mut visible = row.body.clone();
         let disclosure =
             matches!(k, "tool" | "result" | "diff") || (k == "thinking" && !row.nested);
@@ -223,7 +237,7 @@ impl Desk {
         if !disclosure || row.expanded {
             match k {
                 "process" => {}
-                "diff" => body = body.child(self.diff_card(row, cx)),
+                "diff" | "approval_diff" => body = body.child(self.diff_card(row, cx)),
                 "approval" | "question" => {
                     if row.first {
                         body = body.child(
@@ -283,32 +297,40 @@ impl Desk {
             .w(px(width))
             .max_w_full();
         if k == "user" {
-            let fill = if p.canvas == tedr_theme::DARK.canvas {
-                0x27364f
-            } else {
-                0xedf3ff
-            };
-            lane = lane
-                .group("user-bubble")
-                .items_end()
-                .pt(px(if row.first { 28. } else { 2. }))
-                .child(
-                    div()
-                        .max_w(px(width * 0.78))
-                        .min_w_0()
-                        .rounded(px(16.))
-                        .px(px(14.))
-                        .py(px(8.))
-                        .bg(rgb(fill))
-                        .child(body),
+            let bubble = Bubble::new()
+                .alignment(MessageAlignment::End)
+                .with_variant(BubbleVariant::Muted)
+                .content(BubbleContent::new().max_w(px(width * 0.78)).child(body));
+            let message = Message::new()
+                .alignment(MessageAlignment::End)
+                .gap_0()
+                .content(MessageContent::new().bubble(bubble))
+                .footer(
+                    MessageFooter::new().content_inset(false).child(
+                        self.user_actions(row, cx)
+                            .opacity(0.)
+                            .group_hover("user-bubble", |v| v.opacity(1.)),
+                    ),
                 );
-            if row.first {
-                lane = lane.child(
-                    self.user_actions(row, cx)
-                        .opacity(0.)
-                        .group_hover("user-bubble", |v| v.opacity(1.)),
-                );
+            lane = lane.group("user-bubble").pt(px(26.)).child(message);
+        } else if k == "assistant" {
+            let mut message = Message::new()
+                .gap_1()
+                .content(MessageContent::new().w_full().child(body.w_full()));
+            if row.answer.is_some() {
+                lane = lane.group("answer-row");
+                let show = index + 1 == chat.data.rows.len()
+                    || chat.display.menu.as_ref() == Some(&row.id);
+                let bar = self.answer_actions(row, cx).when(!show, |v| {
+                    v.opacity(0.).group_hover("answer-row", |v| v.opacity(1.))
+                });
+                message = message.footer(MessageFooter::new().content_inset(false).child(
+                    gpui_component::toolbar::Toolbar::new(("answer-actions", id)).content(bar),
+                ));
             }
+            lane = lane
+                .pt(px(if row.first { 14. } else { 10. }))
+                .child(message);
         } else {
             let above = if row.nested {
                 2.
@@ -325,15 +347,6 @@ impl Desk {
                 .child(body);
             if row.divider {
                 lane = lane.pb(px(6.)).border_b_1().border_color(rgb(p.border));
-            }
-            if row.answer.is_some() {
-                lane = lane.group("answer-row");
-                let show = index + 1 == chat.data.rows.len()
-                    || chat.display.menu.as_ref() == Some(&row.id);
-                let bar = self.answer_actions(row, cx).when(!show, |v| {
-                    v.opacity(0.).group_hover("answer-row", |v| v.opacity(1.))
-                });
-                lane = lane.child(bar);
             }
         }
         let lane = div().w_full().flex().justify_center().child(lane);

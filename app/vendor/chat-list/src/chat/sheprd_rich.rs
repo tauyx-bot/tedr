@@ -13,7 +13,7 @@ mod parse;
 mod quote;
 #[path = "rich/sheprd_size.rs"]
 mod size;
-pub(super) use code::{CodeText, TAB_WIDTH, MAX_CODE_LINES};
+pub(super) use code::{CodeText, MAX_CODE_LINES, TAB_WIDTH};
 pub(super) use fence::Fence;
 pub(super) use math::draw as draw_math;
 #[cfg(test)]
