@@ -120,6 +120,7 @@ impl Event {
                     .or(it.get("arguments"))
                     .or(it.get("args"))
                     .or(it.get("command"))
+                    .filter(|input| !input.is_null() && !input.as_str().is_some_and(|s| s.trim().is_empty()))
                     .map(|input| {
                         input
                             .as_str()
@@ -150,7 +151,10 @@ impl Event {
         if result.is_empty() {
             result = items(&it["content"])
                 .iter()
-                .filter_map(|part| part["content"]["text"].as_str())
+                .filter_map(|part| {
+                    let block = &part["content"];
+                    block["text"].as_str().or_else(|| block["resource"]["text"].as_str())
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
         }
@@ -168,8 +172,19 @@ impl Event {
             .chain(items(&it["content"]))
             .enumerate()
         {
+            if method == "session/update" && change["type"] == "content"
+                && let Some(mut media) = cursor::media(&change["content"])
+            {
+                media.id = format!("{call}:{}:{i}", media.kind);
+                media.call_id = Some(call.into());
+                rows.push(media);
+                continue;
+            }
             let diff = change["diff"].as_str().map(str::to_owned).or_else(|| {
                 (change["type"] == "diff").then(|| {
+                    if method == "session/update" && change["oldText"].is_null() {
+                        return format!("+{}", text(&change["newText"]).replace('\n', "\n+"));
+                    }
                     format!(
                         "-{}\n+{}",
                         text(&change["oldText"]).replace('\n', "\n-"),
@@ -179,7 +194,13 @@ impl Event {
             });
             if let Some(body) = diff {
                 rows.push(Entry {
-                    id: format!("{call}:diff:{i}"),
+                    // Orca acpCompanionDiffKey: reordered updates still refer to the same file.
+                    id: match change["path"].as_str() {
+                        Some(path) if method == "session/update" && !path.is_empty() => {
+                            format!("diff:{}", json!([call, path]))
+                        }
+                        _ => format!("{call}:diff:{i}"),
+                    },
                     kind: "diff".into(),
                     name: change["path"].as_str().map(str::to_owned),
                     call_id: Some(call.into()),

@@ -156,7 +156,7 @@ impl Store {
                 let mut find=tx.prepare_cached("SELECT body FROM messages WHERE session=? AND id=? AND body->>'origin'='native'")?;
                 let mut update=tx.prepare_cached("UPDATE messages SET body=? WHERE session=? AND id=?")?;
                 for row in &entries[..start] {
-                    if row.turn.id.is_empty() || !matches!(row.kind.as_str(),"assistant"|"thinking"|"plan"|"tool"|"result") {continue;}
+                    if row.turn.id.is_empty() {continue;}
                     let Some(body)=find.query_row(params![key,row.id],|r|r.get::<_,String>(0)).optional()? else {continue};
                     let mut saved:V=serde_json::from_str(&body)?;
                     let previous:tedr_protocol::timeline::Entry=serde_json::from_value(saved.clone())?;
@@ -226,6 +226,34 @@ impl Store {
 #[cfg(test)]mod tests{
     use super::*;
     use ReplayResult::*;
+    #[tokio::test]
+    async fn settled_tool_companions_survive_late_drafts_and_reopen()->Result<()> {
+        use tedr_protocol::timeline::{ContentBlock,Entry,TurnStatus};
+        let dir=tempfile::tempdir()?;
+        let snapshot=|value:&str, status| ["diff","image","resource"].map(|kind| {
+            let mut row=Entry{id:kind.into(),kind:kind.into(),call_id:Some("c".into()),..Default::default()};
+            row.turn.id="t".into();
+            row.turn.status=status;
+            match kind {
+                "diff"=>{row.name=Some("a.rs".into());row.text=value.into();}
+                "image"=>row.image=Some(value.into()),
+                _=>row.blocks.push(ContentBlock::Resource{name:"doc".into(),uri:format!("https://example.org/{value}")}),
+            }
+            row
+        }).to_vec();
+        let draft=snapshot("draft",None);
+        let complete=snapshot("done",Some(TurnStatus::Completed));
+        {
+            let db=Store::open(dir.path())?;
+            assert_eq!(db.catch_up("s",draft.clone()).await?,Changed);
+            assert_eq!(db.catch_up("s",complete.clone()).await?,Changed);
+        }
+        let db=Store::open(dir.path())?;
+        assert_eq!(db.catch_up("s",draft).await?,Unchanged);
+        let rows=db.page("s",i64::MAX).await?.0.into_iter().map(serde_json::from_value::<Entry>).collect::<serde_json::Result<Vec<_>>>()?;
+        assert_eq!(rows,complete);
+        Ok(())
+    }
     #[tokio::test]
     async fn replay_fills_gaps_without_a_matching_tail_and_rejects_reordering()->Result<()> {
         use tedr_protocol::timeline::Entry;

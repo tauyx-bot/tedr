@@ -35,7 +35,7 @@ pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>, done:bool
     let mut visible = vec![];
     for i in parts {
         let e = entry(i);
-        if matches!(e.kind.as_str(), "result" | "diff")
+        if e.kind != "tool" && e.tool_activity()
             && let Some(owner) = e.call_id.as_deref().and_then(|k| owners.get(k))
         {
             linked.entry(*owner).or_default().push(i);

@@ -1,5 +1,7 @@
 # Rust Core 来源与验证
 
+Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/acp/timeline/acp-tool-companion-events.ts`、`src/shared/native-chat/tools/native-chat-companion-diff.ts`、`src/main/acp/acp-dialects/cursor-dialect.ts`：`providers/events.rs` 局部适配调用 ID 与路径组成的 Diff 身份、空旧内容表示新文件。图片与链接沿用 tedr 的结构化媒体解码和 Zeron 分组。终端帧未完整移植。
+
 ## Orca 轮次规则
 
 Orca `bab3c9a4` 的 `src/main/pi/rpc/rpc-turns.ts`、`rpc-idle-check.ts`、`rpc-turns.test.ts` 为 Pi 空闲竞争行为参考。Rust 走现有进程有界队列和会话代次；模拟 RPC 工作流使用自有进程和 SQLite 断言。除 `agent_settled` 外还支持仅有 `agent_end` 时查询确认，未将结束通知直接判定为成功。

@@ -1,5 +1,7 @@
 # 消息协议覆盖清单
 
+Cursor ACP：`delayed_blocks_use_explicit_owner_without_switching_active_prompt` 验证迟到的具名文字、匿名思考、追加输入及链接；`tool_companions_follow_path_across_reordered_snapshots` 验证文件顺序变化、参数继承及图片资源；`settled_tool_companions_survive_late_drafts_and_reopen` 验证 SQLite 重开后拒绝未完成快照回退。这些为 tedr 隔离测试，并非上游全部原始用例。工具多媒体仍按内容位置编号，未证明媒体重排时身份稳定。
+
 `storage.rs::catch_up` 在末行无法匹配时仍可补入两个已知原生位置之间的缺失项。按会话、记录 ID、类别、轮次和 item ID 校验，顺序冲突或重复 ID 不提交。补入和本地尾部重排在同一事务内完成；尾部仍有无法定位的新增帧时同时刷新和提示。`replay_fills_gaps_without_a_matching_tail_and_rejects_reordering` 验证中间工具、结果、同文输入、本地尾部、乱序拒绝及重开幂等。没有任何共同身份时仍不合并，未证明跨来源映射。
 
 `history.rs` 校验 JSONL 已消费字节的 SHA-256，压缩源以解压后的完整行计算，半行不推进游标。`packed_prefix_tracks_complete_lines_across_rewrites` 覆盖同长度改写与半行补全。Pi 解析版本 8：普通及压缩输入统一经 `pi_branch.rs` 选择有效分支，`branch_change_reprojects_only_active_messages` 对照归档前后结果。压缩 Pi 文件以已锁定的 `tempfile`（从测试依赖移至运行依赖）提供匿名可寻址文件，关闭即释放，需要可用临时磁盘空间。这是 tedr 存储适配，不代表上游测试全量覆盖。

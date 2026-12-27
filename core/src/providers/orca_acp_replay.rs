@@ -172,13 +172,16 @@ impl Replay {
             if turn.is_empty() {
                 continue;
             }
+            // Delayed blocks can belong to an earlier prompt without changing
+            // the active prompt for subsequent untagged frames.
+            let scope = prompts.get(prompt).unwrap_or(&turn);
             let content = &u["content"];
             if let Some(mut entry) = cursor::media(content) {
                 if kind == "user" && entry.output_image() {
                     entry.blocks.clear();
                 }
-                entry.id = identity(&turn, &entry.kind, group);
-                entry.turn.id.clone_from(&turn);
+                entry.id = identity(scope, &entry.kind, group);
+                entry.turn.id.clone_from(scope);
                 entry.turn.item_id = Some(message.into());
                 rows.push(entry);
                 continue;
@@ -196,17 +199,15 @@ impl Replay {
             }
             // Orca acp-turn-messages: named assistant streams keep their original owner.
             if kind != "user" && !message.is_empty() {
-                let scope = prompts.get(prompt).unwrap_or(&turn);
                 let key = (scope.to_owned(), kind, message.to_owned());
                 if let Some(&i) = owners.get(&key) {
                     rows[i].text.push_str(body);
                     continue;
                 }
-                ensure!(scope == &turn, "Cursor 历史回答归属不明确，已保留本地记录");
                 owners.insert(key, rows.len());
             } else if continuation
                 && let Some(last) = rows.last_mut()
-                && last.turn.id == turn
+                && last.turn.id == *scope
                 && last.kind == kind
                 && last.turn.item_id.as_deref() == Some(message)
                 && (kind != "user" || last_group == group)
@@ -219,9 +220,9 @@ impl Replay {
                 text: body.into(),
                 ..Default::default()
             };
-            entry.turn.id = turn.clone();
+            entry.turn.id.clone_from(scope);
             entry.turn.item_id = Some(message.into());
-            entry.id = identity(&turn, kind, group);
+            entry.id = identity(scope, kind, group);
             if kind == "user" {
                 group.clone_into(&mut last_group);
             }
@@ -324,6 +325,68 @@ fn replay_scopes_named_channels_and_marked_followups() {
             ("b", "two")
         ]
     );
+}
+
+#[test]
+fn tool_companions_follow_path_across_reordered_snapshots() {
+    use tedr_protocol::timeline::ContentBlock;
+    let mut replay = Replay::default();
+    replay.session = "s".into();
+    let diff = |path: &str, body: &str| json!({"type":"diff","path":path,"oldText":null,"newText":body});
+    for update in [
+        json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"edit"}}),
+        json!({"sessionUpdate":"tool_call","toolCallId":"c","title":"Edit","rawInput":{"path":"a"},
+            "content":[diff("a","draft"),diff("b","second")]}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","rawInput":null,
+            "content":[diff("b","second"),diff("a","final"),
+                {"type":"content","content":{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}},
+                {"type":"content","content":{"type":"resource_link","name":"doc","uri":"https://example.org"}},
+                {"type":"content","content":{"type":"resource","resource":{"text":"output"}}}]}),
+    ] {
+        replay.frames.push(json!({"sessionId":"s","_meta":{"promptId":"p"},"update":update}));
+    }
+    let rows = replay.project().unwrap();
+    assert_eq!(rows.len(), 7);
+    assert!(rows[1..].iter().all(|r| r.call_id.as_deref()==Some("c") && r.turn.id=="p"));
+    assert!(matches!(&rows[1].blocks[0], ContentBlock::ToolCall {input: Some(args), ..} if args == r#"{"path":"a"}"#));
+    assert_eq!(rows[2].name.as_deref(), Some("a"));
+    assert_eq!(rows[2].text, "+final");
+    assert_eq!(rows[3].text, "+second");
+    assert_eq!(rows[4].text, "output");
+    assert!(rows[5].output_image());
+    assert_eq!(rows[6].kind, "resource");
+}
+
+#[test]
+fn delayed_blocks_use_explicit_owner_without_switching_active_prompt() {
+    let mut replay = Replay::default();
+    for (prompt, kind, message, body) in [
+        ("a", "user_message_chunk", "q", "first"),
+        ("b", "user_message_chunk", "q", "second"),
+        ("a", "agent_message_chunk", "late", "answer"),
+        ("a", "agent_thought_chunk", "", "thought"),
+        ("a", "user_message_chunk", "follow", "extra"),
+        ("a", "agent_message_chunk", "doc", "link"),
+        ("", "agent_message_chunk", "late", "active"),
+        ("a", "agent_message_chunk", "late", "!"),
+    ] {
+        let content = if message == "doc" {
+            json!({"type":"resource_link","name":"doc","uri":"https://example.org/doc"})
+        } else {
+            json!({"type":"text","text":body})
+        };
+        replay.frames.push(json!({"_meta":{"promptId":prompt},"update":{
+            "sessionUpdate":kind,"messageId":message,"content":content,
+            "_meta":{"interjection":message=="follow"}
+        }}));
+    }
+    let rows = replay.project().unwrap();
+    assert_eq!(rows.iter().map(|r| r.turn.id.as_str()).collect::<Vec<_>>(),
+        ["a", "b", "a", "a", "a", "a", "b"]);
+    assert_eq!(rows[2].text, "answer!");
+    assert_eq!(rows[5].kind, "resource");
+    assert_eq!(rows[6].text, "active");
+    assert_ne!(rows[2].id, rows[6].id);
 }
 
 #[test]

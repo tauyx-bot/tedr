@@ -13,6 +13,7 @@
 | 资源 | Link 或不可执行的 ListItem | 成熟库已覆盖：HTTP(S) 和只读名称 |
 | 整轮失败、未知消息 | Alert::error、Alert::warning。沿用现有 disclosure、Sheprd 详情和复制按钮，未知帧不直接输出 | 成熟库已覆盖：简短原因、默认收起的多行诊断及完整原文复制，见 structured_activity_rows |
 | 思考、命令、读写、搜索、MCP、子任务 | Zeron 分组、Sheprd 详情 | 未完成：缺参数分类、可点击来源和后台任务独立状态 |
+| 工具返回图片、资源链接 | Protocol `tool_activity` + 现有 `zeron_groups` 调用关联、图片与资源行 | `process_links_results_and_preserves_answer_target` 验证随工具展开；尚待隐藏窗口截图核验 |
 | 审批、提问、撤回、危险动作 | 既有输入接管、标准表单、Windows prompt | 未完成：逐项上游交互对照 |
 | 模型、目录、侧栏 | gpui-component 1.1.0 Slider、Popover、SearchableVec、PopupMenu；保留现有分组布局 | 强度滑块已验证动态档位、拖动提交、方向键预览、Enter 确认和 Esc 取消；侧栏完整组件对照未完成 |
 | 重试、压缩、生成图片、文件附件 | 目前只有部分提示与图片预览 | 未完成：未确认完整成熟组件前不自研 |

@@ -219,7 +219,7 @@ fn batch(text: &str) -> Batch {
 fn process_links_results_and_preserves_answer_target() {
     let mut turn = batch("");
     let seed = turn.entries[0].clone();
-    turn.entries = ["user", "thinking", "tool", "result", "diff", "assistant"]
+    turn.entries = ["user", "thinking", "tool", "result", "diff", "image", "resource", "assistant"]
         .into_iter()
         .enumerate()
         .map(|(i, k)| {
@@ -227,7 +227,7 @@ fn process_links_results_and_preserves_answer_target() {
             e.id = format!("row-{}", i + 1);
             e.kind = k.into();
             e.text = format!("text-{i}");
-            if i == 2 || i == 3 {
+            if matches!(k, "tool" | "result" | "image" | "resource") {
                 e.call_id = Some("call".into());
             }
             e
@@ -240,8 +240,11 @@ fn process_links_results_and_preserves_answer_target() {
     assert_eq!(data.rows[2].prompt, Some(0));
     data.process("turn:row-1");
     data.process("row-3");
-    assert!(!data.rows.iter().any(|r| r.id.as_ref() == "row-4"));
+    assert!(!data.rows.iter().any(|r| matches!(r.id.as_ref(), "row-4" | "row-6" | "row-7")));
     data.toggle("row-3");
+    for id in ["row-6", "row-7"] {
+        assert!(data.rows.iter().any(|r| r.id.as_ref() == id && r.expanded));
+    }
     assert!(
         data.rows
             .iter()

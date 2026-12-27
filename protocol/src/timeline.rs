@@ -136,6 +136,8 @@ impl Entry {
     }
     pub fn tool_activity(&self) -> bool {
         matches!(self.kind.as_str(), "tool" | "result" | "diff")
+            || (matches!(self.kind.as_str(), "image" | "resource")
+                && self.call_id.as_deref().is_some_and(|id| !id.is_empty()))
     }
     pub fn process_activity(&self) -> bool {
         self.tool_activity()
@@ -148,23 +150,24 @@ impl Entry {
             || self.kind != previous.kind
             || self.turn.id != previous.turn.id
             || self.turn.item_id != previous.turn.item_id
+            || self.call_id != previous.call_id
             || previous.status.as_deref() == Some("removed")
+        {
+            return None;
+        }
+        let settled = |s| {
+            matches!(s, Some(TurnStatus::Completed | TurnStatus::Interrupted | TurnStatus::Failed))
+        };
+        if settled(previous.turn.status) && !settled(self.turn.status)
+            && self.status.as_deref() != Some("removed")
         {
             return None;
         }
         let mut next = self.clone();
         match self.kind.as_str() {
             "assistant" | "thinking" => {
-                let settled = |s| {
-                    matches!(
-                        s,
-                        Some(TurnStatus::Completed | TurnStatus::Interrupted | TurnStatus::Failed)
-                    )
-                };
                 if self.text.is_empty()
-                    || (!settled(self.turn.status)
-                        && (settled(previous.turn.status)
-                            || !self.text.starts_with(&previous.text)))
+                    || (!settled(self.turn.status) && !self.text.starts_with(&previous.text))
                 {
                     return None;
                 }
@@ -176,6 +179,9 @@ impl Entry {
                 }
             }
             "tool" => next.inherit_tool(previous),
+            "diff" if self.name == previous.name && !self.text.is_empty() => {}
+            "image" if self.image.as_deref().is_some_and(|data| !data.is_empty()) => {}
+            "resource" if self.blocks.iter().any(|b| matches!(b, ContentBlock::Resource { .. })) => {}
             "plan" | "result" => {}
             _ => return None,
         }
