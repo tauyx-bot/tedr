@@ -40,7 +40,7 @@ impl Live{
         }
         self.row.view.capabilities=caps.into_iter().map(str::to_owned).collect();
         let levels=core.levels(self.kind(),self.row.view.settings.model.as_deref().unwrap_or_default());
-        self.row.view.settings.reasoning=serde_json::from_value(levels).unwrap_or_default();
+        self.row.view.settings.reasoning=levels;
         self.row.view.settings.confirmed=writable;
         core.patch(&self.row);
     }
@@ -114,7 +114,7 @@ impl Live{
         let message=args.last().unwrap().clone();ensure!(!message.trim().is_empty(),"任务不能为空");
         let model=args[..args.len()-1].windows(2).find(|a|a[0]=="--model").map(|a|a[1].as_str()).unwrap_or_default().to_string();
         let plan=args[..args.len()-1].iter().any(|v|v=="--plan");
-        ensure!(items(&core.catalog(&kind)["models"]).iter().any(|m|m["id"]==model),"请选择可用模型");
+        ensure!(core.has_model(&kind,&model),"请选择可用模型");
         let (mut a,events)=Agent::start(&kind,&cwd).await?;a.open(&cwd,None).await?;
         if a.settings["model"]!=model{a.set("set_model",&model).await?;}
         if let Some(level)=thinking.as_deref(){a.set("set_thinking",level).await?;}

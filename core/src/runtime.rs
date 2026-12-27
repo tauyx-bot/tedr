@@ -1,4 +1,6 @@
 mod projects;
+mod models;
+use models::Cached;
 use tedr_protocol::control::{Action,Request};
 use crate::{history,providers::{Agent,items,text},storage::Store,sessions::Live};
 use anyhow::{Result,bail,ensure};
@@ -13,24 +15,26 @@ mod record;
 pub use record::Record;
 pub fn fresh(record:&V)->V{json!(Record::from_history(record))}
 #[derive(Default)]struct Book{
-    projects:Vec<tedr_protocol::drafts::Project>,sessions:HashMap<String,Record>,catalogs:HashMap<String,V>,
+    projects:Vec<tedr_protocol::drafts::Project>,sessions:HashMap<String,Record>,catalogs:HashMap<String,Cached>,
     live:HashMap<String,Arc<Mutex<Live>>>,readers:HashMap<String,usize>,probes:HashSet<String>,
 }
 pub struct Core{
     pub fleet:crate::machines::Fleet,
     pub db:Store,pub root:PathBuf,pub home:PathBuf,pub tx:broadcast::Sender<Arc<V>>,
-    state:RwLock<Book>,project_lock:Mutex<()>,
+    state:RwLock<Book>,project_lock:Mutex<()>,model_lock:Mutex<()>,
 }
 impl Core{
     pub async fn start(root:PathBuf,home:PathBuf)->Result<Arc<Self>>{
         let db=Store::open(&root)?;let mut book=Book::default();
         let projects=db.get("desktop","projects").await?;if !projects.is_null(){book.projects=serde_json::from_value(projects)?;}
         for row in db.list("sessions").await?{let row=Record::from_history(&row).disconnected();book.sessions.insert(row.view.id.clone(),row);}
-        for mut row in db.list("catalogs").await?{
-            let agent=text(&row["agent"]).to_owned();row["refreshing"]=json!(false);row["stale"]=json!(now().saturating_sub(row["verified"].as_u64().unwrap_or_default())>=21600000);
+        for stored in db.list("catalogs").await?{
+            let mut row:Cached=serde_json::from_value(stored)?;
+            let agent=row.view.agent.clone();
+            row.restore(now());
             book.catalogs.insert(agent,row);
         }
-        let core=Arc::new(Self{fleet:Default::default(),db,root,home:home.clone(),tx:broadcast::channel(1024).0,state:RwLock::new(book),project_lock:Mutex::new(())});
+        let core=Arc::new(Self{fleet:Default::default(),db,root,home:home.clone(),tx:broadcast::channel(1024).0,state:RwLock::new(book),project_lock:Mutex::new(()),model_lock:Mutex::new(())});
         let this=core.clone();tokio::spawn(async move{
             let rows=tokio::task::spawn_blocking(move||history::discover(&home)).await.unwrap_or_default();
             this.index(rows).await;
@@ -63,7 +67,7 @@ impl Core{
         let _=self.tx.send(Arc::new(v));
     }
     pub fn snapshot(&self)->V{
-        let b=self.state.read().unwrap();self.fleet.merge(json!({"type":"snapshot","machines":[{"id":"local","name":"本机","online":true}],"sessions":b.sessions.values().collect::<Vec<_>>(),"projects":b.projects,"catalogs":b.catalogs.values().collect::<Vec<_>>()}))
+        let b=self.state.read().unwrap();self.fleet.merge(json!({"type":"snapshot","machines":[{"id":"local","name":"本机","online":true}],"sessions":b.sessions.values().collect::<Vec<_>>(),"projects":b.projects,"catalogs":b.catalogs.values().map(|c|&c.view).collect::<Vec<_>>()}))
     }
     pub fn mark_reader(&self,id:&str,add:bool){
         let mut b=self.state.write().unwrap();
@@ -102,60 +106,6 @@ impl Core{
         Ok(b.live.entry(id.into()).or_insert_with(||Arc::new(Mutex::new(Live::new(row)))).clone())
     }
     pub fn patch(&self,row:&Record){self.state.write().unwrap().sessions.insert(row.view.id.clone(),row.clone());self.publish(json!({"type":"patch","sessions":[row]}));}
-    pub fn catalog(&self,agent:&str)->V{self.state.read().unwrap().catalogs.get(agent).cloned().unwrap_or_else(||json!({"agent":agent,"machine":"local","models":[],"stale":true,"efforts":{}}))}
-    pub fn levels(&self,agent:&str,model:&str)->V{
-        items(&self.catalog(agent)["models"]).iter().find(|m|m["id"]==model).map(|m|m["reasoning"].clone()).unwrap_or(json!([]))
-    }
-    async fn update_catalog(&self,agent:&str,row:V)->Result<()>{
-        let catalogs={let mut state=self.state.write().unwrap();state.catalogs.insert(agent.into(),row.clone());state.catalogs.values().cloned().collect::<Vec<_>>()};
-        self.publish(json!({"type":"patch","sessions":[],"catalogs":catalogs}));
-        self.db.put("catalogs",agent,&row).await
-    }
-    pub async fn remember(&self,agent:&str,model:&str,thinking:Option<&str>,adopt:bool)->Result<()>{
-        let mut row=self.catalog(agent);
-        if adopt{row["model"]=json!(model);}
-        if let Some(level)=thinking{row["efforts"][model]=json!(level);}
-        let selected=text(&row["model"]).to_string();let level=row["efforts"][&selected].clone();
-        row["thinking"]=if items(&self.levels(agent,&selected)).contains(&level){level}else{V::Null};
-        self.update_catalog(agent,row).await
-    }
-    pub fn probe(self:&Arc<Self>,agent:&str,cwd:&str,connected:Option<Arc<crate::process::Pipe>>){
-        let current=self.catalog(agent);
-        if current["retryAt"].as_u64().unwrap_or(0)>now()||now().saturating_sub(current["verified"].as_u64().unwrap_or(0))<21600000{return;}
-        if !self.state.write().unwrap().probes.insert(agent.into()){return;}
-        let this=self.clone();let agent=agent.to_owned();let dir=if Path::new(cwd).is_dir(){PathBuf::from(cwd)}else{this.home.clone()};
-        tokio::spawn(async move{
-            let mut row=this.catalog(&agent);row["refreshing"]=json!(true);let _=this.update_catalog(&agent,row).await;
-            let result=tokio::time::timeout(Duration::from_secs(20),async{
-                let pipe=match connected {
-                    Some(pipe)=>pipe,
-                    None=>{
-                        let (query,mut notifications)=Agent::start(&agent,&dir).await?;
-                        // A catalog-only process has no session event consumer.
-                        tokio::spawn(async move {while notifications.recv().await.is_some() {}});
-                        query.pipe
-                    },
-                };
-                let models=Agent::models(&agent,&pipe).await?;
-                if agent=="codex"{
-                    let this=this.clone();
-                    tokio::spawn(async move {
-                    if let Ok(v)=pipe.call("thread/list",json!({"limit":100,"sortKey":"updated_at"})).await{
-                    this.index(items(&v["data"]).iter().filter(|t|t["id"].is_string()).map(|t|json!({"native":t["id"],"agent":"codex","cwd":t["cwd"],"title":t["name"].as_str().unwrap_or(text(&t["preview"])),"updatedAt":t["updatedAt"].as_u64().unwrap_or(0)*1000,"path":t["path"]})).collect()).await;
-                    }
-                    });
-                }
-                Ok::<_,anyhow::Error>(models)
-            }).await;
-            let mut row=this.catalog(&agent);row["refreshing"]=json!(false);
-            if let Ok(Ok(models))=result{
-                row["verified"]=json!(now());row["stale"]=json!(false);row["failed"]=json!(false);row["backoff"]=json!(0);
-                if !models.iter().any(|m|m["id"]==row["model"]){row["model"]=V::Null;row["thinking"]=V::Null;}
-                row["models"]=json!(models);
-            }else{let delay=(row["backoff"].as_u64().unwrap_or(0)*2).clamp(30000,900000);row["backoff"]=json!(delay);row["retryAt"]=json!(now()+delay);row["failed"]=json!(true);row["stale"]=json!(true);}
-            let _=this.update_catalog(&agent,row).await;this.state.write().unwrap().probes.remove(&agent);
-        });
-    }
     pub async fn control(self:&Arc<Self>,r:V)->Result<V>{
         #[cfg(feature="automation")]
         if matches!(text(&r["type"]),"stats"|"probe"|"digest"){
@@ -186,8 +136,8 @@ impl Core{
             Action::Models{provider,model,thinking,cwd}=>{
                 let agent=provider.as_str();ensure!(AGENTS.contains(&agent));
                 if let Some(model)=model.filter(|m|!m.is_empty()){
-                    ensure!(items(&self.catalog(agent)["models"]).iter().any(|m|m["id"]==model),"模型不可用");
-                    if let Some(level)=&thinking{ensure!(items(&self.levels(agent,&model)).iter().any(|v|v==level),"无效推理等级");}
+                    ensure!(self.has_model(agent,&model),"模型不可用");
+                    if let Some(level)=&thinking{ensure!(self.levels(agent,&model).contains(level),"无效推理等级");}
                     self.remember(agent,&model,thinking.as_deref(),true).await?;
                 }else{self.probe(agent,cwd.as_deref().unwrap_or_default(),None);}
                 Ok(json!({"ok":true,"type":"models"}))

@@ -12,7 +12,7 @@ pub fn pi_levels(m:&V)->Vec<&'static str>{
     }).collect()
 }
 impl Agent{
-    pub async fn models(kind:&str,pipe:&Pipe)->Result<Vec<V>>{
+    pub async fn models(kind:&str,pipe:&Pipe)->Result<Vec<tedr_protocol::Model>>{
         let mut rows=vec![];
         match kind{
             "codex"=>{
@@ -23,7 +23,7 @@ impl Agent{
                         let id=m["model"].as_str().unwrap_or(text(&m["id"]));
                         if id.is_empty()||m["hidden"]==true||!seen.insert(id.to_string()){continue;}
                         let efforts=items(&m["supportedReasoningEfforts"]).iter().filter_map(|e|e["reasoningEffort"].as_str().or(e.as_str())).collect::<Vec<_>>();
-                        rows.push(json!({"id":id,"name":m["displayName"].as_str().unwrap_or(id),"reasoning":efforts}));
+                        rows.push(tedr_protocol::Model{id:id.into(),name:m["displayName"].as_str().unwrap_or(id).into(),reasoning:efforts.into_iter().map(str::to_owned).collect()});
                     }
                     cursor=page["nextCursor"].clone();if cursor.is_null(){break;}
                 }
@@ -33,7 +33,7 @@ impl Agent{
                 let data=pipe.call("pi:get_available_models",json!({})).await?;
                 for m in items(&data["models"]){
                     let (p,id)=(text(&m["provider"]),text(&m["id"]));if p.is_empty()||id.is_empty(){continue;}
-                    rows.push(json!({"id":format!("{p}/{id}"),"name":format!("{} · {p}",m["name"].as_str().unwrap_or(id)),"reasoning":pi_levels(m)}));
+                    rows.push(tedr_protocol::Model{id:format!("{p}/{id}"),name:format!("{} · {p}",m["name"].as_str().unwrap_or(id)),reasoning:pi_levels(m).into_iter().map(str::to_owned).collect()});
                 }
             },
             _=>{
@@ -41,7 +41,7 @@ impl Agent{
                 for m in items(&data["models"]){
                     let id=text(&m["value"]);if id.is_empty(){continue;}
                     let effort=items(&m["configOptions"]).iter().filter(|o|o["category"]=="thought_level").map(levels).max_by_key(Vec::len).unwrap_or_default();
-                    rows.push(json!({"id":id,"name":m["name"].as_str().unwrap_or(id),"reasoning":effort}));
+                    rows.push(tedr_protocol::Model{id:id.into(),name:m["name"].as_str().unwrap_or(id).into(),reasoning:effort});
                 }
             }
         }
