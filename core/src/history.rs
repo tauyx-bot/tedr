@@ -1,5 +1,6 @@
 //! Reads the records Agents keep themselves. Never writes to them.
 use crate::providers::{items, text};
+use crate::providers::events::{command_text, tool_input};
 use anyhow::Result;
 mod orca_codex;
 mod orca_lineage;
@@ -309,7 +310,7 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
             None => Box::new(fs::File::open(path)?),
         })
     };
-    let version = match agent { "codex" => 10, "pi" => 9, "cursor" => 5, _ => 3 };
+    let version = match agent { "codex" => 11, "pi" => 10, "cursor" => 6, _ => 3 };
     let mut input = None;
     let mut digest = Sha256::new();
     let valid=match mark.as_ref() {
@@ -433,7 +434,13 @@ impl Reader {
         );
     }
     fn tool(&mut self, call: &str, name: &str, body: String, status: &str) {
-        self.push(json!({"id":call,"callId":call,"kind":"tool","name":name,"text":cut(body),"status":status}));
+        self.tool_input(call, name, body, status, None, None);
+    }
+    fn tool_input(&mut self, call: &str, name: &str, body: String, status: &str, input: Option<String>, exit_code: Option<i64>) {
+        let block = tedr_protocol::timeline::ContentBlock::ToolCall {
+            name: name.into(), input: input.filter(|s|s != &body).map(cut), exit_code,
+        };
+        self.push(json!({"id":call,"callId":call,"kind":"tool","name":name,"text":cut(body),"status":status,"blocks":[block]}));
     }
     fn result(&mut self, call: &str, body: String) {
         if !body.is_empty() {
@@ -487,15 +494,11 @@ impl Reader {
             "CommandExecution" => {
                 let args = items(&it["command"]);
                 let command = match args {
-                    // [shell, flags.., script]
-                    [_, .., script] if args.len() > 2 => text(script).to_owned(),
-                    _ => args
-                        .iter()
-                        .filter_map(V::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" "),
+                    [_, .., flag, script] if matches!(text(flag), "-c" | "-lc" | "-Command" | "-command" | "/c") => text(script).to_owned(),
+                    _ => command_text(&it["command"]).unwrap_or_default(),
                 };
-                self.tool(&call, "commandExecution", command, status);
+                let exit = it["exit_code"].as_i64().or(it["exitCode"].as_i64());
+                self.tool_input(&call, "commandExecution", command, status, None, exit);
                 self.result(&call, text(&it["aggregated_output"]).into());
             }
             "FileChange" => {
@@ -602,11 +605,11 @@ impl Reader {
         }
     }
     fn call(&mut self, call: &str, name: &str, args: &V) {
-        let body = ["command", "path", "file_path", "pattern", "query"]
+        let body = ["command", "cmd", "path", "file_path", "pattern", "query"]
             .iter()
-            .find_map(|k| args[*k].as_str())
-            .map_or_else(|| args.to_string(), str::to_owned);
-        self.tool(call, name, body, "completed");
+            .find_map(|k| command_text(&args[*k]))
+            .unwrap_or_else(|| args.as_str().map_or_else(||args.to_string(),str::to_owned));
+        self.tool_input(call, name, body, "completed", tool_input(args), None);
     }
     fn failed(&mut self, call: &str) {
         if let Some(row) = self.rows.iter_mut().rev().find(|r| r["kind"] == "tool" && r["callId"] == call && r["turn"]["id"] == self.mark.turn) {
@@ -760,6 +763,17 @@ mod tests {
             assert!(!mark.own);
         }
         assert_eq!(mark.sent.len(), 255);
+        Ok(())
+    }
+    #[test]
+    fn codex_command_history_preserves_argv_and_exit_status() -> Result<()> {
+        let dir=tempfile::tempdir()?;
+        let path=dir.path().join("rollout.jsonl");
+        fs::write(&path,item(json!({"type":"CommandExecution","id":"c","command":["git","status","--short"],"exit_code":3,"status":"failed"})))?;
+        let rows=read(&path,"codex",None)?.rows;
+        let entry:tedr_protocol::timeline::Entry=serde_json::from_value(rows[0].clone())?;
+        assert_eq!(entry.detail_text(),"git status --short");
+        assert!(matches!(entry.blocks[0],tedr_protocol::timeline::ContentBlock::ToolCall{exit_code:Some(3),..}));
         Ok(())
     }
     #[test]

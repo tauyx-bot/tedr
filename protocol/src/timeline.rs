@@ -134,6 +134,14 @@ impl Entry {
     pub fn tool_class(&self) -> ToolClass<'_> {
         ToolClass::of(self.name.as_deref().unwrap_or(""))
     }
+    /// Expanded body and copy action share the original invocation, not its title.
+    pub fn detail_text(&self) -> &str {
+        if self.kind == "tool" && let Some(ContentBlock::ToolCall { input: Some(input), .. }) = self.blocks.first()
+            && !input.trim().is_empty() {
+            return input;
+        }
+        &self.text
+    }
     pub fn tool_activity(&self) -> bool {
         matches!(self.kind.as_str(), "tool" | "result" | "diff")
             || (matches!(self.kind.as_str(), "image" | "resource")

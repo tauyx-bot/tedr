@@ -4,6 +4,23 @@ use crate::history;
 use tedr_protocol::Provider;
 use tedr_protocol::timeline::Entry;
 
+// Orca native-chat-tool-input-text: argv must consist entirely of strings.
+pub(crate) fn command_text(value: &V) -> Option<String> {
+    if let Some(s) = value.as_str() { return Some(s.to_owned()); }
+    let words = value.as_array()?.iter().map(V::as_str).collect::<Option<Vec<_>>>()?;
+    Some(words.join(" "))
+}
+
+pub(crate) fn tool_input(value: &V) -> Option<String> {
+    if value.is_null() || value.as_str().is_some_and(|s|s.trim().is_empty()) { return None; }
+    if let Some(fields) = value.as_object() && fields.len() == 1
+        && let Some(command) = fields.get("command").or(fields.get("cmd"))
+        && let Some(text) = command_text(command) {
+        return Some(text);
+    }
+    Some(command_text(value).unwrap_or_else(||value.to_string()))
+}
+
 pub(crate) enum Event {
     ReplaceDraft {
         old: String, item: String, body: String, closed: bool,
@@ -120,18 +137,8 @@ impl Event {
         let mut rows = vec![Entry {
             blocks: vec![tedr_protocol::timeline::ContentBlock::ToolCall {
                 name: name.into(),
-                input: it
-                    .get("rawInput")
-                    .or(it.get("arguments"))
-                    .or(it.get("args"))
-                    .or(it.get("command"))
-                    .filter(|input| !input.is_null() && !input.as_str().is_some_and(|s| s.trim().is_empty()))
-                    .map(|input| {
-                        input
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| input.to_string())
-                    }),
+                input: ["rawInput", "arguments", "args", "command", "input"]
+                    .iter().find_map(|key| tool_input(&it[*key])),
                 exit_code: it["exitCode"].as_i64(),
             }],
             id: call.into(),
@@ -217,6 +224,21 @@ impl Event {
         Self::Tool(rows)
     }
 }
+#[test]
+fn command_input_preserves_options_and_partial_updates() {
+    let Event::Tool(mut started) = Event::tool("session/update", &json!({
+        "toolCallId":"c", "title":"Check", "rawInput":{"command":["git","status","--short"],"cwd":"project"}
+    })) else {panic!()};
+    let Event::Tool(mut done) = Event::tool("session/update", &json!({
+        "toolCallId":"c", "status":"completed", "exitCode":0
+    })) else {panic!()};
+    done[0].inherit_tool(&started.remove(0));
+    assert_eq!(done[0].text,"Check");
+    assert_eq!(serde_json::from_str::<V>(done[0].detail_text()).unwrap(),json!({"command":["git","status","--short"],"cwd":"project"}));
+    assert_eq!(tool_input(&json!({"cmd":["git","status","--short"]})).as_deref(),Some("git status --short"));
+    assert!(command_text(&json!(["git",false])).is_none());
+}
+
 #[test]
 fn codex_terminal_status_without_diagnostic() {
     for status in ["failed", "completed", "interrupted"] {

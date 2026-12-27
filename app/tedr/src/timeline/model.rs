@@ -105,7 +105,7 @@ fn update_blocks(entry: &Entry, previous: &mut Vec<SharedString>) {
         return;
     }
     if entry.kind != "assistant" {
-        *previous = blocks(entry.failure_parts().map_or(entry.text.as_str(), |(_,details)|details));
+        *previous = blocks(entry.failure_parts().map_or_else(||entry.detail_text(), |(_,details)|details));
         return;
     }
     // Revisit the last open block; a later line can turn it into a table or heading.
@@ -168,8 +168,11 @@ fn bytes(e: &Entry) -> usize {
 }
 
 impl Transcript {
-    pub fn text(&self, row: &Row) -> &str {
+    pub fn preview(&self, row: &Row) -> &str {
         &self.messages[row.message].entry.text
+    }
+    pub fn text(&self, row: &Row) -> &str {
+        self.messages[row.message].entry.detail_text()
     }
     pub fn prompt(&self, index: usize) -> String {
         self.messages[index].entry.text.clone()
@@ -434,6 +437,11 @@ impl Transcript {
         .into();
         let length = if fold && !expanded { 1 } else { m.blocks.len() };
         for (i, body) in m.blocks.iter().take(length).enumerate() {
+            let preview: SharedString;
+            let body = if !expanded && e.kind == "tool" && !e.text.is_empty() {
+                preview = e.text.clone().into();
+                &preview
+            } else { body };
             let last = i + 1 == length;
             rows.push(Row {
                 revision: fingerprint((

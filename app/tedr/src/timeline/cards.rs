@@ -182,11 +182,15 @@ impl Desk {
                     .child(label.clone()),
             );
         if !summary && !plan && !failure && !matches!(r.kind.as_ref(),"thinking"|"compaction") {
-            let detail = chat_list::rows::file_name(&r.body).unwrap_or_else(|| {
+            let preview = match &self.chat {
+                Some(chat) if r.kind.as_ref() == "tool" => chat.data.preview(r),
+                _ => r.body.as_ref(),
+            };
+            let detail = chat_list::rows::file_name(preview).unwrap_or_else(|| {
                 if diff {
                     r.title.to_string()
                 } else {
-                    chat_list::rows::folded_thought(&r.body)
+                    chat_list::rows::folded_thought(preview)
                 }
             });
             head = head.child(div().flex_1().min_w_0().truncate().child(detail));

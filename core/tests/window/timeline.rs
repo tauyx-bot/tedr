@@ -145,7 +145,10 @@ fn seed(root: &Path) -> Result<()> {
         for (start,description,count) in [(2,"我先确认两台机器的安装位置和当前版本。",3),(6,"121 当前版本是 0.1.16，126 尚未安装。现在按官方发布版本更新。",2),(9,"两端版本已经一致，接下来检查服务状态。",2)]{
             example.push(row(start,"assistant",description));
             for i in start+1..=start+count{let mut tool=row(i,"tool",format!("检查服务 {i}"));tool["name"]=json!("commandExecution");tool["callId"]=json!(format!("cmd-{i}"));tool["status"]=json!(if i==3{"failed"}else{"completed"});example.push(tool);
-                if i==3{let mut out=row(33,"result","模拟命令的详细失败输出");out["callId"]=json!("cmd-3");example.push(out);}
+                if i==3{
+                    example.last_mut().unwrap()["blocks"]=json!([{"type":"tool_call","name":"commandExecution","input":"systemctl status example.service","exit_code":3}]);
+                    let mut out=row(33,"result","模拟命令的详细失败输出");out["callId"]=json!("cmd-3");example.push(out);
+                }
             }
         }
         example.push(row(12,"assistant","已完成：\n\n- 121：`herdr-core` 从 `0.1.16` 更新到 `0.1.23`，服务已自动重启。\n- 126：已安装 `0.1.23` 并启动服务。\n\n两端二进制校验一致。"));
@@ -550,9 +553,11 @@ fn complete_turn_disclosure()->Result<()>{run(|w,_|{
     w.click("tools:row-3")?;w.wait(|t|node(t,"toggle:row-3").is_some())?;
     ensure!(find_text(&w.call("tree",&[])?,"详细失败输出").is_none());
     ensure!(node(&w.call("tree",&[])?,"copy-tool:row-33").is_none());
+    ensure!(find_text(&w.call("tree",&[])?,"systemctl status").is_none());
     w.click("toggle:row-3")?;w.wait(|t|find_text(t,"详细失败输出").is_some())?;
     let t=w.call("tree",&[])?;
     ensure!(node(&t,"copy-tool:row-3").is_some());
+    ensure!(find_text(&t,"systemctl status example.service").is_some());
     ensure!(visible(&t).filter(|n|n["id"]=="copy-tool:row-33").count()==1);
     w.shot(&format!("log-{suffix}"))?;
     w.click(key)?;w.wait(|t|node(t,"assistant:row-12").is_some()&&find_text(t,"详细失败输出").is_none())?;

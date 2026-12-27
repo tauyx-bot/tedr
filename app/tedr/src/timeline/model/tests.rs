@@ -252,6 +252,11 @@ fn process_links_results_and_preserves_answer_target() {
             e.id = format!("row-{}", i + 1);
             e.kind = k.into();
             e.text = format!("text-{i}");
+            if k == "tool" {
+                e.blocks.push(tedr_protocol::timeline::ContentBlock::ToolCall {
+                    name:"bash".into(), input:Some("git status --short".into()), exit_code:Some(0),
+                });
+            }
             if matches!(k, "tool" | "result" | "image" | "resource") {
                 e.call_id = Some("call".into());
             }
@@ -267,6 +272,10 @@ fn process_links_results_and_preserves_answer_target() {
     data.process("row-3");
     assert!(!data.rows.iter().any(|r| matches!(r.id.as_ref(), "row-4" | "row-6" | "row-7")));
     data.toggle("row-3");
+    let tool = data.rows.iter().find(|r|r.id.as_ref()=="row-3" && r.kind.as_ref()=="tool").unwrap();
+    assert_eq!(tool.body.as_ref(),"git status --short");
+    assert_eq!(data.preview(tool),"text-2");
+    assert_eq!(data.text(tool),tool.body.as_ref());
     for id in ["row-6", "row-7"] {
         assert!(data.rows.iter().any(|r| r.id.as_ref() == id && r.expanded));
     }

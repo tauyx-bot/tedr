@@ -481,13 +481,8 @@ impl Reader {
                     .as_str()
                     .and_then(|v| serde_json::from_str::<V>(v).ok())
                     .unwrap_or_else(|| p["arguments"].clone());
-                let command = args["cmd"]
-                    .as_str()
-                    .or(args["command"].as_str())
-                    .or(p["input"].as_str())
-                    .or(p["arguments"].as_str())
-                    .unwrap_or_default();
-                self.tool(call, text(&p["name"]), command.into(), "completed");
+                let input = if args.is_null() { &p["input"] } else { &args };
+                self.call(call, text(&p["name"]), input);
             }
             "function_call_output" | "custom_tool_call_output" => {
                 self.result(call, content(&p["output"]))

@@ -1,5 +1,7 @@
 # 消息协议覆盖清单
 
+工具输入：Codex 11、Pi 10、Cursor 6 按需重建。`codex_command_history_preserves_argv_and_exit_status` 覆盖历史参数与退出码；`command_input_preserves_options_and_partial_updates` 覆盖额外字段、混合数组和部分更新；`process_links_results_and_preserves_answer_target` 比较折叠标题、展开正文和复制数据。历史工具内容沿用既有大小限制。
+
 Codex 解析版本 10：`compaction_items_collapse_per_turn_across_imports` 核对历史压缩身份，`three_protocols_preserve_turns_across_restart` 包含压缩前后用量和重复完成。Orca `codex-structured-journal-items.test.ts` 的中断重试、显式和静默替换、steer 与 async 保护场景对应 `interrupted_retry_keeps_partial_reply` 和 `retry_reuses_draft_position_except_after_steer_or_async`。局部覆盖：断言持久化位置与可见内容，不等价于逐次记录 Orca tombstone；计划及思考的重试替换未完整覆盖。
 
 Cursor ACP：`delayed_blocks_use_explicit_owner_without_switching_active_prompt` 验证迟到的具名文字、匿名思考、追加输入及链接；`tool_companions_follow_path_across_reordered_snapshots` 验证文件顺序变化、参数继承及图片资源；`settled_tool_companions_survive_late_drafts_and_reopen` 验证 SQLite 重开后拒绝未完成快照回退。这些为 tedr 隔离测试，并非上游全部原始用例。工具多媒体仍按内容位置编号，未证明媒体重排时身份稳定。

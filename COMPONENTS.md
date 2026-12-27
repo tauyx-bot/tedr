@@ -13,6 +13,7 @@
 | 资源 | Link 或不可执行的 ListItem | 成熟库已覆盖：HTTP(S) 和只读名称 |
 | 整轮失败、未知消息 | Alert::error、Alert::warning。沿用现有 disclosure、Sheprd 详情和复制按钮，未知帧不直接输出 | 成熟库已覆盖：简短原因、默认收起的多行诊断及完整原文复制，见 structured_activity_rows |
 | 思考、命令、读写、搜索、MCP、子任务 | Zeron 分组、Sheprd 详情 | 未完成：缺参数分类、可点击来源和后台任务独立状态 |
+| 调用参数、退出码 | 现有 Sheprd 详情与复制栏、Zeron 标题 | `Entry::detail_text` 统一展开与复制，标题使用调用摘要；`complete_turn_disclosure` 验证参数折叠 |
 | 工具返回图片、资源链接 | Protocol `tool_activity` + 现有 `zeron_groups` 调用关联、图片与资源行 | `process_links_results_and_preserves_answer_target` 验证随工具展开；尚待隐藏窗口截图核验 |
 | 自动重试、上下文压缩 | 现有 notice 状态行、disclosure、Sheprd Markdown 和选字 | `structured_activity_rows` 隐藏窗口验证摘要展开、收起；运行中提示不写入 SQLite |
 | 审批、提问、撤回、危险动作 | 既有输入接管、标准表单、Windows prompt | 未完成：逐项上游交互对照 |
