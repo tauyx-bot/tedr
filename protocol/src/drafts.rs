@@ -2,33 +2,39 @@ use super::*;
 type Row = (String, String, String);
 type ResultRows = Result<Vec<Row>, String>;
 
-#[derive(Clone,serde::Serialize, serde::Deserialize, Debug, Default)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, Debug, Default)]
 pub struct Project {
-    pub machine:String,
-    pub path:String,
-    pub name:String,
-    pub favorite:bool,
-    pub collapsed:bool,
+    pub machine: String,
+    pub path: String,
+    pub name: String,
+    pub favorite: bool,
+    pub collapsed: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Default)]
 #[serde(default)]
 pub struct Preferences {
-    pub reading:Vec<ReadingPosition>,
+    pub reading: Vec<ReadingPosition>,
     pub agents: std::collections::HashMap<String, String>,
-    pub home:bool,
-    pub project:Option<String>,
-    pub titles:Vec<(String,String,String)>,
-    pub collapsed:bool,
+    pub home: bool,
+    pub project: Option<String>,
+    pub titles: Vec<(String, String, String)>,
+    pub collapsed: bool,
     pub machine: Option<String>,
     pub recent: Vec<(String, String)>,
     pub font: u8,
 }
 
-#[derive(serde::Serialize,serde::Deserialize,Debug,Clone,PartialEq)]
-pub struct ReadingPosition{
-    pub machine:String,pub session:String,pub block:u64,pub message:String,pub index:usize,pub offset:f32,
-    pub groups:Vec<String>,pub expanded:Vec<String>,
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
+pub struct ReadingPosition {
+    pub machine: String,
+    pub session: String,
+    pub block: u64,
+    pub message: String,
+    pub index: usize,
+    pub offset: f32,
+    pub groups: Vec<String>,
+    pub expanded: Vec<String>,
 }
 
 pub struct Drafts {
@@ -37,9 +43,9 @@ pub struct Drafts {
     overflow: std::cell::Cell<bool>,
 }
 
-    async fn request(channel: &str, row: Option<&Row>) -> io::Result<Vec<Row>> {
-        Ok(serde_json::from_value(call(channel, json!(row)).await?)?)
-    }
+async fn request(channel: &str, row: Option<&Row>) -> io::Result<Vec<Row>> {
+    Ok(serde_json::from_value(call(channel, json!(row)).await?)?)
+}
 impl Drafts {
     pub fn open() -> Self {
         Self::channel("drafts")
@@ -68,37 +74,43 @@ impl Drafts {
     fn channel(channel: &'static str) -> Self {
         let (tx, mut changes) = queue::channel::<Row>(32);
         let (events, rx) = mpsc::channel();
-        WORKER.get().expect("connect before loading drafts").spawn(async move {
-            loop {
-                match request(channel, None).await {
-                    Ok(rows) => {
-                        if events.send(Ok(rows)).is_err() {
-                            return;
+        WORKER
+            .get()
+            .expect("connect before loading drafts")
+            .spawn(async move {
+                loop {
+                    match request(channel, None).await {
+                        Ok(rows) => {
+                            if events.send(Ok(rows)).is_err() {
+                                return;
+                            }
+                            break;
                         }
-                        break;
-                    }
-                    Err(_) => {
-                        if events.send(Err("草稿读取失败，正在重试".into())).is_err() {
-                            return;
+                        Err(_) => {
+                            if events.send(Err("草稿读取失败，正在重试".into())).is_err()
+                            {
+                                return;
+                            }
+                            tokio::time::sleep(Duration::from_secs(2)).await;
                         }
-                        tokio::time::sleep(Duration::from_secs(2)).await;
                     }
                 }
-            }
-            while let Some(first) = changes.recv().await {
-                let mut batch = std::collections::BTreeMap::new();
-                for (m, s, text) in std::iter::once(first).chain(std::iter::from_fn(||changes.try_recv().ok()).take(31)) {
-                    batch.insert((m, s), text);
-                }
-                for ((m, s), text) in batch {
-                    if request(channel, Some(&(m, s, text))).await.is_err()
-                        && events.send(Err("草稿未保存".into())).is_err()
+                while let Some(first) = changes.recv().await {
+                    let mut batch = std::collections::BTreeMap::new();
+                    for (m, s, text) in std::iter::once(first)
+                        .chain(std::iter::from_fn(|| changes.try_recv().ok()).take(31))
                     {
-                        return;
+                        batch.insert((m, s), text);
+                    }
+                    for ((m, s), text) in batch {
+                        if request(channel, Some(&(m, s, text))).await.is_err()
+                            && events.send(Err("草稿未保存".into())).is_err()
+                        {
+                            return;
+                        }
                     }
                 }
-            }
-        });
+            });
         Self {
             tx,
             rx,

@@ -1,163 +1,326 @@
-mod projects;
 mod models;
+mod projects;
+use crate::{
+    history,
+    providers::{Agent, items, text},
+    sessions::Live,
+    storage::Store,
+};
+use anyhow::{Result, bail, ensure};
 use models::Cached;
-use tedr_protocol::control::{Action,Request};
-use crate::{history,providers::{Agent,items,text},storage::Store,sessions::Live};
-use anyhow::{Result,bail,ensure};
-use std::{collections::{HashMap,HashSet},path::{Path,PathBuf},sync::{Arc,RwLock},time::{SystemTime,UNIX_EPOCH,Duration}};
-use serde_json::{json,Value as V};
-use tokio::sync::{broadcast,Mutex};
+use serde_json::{Value as V, json};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, RwLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tedr_protocol::control::{Action, Request};
+use tokio::sync::{Mutex, broadcast};
 
-pub fn now()->u64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()as u64}
-pub fn key(agent:&str,native:&str)->String{format!("local:{agent}:{native}")}
-pub const AGENTS:[&str;3]=["codex","pi","cursor"];
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+pub fn key(agent: &str, native: &str) -> String {
+    format!("local:{agent}:{native}")
+}
+pub const AGENTS: [&str; 3] = ["codex", "pi", "cursor"];
 mod record;
 pub use record::Record;
-pub fn fresh(record:&V)->V{json!(Record::from_history(record))}
-#[derive(Default)]struct Book{
-    projects:Vec<tedr_protocol::drafts::Project>,sessions:HashMap<String,Record>,catalogs:HashMap<String,Cached>,
-    live:HashMap<String,Arc<Mutex<Live>>>,readers:HashMap<String,usize>,probes:HashSet<String>,
+pub fn fresh(record: &V) -> V {
+    json!(Record::from_history(record))
 }
-pub struct Core{
-    pub fleet:crate::machines::Fleet,
-    pub db:Store,pub root:PathBuf,pub home:PathBuf,pub tx:broadcast::Sender<Arc<V>>,
-    state:RwLock<Book>,project_lock:Mutex<()>,model_lock:Mutex<()>,
+#[derive(Default)]
+struct Book {
+    projects: Vec<tedr_protocol::drafts::Project>,
+    sessions: HashMap<String, Record>,
+    catalogs: HashMap<String, Cached>,
+    live: HashMap<String, Arc<Mutex<Live>>>,
+    readers: HashMap<String, usize>,
+    probes: HashSet<String>,
 }
-impl Core{
-    pub async fn start(root:PathBuf,home:PathBuf)->Result<Arc<Self>>{
-        let db=Store::open(&root)?;let mut book=Book::default();
-        let projects=db.get("desktop","projects").await?;if !projects.is_null(){book.projects=serde_json::from_value(projects)?;}
-        for row in db.list("sessions").await?{let row=Record::from_history(&row).disconnected();book.sessions.insert(row.view.id.clone(),row);}
-        for stored in db.list("catalogs").await?{
-            let mut row:Cached=serde_json::from_value(stored)?;
-            let agent=row.view.agent.clone();
-            row.restore(now());
-            book.catalogs.insert(agent,row);
+pub struct Core {
+    pub fleet: crate::machines::Fleet,
+    pub db: Store,
+    pub root: PathBuf,
+    pub home: PathBuf,
+    pub tx: broadcast::Sender<Arc<V>>,
+    state: RwLock<Book>,
+    project_lock: Mutex<()>,
+    model_lock: Mutex<()>,
+}
+impl Core {
+    pub async fn start(root: PathBuf, home: PathBuf) -> Result<Arc<Self>> {
+        let db = Store::open(&root)?;
+        let mut book = Book::default();
+        let projects = db.get("desktop", "projects").await?;
+        if !projects.is_null() {
+            book.projects = serde_json::from_value(projects)?;
         }
-        let core=Arc::new(Self{fleet:Default::default(),db,root,home:home.clone(),tx:broadcast::channel(1024).0,state:RwLock::new(book),project_lock:Mutex::new(()),model_lock:Mutex::new(())});
-        let this=core.clone();tokio::spawn(async move{
-            let rows=tokio::task::spawn_blocking(move||history::discover(&home)).await.unwrap_or_default();
+        for row in db.list("sessions").await? {
+            let row = Record::from_history(&row).disconnected();
+            book.sessions.insert(row.view.id.clone(), row);
+        }
+        for stored in db.list("catalogs").await? {
+            let mut row: Cached = serde_json::from_value(stored)?;
+            let agent = row.view.agent.clone();
+            row.restore(now());
+            book.catalogs.insert(agent, row);
+        }
+        let core = Arc::new(Self {
+            fleet: Default::default(),
+            db,
+            root,
+            home: home.clone(),
+            tx: broadcast::channel(1024).0,
+            state: RwLock::new(book),
+            project_lock: Mutex::new(()),
+            model_lock: Mutex::new(()),
+        });
+        let this = core.clone();
+        tokio::spawn(async move {
+            let rows = tokio::task::spawn_blocking(move || history::discover(&home))
+                .await
+                .unwrap_or_default();
             this.index(rows).await;
         });
-        let weak=Arc::downgrade(&core);
-        tokio::spawn(async move{loop{
-            tokio::time::sleep(Duration::from_secs(30)).await;let Some(core)=weak.upgrade()else{break};
-            core.reap(std::time::Instant::now());
-        }});
+        let weak = Arc::downgrade(&core);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let Some(core) = weak.upgrade() else { break };
+                core.reap(std::time::Instant::now());
+            }
+        });
         Ok(core)
     }
-    pub async fn index(&self,rows:Vec<V>){
-        let mut changed=vec![];
-        for record in rows{
-            let mut row=Record::from_history(&record);let id=row.view.id.clone();
-            {let mut b=self.state.write().unwrap();
-            if b.live.contains_key(&id){continue;}
-            if let Some(old)=b.sessions.get(&id){
-                if old.view.updated_at>=row.view.updated_at&&(old.path.is_some()||row.path.is_none()){continue;}
-                row.view.settings=old.view.settings.clone();
-                if row.path.is_none(){row.path=old.path.clone();}
+    pub async fn index(&self, rows: Vec<V>) {
+        let mut changed = vec![];
+        for record in rows {
+            let mut row = Record::from_history(&record);
+            let id = row.view.id.clone();
+            {
+                let mut b = self.state.write().unwrap();
+                if b.live.contains_key(&id) {
+                    continue;
+                }
+                if let Some(old) = b.sessions.get(&id) {
+                    if old.view.updated_at >= row.view.updated_at
+                        && (old.path.is_some() || row.path.is_none())
+                    {
+                        continue;
+                    }
+                    row.view.settings = old.view.settings.clone();
+                    if row.path.is_none() {
+                        row.path = old.path.clone();
+                    }
+                }
+                b.sessions.insert(id.clone(), row.clone());
             }
-            b.sessions.insert(id.clone(),row.clone());}
-            let _=self.db.put("sessions",&id,&json!(row)).await;changed.push(row);
+            let _ = self.db.put("sessions", &id, &json!(row)).await;
+            changed.push(row);
         }
-        if !changed.is_empty(){self.publish(json!({"type":"patch","sessions":changed}));}
+        if !changed.is_empty() {
+            self.publish(json!({"type":"patch","sessions":changed}));
+        }
     }
-    pub fn publish(&self,mut v:V){
-        if v["type"]=="patch"&&v.get("catalogs").is_some(){v["catalogs"]=self.snapshot()["catalogs"].take();}
-        let _=self.tx.send(Arc::new(v));
+    pub fn publish(&self, mut v: V) {
+        if v["type"] == "patch" && v.get("catalogs").is_some() {
+            v["catalogs"] = self.snapshot()["catalogs"].take();
+        }
+        let _ = self.tx.send(Arc::new(v));
     }
-    pub fn snapshot(&self)->V{
-        let b=self.state.read().unwrap();self.fleet.merge(json!({"type":"snapshot","machines":[{"id":"local","name":"本机","online":true}],"sessions":b.sessions.values().collect::<Vec<_>>(),"projects":b.projects,"catalogs":b.catalogs.values().map(|c|&c.view).collect::<Vec<_>>()}))
+    pub fn snapshot(&self) -> V {
+        let b = self.state.read().unwrap();
+        self.fleet.merge(json!({"type":"snapshot","machines":[{"id":"local","name":"本机","online":true}],"sessions":b.sessions.values().collect::<Vec<_>>(),"projects":b.projects,"catalogs":b.catalogs.values().map(|c|&c.view).collect::<Vec<_>>()}))
     }
-    pub fn mark_reader(&self,id:&str,add:bool){
-        let mut b=self.state.write().unwrap();
-        if add{*b.readers.entry(id.into()).or_default()+=1;}
-        else if let Some(n)=b.readers.get_mut(id){
-            *n-=1;
-            if *n==0{
+    pub fn mark_reader(&self, id: &str, add: bool) {
+        let mut b = self.state.write().unwrap();
+        if add {
+            *b.readers.entry(id.into()).or_default() += 1;
+        } else if let Some(n) = b.readers.get_mut(id) {
+            *n -= 1;
+            if *n == 0 {
                 b.readers.remove(id);
-                if let Some(slot)=b.live.get(id) && let Ok(mut s)=slot.try_lock(){s.touch();}
+                if let Some(slot) = b.live.get(id)
+                    && let Ok(mut s) = slot.try_lock()
+                {
+                    s.touch();
+                }
             }
         }
     }
-    fn reap(&self,now:std::time::Instant){
-        let mut expired=Vec::new();
-        let mut release=Vec::new();
+    fn reap(&self, now: std::time::Instant) {
+        let mut expired = Vec::new();
+        let mut release = Vec::new();
         {
-            let mut book=self.state.write().unwrap();
-            let Book{live,readers,sessions,..}=&mut *book;
-            live.retain(|id,slot|{
+            let mut book = self.state.write().unwrap();
+            let Book {
+                live,
+                readers,
+                sessions,
+                ..
+            } = &mut *book;
+            live.retain(|id, slot| {
                 // A cloned slot may be between lookup and lock acquisition.
-                if readers.contains_key(id)||Arc::strong_count(slot)!=1{return true;}
-                let Ok(mut session)=slot.try_lock() else{return true};
-                if !session.can_expire(now){return true;}
+                if readers.contains_key(id) || Arc::strong_count(slot) != 1 {
+                    return true;
+                }
+                let Ok(mut session) = slot.try_lock() else {
+                    return true;
+                };
+                if !session.can_expire(now) {
+                    return true;
+                }
                 session.invalidate();
                 release.push(slot.clone());
-                if let Some(row)=sessions.get_mut(id){*row=row.disconnected();expired.push(row.clone());}
+                if let Some(row) = sessions.get_mut(id) {
+                    *row = row.disconnected();
+                    expired.push(row.clone());
+                }
                 false
             });
         }
         drop(release);
-        if !expired.is_empty(){self.publish(json!({"type":"patch","sessions":expired}));}
+        if !expired.is_empty() {
+            self.publish(json!({"type":"patch","sessions":expired}));
+        }
     }
-    pub fn reading(&self,id:&str)->bool{self.state.read().unwrap().readers.get(id).is_some_and(|n|*n>0)}
-    pub(crate) fn reserve(&self,row:Record)->Result<Arc<Mutex<Live>>>{
-        let mut book=self.state.write().unwrap();
-        let id=row.view.id.clone();
-        ensure!(!book.live.contains_key(&id),"Agent 返回了正在使用的会话");
-        let slot=Arc::new(Mutex::new(Live::new(row)));
-        book.live.insert(id,slot.clone());
+    pub fn reading(&self, id: &str) -> bool {
+        self.state
+            .read()
+            .unwrap()
+            .readers
+            .get(id)
+            .is_some_and(|n| *n > 0)
+    }
+    pub(crate) fn reserve(&self, row: Record) -> Result<Arc<Mutex<Live>>> {
+        let mut book = self.state.write().unwrap();
+        let id = row.view.id.clone();
+        ensure!(!book.live.contains_key(&id), "Agent 返回了正在使用的会话");
+        let slot = Arc::new(Mutex::new(Live::new(row)));
+        book.live.insert(id, slot.clone());
         Ok(slot)
     }
-    pub(crate) fn discard_reservation(&self,id:&str,slot:&Arc<Mutex<Live>>){
-        let mut book=self.state.write().unwrap();
-        if book.live.get(id).is_some_and(|current|Arc::ptr_eq(current,slot)){
+    pub(crate) fn discard_reservation(&self, id: &str, slot: &Arc<Mutex<Live>>) {
+        let mut book = self.state.write().unwrap();
+        if book
+            .live
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(current, slot))
+        {
             book.live.remove(id);
         }
     }
-    pub fn slot(&self,id:&str)->Result<Arc<Mutex<Live>>>{
-        let mut b=self.state.write().unwrap();let row=b.sessions.get(id).ok_or_else(||anyhow::anyhow!("会话不存在"))?.clone();
-        Ok(b.live.entry(id.into()).or_insert_with(||Arc::new(Mutex::new(Live::new(row)))).clone())
+    pub fn slot(&self, id: &str) -> Result<Arc<Mutex<Live>>> {
+        let mut b = self.state.write().unwrap();
+        let row = b
+            .sessions
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("会话不存在"))?
+            .clone();
+        Ok(b.live
+            .entry(id.into())
+            .or_insert_with(|| Arc::new(Mutex::new(Live::new(row))))
+            .clone())
     }
-    pub fn patch(&self,row:&Record){self.state.write().unwrap().sessions.insert(row.view.id.clone(),row.clone());self.publish(json!({"type":"patch","sessions":[row]}));}
-    pub async fn control(self:&Arc<Self>,r:V)->Result<V>{
-        #[cfg(feature="automation")]
-        if matches!(text(&r["type"]),"stats"|"probe"|"digest"){
-            let machine=text(&r["machineId"]);
-            if machine!="local"{return self.fleet.link(machine)?.control(r).await;}
-            match text(&r["type"]){
-                "stats"=>return Ok(crate::metrics::stats()?),
-                "probe"=>return Ok(json!({"ok":true})),
-                _=>{
-                    use sha2::{Digest,Sha256};
-                    let file=PathBuf::from(text(&r["path"]));ensure!(file.parent()==Some(self.root.join("attachments").as_path()));
-                    let bytes=tokio::fs::read(file).await?;return Ok(json!(format!("{:x}",Sha256::digest(bytes))))
+    pub fn patch(&self, row: &Record) {
+        self.state
+            .write()
+            .unwrap()
+            .sessions
+            .insert(row.view.id.clone(), row.clone());
+        self.publish(json!({"type":"patch","sessions":[row]}));
+    }
+    pub async fn control(self: &Arc<Self>, r: V) -> Result<V> {
+        #[cfg(feature = "automation")]
+        if matches!(text(&r["type"]), "stats" | "probe" | "digest") {
+            let machine = text(&r["machineId"]);
+            if machine != "local" {
+                return self.fleet.link(machine)?.control(r).await;
+            }
+            match text(&r["type"]) {
+                "stats" => return Ok(crate::metrics::stats()?),
+                "probe" => return Ok(json!({"ok":true})),
+                _ => {
+                    use sha2::{Digest, Sha256};
+                    let file = PathBuf::from(text(&r["path"]));
+                    ensure!(file.parent() == Some(self.root.join("attachments").as_path()));
+                    let bytes = tokio::fs::read(file).await?;
+                    return Ok(json!(format!("{:x}", Sha256::digest(bytes))));
                 }
             }
         }
-        let request:Request=serde_json::from_value(r)?;
-        let machine=request.machine_id.0.as_str();
-        if machine!="local" {
-            if let Action::Project{op,cwd,..}=&request.action {
-                if matches!(op.as_str(),"add"|"browse") {
-                    let result=self.fleet.link(machine)?.control(json!({"type":"project","op":"browse","cwd":cwd})).await?;
-                    if result["ok"]!=true||op=="browse"{return Ok(result);}
+        let request: Request = serde_json::from_value(r)?;
+        let machine = request.machine_id.0.as_str();
+        if machine != "local" {
+            if let Action::Project { op, cwd, .. } = &request.action {
+                if matches!(op.as_str(), "add" | "browse") {
+                    let result = self
+                        .fleet
+                        .link(machine)?
+                        .control(json!({"type":"project","op":"browse","cwd":cwd}))
+                        .await?;
+                    if result["ok"] != true || op == "browse" {
+                        return Ok(result);
+                    }
                 }
-            }else{return self.fleet.link(machine)?.control(json!(request)).await;}
+            } else {
+                return self.fleet.link(machine)?.control(json!(request)).await;
+            }
         }
         match request.action {
-            action@Action::Project{..}=>self.project(machine,action).await,
-            Action::Models{provider,model,thinking,cwd}=>{
-                let agent=provider.as_str();ensure!(AGENTS.contains(&agent));
-                if let Some(model)=model.filter(|m|!m.is_empty()){
-                    ensure!(self.has_model(agent,&model),"模型不可用");
-                    if let Some(level)=&thinking{ensure!(self.levels(agent,&model).contains(level),"无效推理等级");}
-                    self.remember(agent,&model,thinking.as_deref(),true).await?;
-                }else{self.probe(agent,cwd.as_deref().unwrap_or_default(),None);}
+            action @ Action::Project { .. } => self.project(machine, action).await,
+            Action::Models {
+                provider,
+                model,
+                thinking,
+                cwd,
+            } => {
+                let agent = provider.as_str();
+                ensure!(AGENTS.contains(&agent));
+                if let Some(model) = model.filter(|m| !m.is_empty()) {
+                    ensure!(self.has_model(agent, &model), "模型不可用");
+                    if let Some(level) = &thinking {
+                        ensure!(self.levels(agent, &model).contains(level), "无效推理等级");
+                    }
+                    self.remember(agent, &model, thinking.as_deref(), true)
+                        .await?;
+                } else {
+                    self.probe(agent, cwd.as_deref().unwrap_or_default(), None);
+                }
                 Ok(json!({"ok":true,"type":"models"}))
-            },
-            Action::Run{argv,cwd,thinking,images}=>Live::create(self,argv,cwd.unwrap_or_default(),thinking,images,request.request_id).await,
-            action=>Live::dispatch(self,request.session_id.ok_or_else(||anyhow::anyhow!("缺少会话 ID"))?,request.request_id,action).await,
+            }
+            Action::Run {
+                argv,
+                cwd,
+                thinking,
+                images,
+            } => {
+                Live::create(
+                    self,
+                    argv,
+                    cwd.unwrap_or_default(),
+                    thinking,
+                    images,
+                    request.request_id,
+                )
+                .await
+            }
+            action => {
+                Live::dispatch(
+                    self,
+                    request
+                        .session_id
+                        .ok_or_else(|| anyhow::anyhow!("缺少会话 ID"))?,
+                    request.request_id,
+                    action,
+                )
+                .await
+            }
         }
     }
 }
@@ -166,30 +329,31 @@ impl Core{
 mod lifecycle_tests {
     use super::*;
     #[tokio::test]
-    async fn idle_reaping_releases_index_and_preserves_readers()->Result<()>{
-        let dir=tempfile::tempdir()?;
-        let core=Core::start(dir.path().into(),dir.path().into()).await?;
-        let id="local:codex:old";
-        let mut record=json!({"agent":"codex","native":"old","updatedAt":1,"title":"first"});
+    async fn idle_reaping_releases_index_and_preserves_readers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let core = Core::start(dir.path().into(), dir.path().into()).await?;
+        let id = "local:codex:old";
+        let mut record = json!({"agent":"codex","native":"old","updatedAt":1,"title":"first"});
         core.index(vec![record.clone()]).await;
-        let slot=core.slot(id)?;
-        let now=std::time::Instant::now();
-        let later=now+Duration::from_secs(901);
+        let slot = core.slot(id)?;
+        let now = std::time::Instant::now();
+        let later = now + Duration::from_secs(901);
         core.reap(later);
         assert!(core.state.read().unwrap().live.contains_key(id));
         drop(slot);
-        core.mark_reader(id,true);
+        core.mark_reader(id, true);
         core.reap(later);
         assert!(core.state.read().unwrap().live.contains_key(id));
-        core.mark_reader(id,false);
-        core.reap(now+Duration::from_secs(899));
+        core.mark_reader(id, false);
+        core.reap(now + Duration::from_secs(899));
         assert!(core.state.read().unwrap().live.contains_key(id));
         core.reap(later);
         assert!(core.state.read().unwrap().live.is_empty());
         assert!(core.state.read().unwrap().readers.is_empty());
-        record["updatedAt"]=json!(2);record["title"]=json!("updated");
+        record["updatedAt"] = json!(2);
+        record["title"] = json!("updated");
         core.index(vec![record]).await;
-        assert_eq!(core.snapshot()["sessions"][0]["title"],"updated");
+        assert_eq!(core.snapshot()["sessions"][0]["title"], "updated");
         Ok(())
     }
 }
