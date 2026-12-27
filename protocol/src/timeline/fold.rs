@@ -7,6 +7,7 @@ pub fn visible_replies<'a>(entries: impl Iterator<Item = &'a Entry>) -> HashSet<
     let mut visible = HashSet::new();
     let mut latest = None;
     let mut previous_words = None;
+    let mut previous_commentary = false;
     let mut awaiting = false;
     let mut thought = false;
     let mut steer_reply = false;
@@ -23,7 +24,9 @@ pub fn visible_replies<'a>(entries: impl Iterator<Item = &'a Entry>) -> HashSet<
             }
             "question" => visible.extend(previous_words),
             "assistant" if !e.text.trim().is_empty() => {
-                if let Some(prev) = previous_words {
+                if let Some(prev) = previous_words
+                    && !previous_commentary
+                {
                     if thought {
                         split.push((i, prev));
                     } else {
@@ -37,6 +40,7 @@ pub fn visible_replies<'a>(entries: impl Iterator<Item = &'a Entry>) -> HashSet<
                 }
                 latest = Some(i);
                 previous_words = Some(i);
+                previous_commentary = e.turn.phase == MessagePhase::Commentary;
                 thought = false;
                 continue;
             }
@@ -55,4 +59,20 @@ pub fn visible_replies<'a>(entries: impl Iterator<Item = &'a Entry>) -> HashSet<
         }
     }
     visible
+}
+
+#[test]
+fn commentary_is_not_part_of_the_final_answer() {
+    use MessagePhase::{Commentary, FinalAnswer};
+    let rows = [Commentary, Commentary, FinalAnswer, FinalAnswer].map(|phase| {
+        let mut row = Entry {
+            kind: "assistant".into(),
+            text: "words".into(),
+            ..Default::default()
+        };
+        row.turn.phase = phase;
+        row
+    });
+    assert_eq!(visible_replies(rows.iter()), HashSet::from([2, 3]));
+    assert_eq!(visible_replies(rows[..1].iter()), HashSet::from([0]));
 }
