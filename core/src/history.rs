@@ -6,6 +6,7 @@ mod orca_lineage;
 mod pi_branch;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as V, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
@@ -219,13 +220,25 @@ pub struct News {
     pub replace: bool,
 }
 
-/// Check the consumed prefix, including edits away from either boundary.
-fn checkpoint(path:&Path,offset:u64)->Result<[u8;32]> {
-    use sha2::{Digest,Sha256};
-    let mut digest=Sha256::new();
-    let n=std::io::copy(&mut fs::File::open(path)?.take(offset), &mut digest)?;
-    anyhow::ensure!(n==offset,"历史读取期间文件已截断");
-    Ok(digest.finalize().into())
+// Hash physical JSONL bytes before oversized lines are condensed. A partial
+// final line belongs to the next import, even across decoder buffer boundaries.
+struct JournalRead<R> {
+    input: R,
+    digest: Sha256,
+    complete: Sha256,
+}
+impl<R: Read> Read for JournalRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.input.read(buf)?;
+        let mut bytes = &buf[..n];
+        if let Some(i) = bytes.iter().rposition(|b| *b == b'\n') {
+            self.digest.update(&bytes[..=i]);
+            self.complete = self.digest.clone();
+            bytes = &bytes[i+1..];
+        }
+        self.digest.update(bytes);
+        Ok(n)
+    }
 }
 
 fn record_line(line:&[u8],offset:u64)->Result<Option<V>> {
@@ -281,26 +294,27 @@ pub(crate) fn tail_preview(path:&Path)->Result<Vec<V>> {
 pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     let cursor = path.extension().is_some_and(|x| x == "db");
     let packed = packed(path);
-    let end = if let Some(packed) = &packed {
-        // Its unpacked length is not stored; count it only when there is something to compare.
-        match &mark {
-            Some(_) => std::io::copy(&mut unpack(packed)?, &mut std::io::sink())?,
-            None => 0,
-        }
-    } else if cursor {
-        blobs(path)?.query_row("SELECT coalesce(max(rowid),0) FROM blobs", [], |r| {
-            r.get::<_, i64>(0)
-        })? as u64
-    } else {
-        fs::metadata(path)?.len()
+    let open = || -> Result<Box<dyn Read>> {
+        Ok(match &packed {
+            Some(packed) => Box::new(unpack(packed)?),
+            None => Box::new(fs::File::open(path)?),
+        })
     };
     let version = match agent { "codex" => 9, "pi" => 7, "cursor" => 5, _ => 3 };
-    let plain=!cursor && packed.is_none();
+    let mut input = None;
+    let mut digest = Sha256::new();
     let valid=match mark.as_ref() {
         Some(m) if m.offset==0=>true,
-        Some(m) if m.offset<=end && m.version==version=>match (plain,m.checkpoint) {
-            (true,Some(saved))=>checkpoint(path,m.offset)?==saved,
-            _=>true,
+        Some(m) if m.version == version && cursor => {
+            let end: i64 = blobs(path)?.query_row("SELECT coalesce(max(rowid),0) FROM blobs", [], |r| r.get(0))?;
+            m.offset <= end as u64
+        }
+        Some(m) if m.version == version && m.checkpoint.is_some() => {
+            let mut file = open()?;
+            let n = std::io::copy(&mut file.by_ref().take(m.offset), &mut digest)?;
+            let matches = n == m.offset && Some(digest.clone().finalize().into()) == m.checkpoint;
+            if matches { input = Some(file); } else { digest.reset(); }
+            matches
         },
         _=>false,
     };
@@ -323,21 +337,23 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     if cursor {
         reader.cursor(path)?;
     } else if agent == "pi" && packed.is_none() {
+        let start = reader.mark.offset;
         reader.pi_file(path)?;
-    } else if let Some(packed) = &packed {
-        let mut file = BufReader::new(unpack(packed)?);
-        std::io::copy(
-            &mut file.by_ref().take(reader.mark.offset),
-            &mut std::io::sink(),
-        )?;
-        reader.lines(file, agent)?;
+        let mut file = match input {
+            Some(file) if !reader.replace => file,
+            _ => { digest.reset(); open()? }
+        };
+        let len = reader.mark.offset - if reader.replace { 0 } else { start };
+        let n = std::io::copy(&mut file.by_ref().take(len), &mut digest)?;
+        anyhow::ensure!(n == len, "历史读取期间文件已截断");
+        reader.mark.checkpoint = Some(digest.finalize().into());
     } else {
-        let mut file = BufReader::new(fs::File::open(path)?);
-        file.seek(SeekFrom::Start(reader.mark.offset))?;
-        reader.lines(file, agent)?;
+        let input = match input { Some(file) => file, None => open()? };
+        let mut file = JournalRead { input, complete: digest.clone(), digest };
+        reader.lines(BufReader::new(&mut file), agent)?;
+        reader.mark.checkpoint = Some(file.complete.finalize().into());
     }
     reader.mark.version=version;
-    if plain && reader.mark.offset>0 {reader.mark.checkpoint=Some(checkpoint(path,reader.mark.offset)?);}
     if reader.replace && reader.rows.is_empty() && reader.mark.offset>0 && cursor {anyhow::bail!("Cursor 记录中没有可识别的消息");}
     Ok(News {
         rows: reader.rows,
@@ -670,6 +686,36 @@ mod tests {
             "{}\n",
             json!({"type":"event_msg","payload":{"type":"item_completed","item":it}})
         )
+    }
+    #[test]
+    fn packed_prefix_tracks_complete_lines_across_rewrites() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("rollout.jsonl");
+        let packed = path.with_extension("jsonl.zst");
+        let save = |data: &str| -> Result<()> {
+            fs::write(&packed, zstd::encode_all(data.as_bytes(), 1)?)?;
+            Ok(())
+        };
+        let user = |body: &str| format!("{}\n", json!({"type":"event_msg",
+            "payload":{"type":"user_message","message":body}}));
+        let first = user("first");
+        let tail = user(&"x".repeat(20000));
+        save(&format!("{first}{}", tail.trim_end()))?;
+        let initial = read(&path, "codex", None)?;
+        assert_eq!(initial.mark.offset, first.len() as u64);
+        assert_eq!(show(&initial.rows), ["user:first"]);
+        save(&format!("{first}{tail}"))?;
+        let next = read(&path, "codex", Some(initial.mark))?;
+        assert!(!next.replace);
+        assert_eq!(next.rows.len(), 1);
+        assert_eq!(next.rows[0]["text"], "x".repeat(20000));
+        save(&format!("{}{tail}", user("other")))?;
+        let changed = read(&path, "codex", Some(next.mark))?;
+        assert!(changed.replace);
+        assert_eq!(changed.rows[0]["text"], "other");
+        let reopened = read(&path, "codex", Some(changed.mark))?;
+        assert!(!reopened.replace && reopened.rows.is_empty());
+        Ok(())
     }
     #[test]
     fn legacy_codex_cursor_does_not_claim_external_input_by_first_line() -> Result<()> {
