@@ -240,6 +240,7 @@ impl Transcript {
                 Some("offline") => "机器离线",
                 Some("record_replaced") => "记录文件已更换",
                 Some("history_refresh_failed") => "历史刷新失败，已保留上次可读内容",
+                Some("history_unmatched") => "无法确认部分历史消息的归属，已保留本地记录",
                 _ => "暂时无法读取聊天记录",
             }
             .to_owned()

@@ -5,6 +5,9 @@ use std::{path::Path,sync::Arc};
 use tokio::sync::Mutex;
 mod navigation;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReplayResult { Changed, Unchanged, Unmatched }
+
 #[derive(Clone)]
 pub struct Store {
     writer: Arc<Mutex<Connection>>,
@@ -119,26 +122,30 @@ impl Store {
             tx.commit()?;Ok(())
         }).await
     }
-    pub(crate) async fn catch_up(&self,key:&str,entries:Vec<tedr_protocol::timeline::Entry>)->Result<bool>{
+    pub(crate) async fn catch_up(&self,key:&str,entries:Vec<tedr_protocol::timeline::Entry>)->Result<ReplayResult>{
         let key=key.to_owned();
         self.query(move|c|{
             let tx=c.transaction()?;
-            // Never append an unanchored replay over a native SQLite or local journal.
-            let latest:Option<String>=tx.query_row("SELECT id FROM messages WHERE session=? ORDER BY seq DESC LIMIT 1",[&key],|r|r.get(0)).optional()?;
-            let start=match latest {
-                None=>0,
-                Some(anchor)=>entries.iter().position(|e|e.id==anchor).map_or(entries.len(),|i|i+1),
+            // Local notices after the native tail do not move the replay boundary.
+            let latest:Option<String>=tx.query_row("SELECT id FROM messages WHERE session=? AND (body->>'origin'='native' OR body->>'kind' IS NOT 'notice') ORDER BY seq DESC LIMIT 1",[&key],|r|r.get(0)).optional()?;
+            let boundary=match latest {
+                None=>Some(0),
+                Some(anchor)=>entries.iter().position(|e|e.id==anchor).map(|i|i+1),
             };
+            let start=boundary.unwrap_or(entries.len());
             let mut changed=0;
             {
-                // Late chunks can extend an earlier stream even when a local row follows it.
-                let mut extend=tx.prepare_cached("UPDATE messages SET body=json_set(body,'$.text',?1)
-                    WHERE session=?2 AND id=?3 AND body->>'origin'='native' AND body->>'kind'=?4
-                    AND body->>'$.turn.id'=?5 AND body->>'$.turn.itemId'=?6
-                    AND instr(?1,body->>'text')=1 AND ?1!=body->>'text'")?;
+                let mut find=tx.prepare_cached("SELECT body FROM messages WHERE session=? AND id=? AND body->>'origin'='native'")?;
+                let mut update=tx.prepare_cached("UPDATE messages SET body=? WHERE session=? AND id=?")?;
                 for row in &entries[..start] {
-                    if matches!(row.kind.as_str(),"assistant"|"thinking") && !row.turn.id.is_empty() {
-                        changed+=extend.execute(params![row.text,key,row.id,row.kind,row.turn.id,row.turn.item_id])?;
+                    if row.turn.id.is_empty() || !matches!(row.kind.as_str(),"assistant"|"thinking"|"plan"|"tool"|"result") {continue;}
+                    let Some(body)=find.query_row(params![key,row.id],|r|r.get::<_,String>(0)).optional()? else {continue};
+                    let mut saved:V=serde_json::from_str(&body)?;
+                    let previous:tedr_protocol::timeline::Entry=serde_json::from_value(saved.clone())?;
+                    if let Some(next)=row.reconcile_replay(&previous) {
+                        saved.as_object_mut().unwrap().remove("blocks");
+                        saved.as_object_mut().unwrap().extend(json!(next).as_object().unwrap().clone());
+                        changed+=update.execute(params![saved.to_string(),key,row.id])?;
                     }
                 }
                 let mut stmt=tx.prepare_cached("INSERT INTO messages(session,id,body) VALUES(?,?,?) ON CONFLICT(session,id) DO NOTHING")?;
@@ -147,7 +154,7 @@ impl Store {
                 }
             }
             tx.commit()?;
-            Ok(changed>0)
+            Ok(if changed>0 {ReplayResult::Changed} else if boundary.is_none() {ReplayResult::Unmatched} else {ReplayResult::Unchanged})
         }).await
     }
     pub async fn forget(&self,key:&str)->Result<()>{
@@ -176,19 +183,59 @@ impl Store {
 
 #[cfg(test)]mod tests{
     use super::*;
+    use ReplayResult::*;
+    #[tokio::test]
+    async fn unknown_local_submission_is_not_a_replay_anchor()->Result<()>{
+        let dir=tempfile::tempdir()?;
+        let db=Store::open(dir.path())?;
+        db.upsert("s",vec![json!({"id":"mine","kind":"user","text":"same"})]).await?;
+        let input=tedr_protocol::timeline::Entry{id:"other".into(),kind:"user".into(),text:"same".into(),..Default::default()};
+        assert_eq!(db.catch_up("s",vec![input]).await?,Unmatched);
+        assert_eq!(db.page("s",i64::MAX).await?.0.len(),1);
+        Ok(())
+    }
+    #[tokio::test]
+    async fn replay_corrects_closed_text_and_keeps_removals_across_restart()->Result<()>{
+        use tedr_protocol::timeline::{Entry,TurnStatus};
+        let dir=tempfile::tempdir()?;
+        let row=|id:&str,kind:&str,turn:&str,body:&str| {
+            let mut e=Entry{id:id.into(),kind:kind.into(),text:body.into(),..Default::default()};
+            e.turn.id=turn.into();e.turn.item_id=Some(id.into());e
+        };
+        let draft=vec![row("q","user","t","same"),row("p","plan","t","draft"),row("a","assistant","t","wrong long text")];
+        {
+            let db=Store::open(dir.path())?;
+            db.catch_up("s",draft.clone()).await?;
+            db.upsert("s",vec![json!({"id":"local","kind":"notice","text":"keep"})]).await?;
+        }
+        let db=Store::open(dir.path())?;
+        let mut final_rows=draft.clone();
+        final_rows[1].status=Some("removed".into());
+        final_rows[2].turn.status=Some(TurnStatus::Completed);
+        final_rows[2].text="done".into();
+        final_rows.push(row("q2","user","u","same"));
+        assert_eq!(db.catch_up("s",final_rows.clone()).await?,Changed);
+        assert_eq!(db.catch_up("s",final_rows).await?,Unchanged);
+        assert_eq!(db.catch_up("s",draft).await?,Unmatched);
+        let rows=db.page("s",i64::MAX).await?.0;
+        assert_eq!(rows.iter().map(|r|r["id"].as_str().unwrap()).collect::<Vec<_>>(),["q","p","a","local","q2"]);
+        assert_eq!(rows[1]["status"],"removed");
+        assert_eq!(rows[2]["text"],"done");
+        Ok(())
+    }
     #[tokio::test]
     async fn late_replay_extends_native_stream_without_replacing_local_tail()->Result<()>{
         let dir=tempfile::tempdir()?;
         let db=Store::open(dir.path())?;
         let mut row=tedr_protocol::timeline::Entry{id:"m".into(),kind:"assistant".into(),text:"part".into(),..Default::default()};
         row.turn.id="t".into();row.turn.item_id=Some("item".into());
-        assert!(db.catch_up("s",vec![row.clone()]).await?);
+        assert_eq!(db.catch_up("s",vec![row.clone()]).await?,Changed);
         db.upsert("s",vec![json!({"id":"local","text":"keep"})]).await?;
         row.text="partial".into();
-        assert!(db.catch_up("s",vec![row.clone()]).await?);
-        assert!(!db.catch_up("s",vec![row.clone()]).await?);
+        assert_eq!(db.catch_up("s",vec![row.clone()]).await?,Changed);
+        assert_eq!(db.catch_up("s",vec![row.clone()]).await?,Unmatched);
         row.turn.id="other".into();row.text.push('!');
-        assert!(!db.catch_up("s",vec![row]).await?);
+        assert_eq!(db.catch_up("s",vec![row]).await?,Unmatched);
         let rows=db.page("s",i64::MAX).await?.0;
         assert_eq!(rows.len(),2);assert_eq!(rows[0]["text"],"partial");assert_eq!(rows[1]["text"],"keep");
         Ok(())

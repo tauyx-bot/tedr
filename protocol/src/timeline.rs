@@ -72,6 +72,45 @@ pub enum StepState {
 }
 
 impl Entry {
+    /// Only an explicitly settled snapshot can shorten a streamed reply.
+    pub fn reconcile_replay(&self, previous: &Self) -> Option<Self> {
+        if self.id != previous.id
+            || self.kind != previous.kind
+            || self.turn.id != previous.turn.id
+            || self.turn.item_id != previous.turn.item_id
+            || previous.status.as_deref() == Some("removed")
+        {
+            return None;
+        }
+        let mut next = self.clone();
+        match self.kind.as_str() {
+            "assistant" | "thinking" => {
+                let settled = |s| {
+                    matches!(
+                        s,
+                        Some(TurnStatus::Completed | TurnStatus::Interrupted | TurnStatus::Failed)
+                    )
+                };
+                if self.text.is_empty()
+                    || (!settled(self.turn.status)
+                        && (settled(previous.turn.status)
+                            || !self.text.starts_with(&previous.text)))
+                {
+                    return None;
+                }
+                next = previous.clone();
+                next.text.clone_from(&self.text);
+                next.turn.status = self.turn.status.or(previous.turn.status);
+                if self.turn.phase != MessagePhase::Unknown {
+                    next.turn.phase.clone_from(&self.turn.phase);
+                }
+            }
+            "tool" => next.inherit_tool(previous),
+            "plan" | "result" => {}
+            _ => return None,
+        }
+        (next != *previous).then_some(next)
+    }
     pub fn output_image(&self) -> bool {
         self.kind == "image" && self.blocks.contains(&ContentBlock::OutputImage)
     }
@@ -231,16 +270,21 @@ impl Timeline {
             held: Default::default(),
         }
     }
-    pub fn subscription(&self) -> u64 {self.n}
-    pub fn history(sub:u64) -> bool {
+    pub fn subscription(&self) -> u64 {
+        self.n
+    }
+    pub fn history(sub: u64) -> bool {
         send(Command::Frame(json!({"method":"history","sub":sub})))
     }
     /// Everything that arrived since the last call, so a slow frame never builds a backlog.
     pub async fn next(&mut self) -> Option<Batch> {
-        let mut batch = match self.held.take() { Some(b)=>b,None=>self.rx.recv().await? };
+        let mut batch = match self.held.take() {
+            Some(b) => b,
+            None => self.rx.recv().await?,
+        };
         while let Ok(next) = self.rx.try_recv() {
             if let Some(next) = batch.absorb(next) {
-                self.held=Some(next);
+                self.held = Some(next);
                 break;
             }
         }

@@ -49,8 +49,10 @@ impl Replay {
         let mut rows: Vec<Entry> = Vec::new();
         let mut turn = String::new();
         let mut marked = false;
+        let mut settled = std::collections::HashSet::new();
         let mut last_group = String::new();
         let mut prompts = std::collections::HashMap::<String, String>::new();
+        let mut bound = false;
         let mut owners = std::collections::HashMap::<(String, &str, String), usize>::new();
         let mut positions = std::collections::HashMap::<String, usize>::new();
         let mut occurrences = std::collections::HashMap::<String, usize>::new();
@@ -68,6 +70,27 @@ impl Replay {
         for p in self.frames {
             let u = &p["update"];
             if u["_meta"]["hideFromScrollback"] == true {
+                continue;
+            }
+            let prompt = u["prompt_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .unwrap_or(text(&p["_meta"]["promptId"]));
+            let update = text(&u["sessionUpdate"]);
+            if update != "user_message_chunk"
+                && !turn.is_empty()
+                && !prompt.is_empty()
+                && !prompts.contains_key(prompt)
+            {
+                if bound {
+                    continue;
+                }
+                prompts.insert(prompt.to_owned(), turn.clone());
+                bound = true;
+            }
+            let owner = prompts.get(prompt).unwrap_or(&turn);
+            if update == "turn_completed" && !owner.is_empty() {
+                settled.insert(owner.clone());
                 continue;
             }
             if !turn.is_empty()
@@ -94,9 +117,12 @@ impl Replay {
                     _ => continue,
                 };
                 for mut change in changes {
-                    change.turn.id.clone_from(&turn);
-                    change.id = tedr_protocol::timeline::tool_row_id(&turn, &change.id);
+                    change.turn.id.clone_from(owner);
+                    change.id = tedr_protocol::timeline::tool_row_id(owner, &change.id);
                     if let Some(&i) = positions.get(&change.id) {
+                        if rows[i].status.as_deref() == Some("removed") {
+                            continue;
+                        }
                         if change.kind == "tool" {
                             change.inherit_tool(&rows[i]);
                         }
@@ -115,7 +141,6 @@ impl Replay {
                 _ => continue,
             };
             let message = text(&u["messageId"]);
-            let prompt = text(&p["_meta"]["promptId"]);
             let index = u["_meta"]["promptIndex"].as_u64();
             let mut group = message;
             let mut continuation = true;
@@ -137,7 +162,8 @@ impl Replay {
                     } else {
                         message.into()
                     };
-                    if !prompt.is_empty() {
+                    bound = !prompt.is_empty();
+                    if bound {
                         prompts.insert(prompt.into(), turn.clone());
                     }
                 }
@@ -170,11 +196,7 @@ impl Replay {
             }
             // Orca acp-turn-messages: named assistant streams keep their original owner.
             if kind != "user" && !message.is_empty() {
-                let scope = if prompt.is_empty() {
-                    &turn
-                } else {
-                    prompts.entry(prompt.into()).or_insert_with(|| turn.clone())
-                };
+                let scope = prompts.get(prompt).unwrap_or(&turn);
                 let key = (scope.to_owned(), kind, message.to_owned());
                 if let Some(&i) = owners.get(&key) {
                     rows[i].text.push_str(body);
@@ -204,6 +226,11 @@ impl Replay {
                 group.clone_into(&mut last_group);
             }
             rows.push(entry);
+        }
+        for row in &mut rows {
+            if settled.contains(&row.turn.id) {
+                row.turn.status = Some(tedr_protocol::timeline::TurnStatus::Completed);
+            }
         }
         Ok(rows)
     }
@@ -297,6 +324,35 @@ fn replay_scopes_named_channels_and_marked_followups() {
             ("b", "two")
         ]
     );
+}
+
+#[test]
+fn late_completion_and_removal_never_settle_the_next_prompt() {
+    let mut r = Replay::default();
+    let user =
+        json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"same"}});
+    let plan = json!({"sessionUpdate":"plan_update","plan":{"planId":"1","type":"items","entries":[{"content":"step"}]}});
+    for (prompt, update) in [
+        ("a", user.clone()),
+        ("a", plan.clone()),
+        ("b", user),
+        ("a", json!({"sessionUpdate":"plan_removed","planId":"1"})),
+        ("a", plan),
+        ("a", json!({"sessionUpdate":"turn_completed"})),
+        ("foreign", json!({"sessionUpdate":"turn_completed"})),
+    ] {
+        r.frames
+            .push(json!({"sessionId":"s","_meta":{"promptId":prompt},"update":update}));
+    }
+    r.session = "s".into();
+    let rows = r.project().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].status.as_deref(), Some("removed"));
+    assert_eq!(
+        rows[0].turn.status,
+        Some(tedr_protocol::timeline::TurnStatus::Completed)
+    );
+    assert_eq!(rows[2].turn.status, None);
 }
 
 #[test]
