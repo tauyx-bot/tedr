@@ -48,6 +48,9 @@ impl Replay {
         ensure!(!self.overflow, "Cursor 历史重放超过上限，已保留本地记录");
         let mut rows: Vec<Entry> = Vec::new();
         let mut turn = String::new();
+        let mut marked = false;
+        let mut prompts = std::collections::HashMap::<String, String>::new();
+        let mut owners = std::collections::HashMap::<(String, &str, String), usize>::new();
         let mut events = std::collections::HashSet::new();
         let mut positions = std::collections::HashMap::<String, usize>::new();
         let mut occurrences = std::collections::HashMap::<String, usize>::new();
@@ -64,6 +67,9 @@ impl Replay {
         };
         for p in self.frames {
             let u = &p["update"];
+            if u["_meta"]["hideFromScrollback"] == true {
+                continue;
+            }
             if let Some(id) = p["_meta"]["eventId"].as_str().filter(|s| !s.is_empty())
                 && !events.insert(id.to_owned())
             {
@@ -114,10 +120,27 @@ impl Replay {
                 _ => continue,
             };
             let message = text(&u["messageId"]);
-            if kind == "user" && u["_meta"]["interjection"] != true {
-                turn = p["_meta"]["promptId"].as_str().unwrap_or(message).into();
+            let prompt = text(&p["_meta"]["promptId"]);
+            let index = u["_meta"]["promptIndex"].as_u64();
+            let mut followup = false;
+            if kind == "user" {
+                marked |= index.is_some();
+                followup = u["_meta"]["interjection"] == true || (marked && index.is_none());
+                if !followup {
+                    turn = if !prompt.is_empty() {
+                        prompt.into()
+                    } else if let Some(i) = index {
+                        format!("prompt-index:{i}")
+                    } else {
+                        message.into()
+                    };
+                    if !prompt.is_empty() {
+                        prompts.insert(prompt.into(), turn.clone());
+                    }
+                }
+                ensure!(!turn.is_empty(), "Cursor 历史缺少输入身份，已保留本地记录");
             }
-            if turn.is_empty() || u["_meta"]["hideFromScrollback"] == true {
+            if turn.is_empty() {
                 continue;
             }
             let content = &u["content"];
@@ -142,7 +165,22 @@ impl Replay {
             if body.is_empty() {
                 continue;
             }
-            if let Some(last) = rows.last_mut()
+            // Orca acp-turn-messages: named assistant streams keep their original owner.
+            if kind != "user" && !message.is_empty() {
+                let scope = if prompt.is_empty() {
+                    &turn
+                } else {
+                    prompts.entry(prompt.into()).or_insert_with(|| turn.clone())
+                };
+                let key = (scope.to_owned(), kind, message.to_owned());
+                if let Some(&i) = owners.get(&key) {
+                    rows[i].text.push_str(body);
+                    continue;
+                }
+                ensure!(scope == &turn, "Cursor 历史回答归属不明确，已保留本地记录");
+                owners.insert(key, rows.len());
+            } else if !followup
+                && let Some(last) = rows.last_mut()
                 && last.turn.id == turn
                 && last.kind == kind
                 && last.turn.item_id.as_deref() == Some(message)
@@ -213,6 +251,45 @@ fn inserting_an_earlier_turn_preserves_ids() {
         r.project().unwrap()
     };
     assert_eq!(replay(&["a"]), replay(&["before", "a"])[2..]);
+}
+
+#[test]
+fn replay_scopes_named_channels_and_marked_followups() {
+    let user = "user_message_chunk";
+    let answer = "agent_message_chunk";
+    let mut r = Replay::default();
+    for (kind, prompt, meta, body) in [
+        (user, "", json!({"promptIndex":0}), "same"),
+        (answer, "a", json!({}), "one"),
+        (
+            user,
+            "hidden",
+            json!({"hideFromScrollback":true}),
+            "internal",
+        ),
+        (user, "", json!({}), "followup"),
+        (user, "b", json!({"promptIndex":1}), "same"),
+        (answer, "b", json!({}), "two"),
+        (answer, "a", json!({}), "!"),
+    ] {
+        r.frames.push(json!({"_meta":{"promptId":prompt},"update":{
+            "sessionUpdate":kind,"messageId":"shared","_meta":meta,
+            "content":{"type":"text","text":body}
+        }}));
+    }
+    let rows = r.project().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|e| (e.turn.id.as_str(), e.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("prompt-index:0", "same"),
+            ("prompt-index:0", "one!"),
+            ("prompt-index:0", "followup"),
+            ("b", "same"),
+            ("b", "two")
+        ]
+    );
 }
 
 #[test]
