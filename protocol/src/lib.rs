@@ -1,4 +1,5 @@
 pub mod control;
+pub fn new_machine_id()->String{uuid::Uuid::new_v4().simple().to_string()}
 mod types;
 pub use types::*;
 pub mod drafts;
@@ -39,6 +40,7 @@ pub struct Model {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Machine {
+    #[serde(default)] pub detail:Option<MachineDetail>,
     pub id: String,
     pub name: String,
     pub online: bool,

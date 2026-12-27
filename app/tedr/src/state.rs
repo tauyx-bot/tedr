@@ -156,6 +156,7 @@ mod tests {
             projects: vec![],
             machines: ["a", "b"]
                 .map(|id| Machine {
+                    detail:None,
                     id: id.into(),
                     name: id.into(),
                     online: true,

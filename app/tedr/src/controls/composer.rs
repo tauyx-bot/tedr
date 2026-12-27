@@ -155,6 +155,14 @@ impl Desk {
         let Some(key) = self.composer_key() else {
             return root;
         };
+        if !self.can_chat() && self.state.current.as_ref().is_none_or(|s|s.approval.is_none()&&s.questionnaire.is_none()){
+            let mut line=self.tracked(div(),"agent-readonly","status","只读",false).flex().items_center().justify_between().py_3().px_4().rounded_lg().bg(rgb(p.sidebar))
+                .child(if self.is_home(){"没有可用于新会话的 Agent"}else{"此 Agent 已关闭，历史仅供阅读"});
+            if self.state.current.as_ref().is_some_and(|s|s.capabilities.iter().any(|v|v=="interrupt")){
+                line=line.child(Button::new("stop-disabled").label("停止任务").on_click(cx.listener(|d,_,_,cx|d.interrupt(true,cx))));
+            }
+            return root.child(line.child(Button::new("open-agents").ghost().label("Agent 设置").on_click(cx.listener(|d,_,_,cx|d.open_settings(2,cx)))));
+        }
         if let Some(s) = &self.state.current
             && (!online(&self.state, &key.0)
                 || !matches!(

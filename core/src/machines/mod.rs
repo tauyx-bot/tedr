@@ -8,12 +8,15 @@ use hmac::{Hmac,Mac};
 use sha2::Sha256;
 use uuid::Uuid;
 pub mod bootstrap;
+mod management;
+use tedr_protocol::{MachineConfig,MachineStatus,MachineDetail,Session,Catalog,WatchMode};
 
 #[derive(Clone,Serialize,Deserialize)]pub struct Target{pub id:String,pub alias:String,pub address:Ipv4Addr}
 #[derive(Serialize,Deserialize)]pub struct RemoteEndpoint{pub address:Ipv4Addr,pub port:u16,pub token:String,pub pid:u32,pub build:String}
-#[derive(Default)]pub struct Fleet(RwLock<BTreeMap<String,View>>);
-#[derive(Default)]struct View{link:Option<Arc<Link>>,sessions:HashMap<String,V>,catalogs:Vec<V>}
+#[derive(Default)]pub struct Fleet(RwLock<BTreeMap<String,View>>,tokio::sync::Mutex<()>);
+#[derive(Default)]struct View{link:Option<Arc<Link>>,sessions:HashMap<String,Session>,catalogs:Vec<Catalog>,detail:Option<MachineDetail>,generation:u64,task:Option<tokio::task::JoinHandle<()>>}
 pub struct Link{
+    generation:u64,
     id:String,tx:mpsc::Sender<Vec<u8>>,seq:AtomicU64,
     calls:Mutex<HashMap<u64,oneshot::Sender<V>>>,
     watches:Mutex<HashMap<u64,(Arc<Conn>,u64)>>,
@@ -43,10 +46,10 @@ impl Link{
         if let Some(key)=reply["sessionId"].as_str(){reply["sessionId"]=json!(qualify(&self.id,key)?);}
         Ok(reply)
     }
-    pub async fn subscribe(self:&Arc<Self>,key:&str,c:Arc<Conn>,client:u64)->Result<Subscription>{
+    pub async fn subscribe(self:&Arc<Self>,key:&str,c:Arc<Conn>,client:u64,mode:WatchMode)->Result<Subscription>{
         let key=local(&self.id,key)?;let sub=self.seq.fetch_add(1,Ordering::Relaxed);
         self.watches.lock().unwrap().insert(sub,(c,client));let handle=Subscription{link:self.clone(),sub};
-        self.enqueue(tedr_protocol::frame(&json!({"method":"watch","sub":sub,"data":{"machineId":"local","sessionId":key}}))).await?;Ok(handle)
+        self.enqueue(tedr_protocol::frame(&json!({"method":"watch","sub":sub,"data":{"machineId":"local","sessionId":key,"mode":mode}}))).await?;Ok(handle)
     }
     pub async fn binary(&self,data:&[u8])->Result<()>{self.enqueue(wire::encode(1,wire::DATA,data)).await}
 }
@@ -54,24 +57,26 @@ impl Fleet{
     pub fn link(&self,id:&str)->Result<Arc<Link>>{self.0.read().unwrap().get(id).and_then(|v|v.link.clone()).ok_or_else(||anyhow!("机器离线"))}
     pub fn merge(&self,mut snapshot:V)->V{
         for (id,view) in self.0.read().unwrap().iter(){
-            snapshot["machines"].as_array_mut().unwrap().push(json!({"id":id,"name":id,"online":view.link.is_some()}));
-            snapshot["sessions"].as_array_mut().unwrap().extend(view.sessions.values().cloned());
-            snapshot["catalogs"].as_array_mut().unwrap().extend(view.catalogs.clone());
+            let name=view.detail.as_ref().map(|d|d.config.name.as_str()).filter(|v|!v.is_empty()).unwrap_or(id);
+            snapshot["machines"].as_array_mut().unwrap().push(json!({"id":id,"name":name,"online":view.link.is_some(),"detail":view.detail}));
+            snapshot["sessions"].as_array_mut().unwrap().extend(view.sessions.values().map(|s|json!(s)));
+            snapshot["catalogs"].as_array_mut().unwrap().extend(view.catalogs.iter().map(|s|json!(s)));
         }snapshot
     }
     fn update(&self,core:&Core,link:&Arc<Link>,mut v:V)->Result<()>{
         let id=&link.id;
+        ensure!(self.0.read().unwrap().get(id).is_some_and(|v|v.generation==link.generation),"连接已替换");
         if let Some(n)=v["id"].as_u64(){if let Some(sender)=link.calls.lock().unwrap().remove(&n){let _=sender.send(v["data"].take());}return Ok(());}
         if let Some(n)=v["sub"].as_u64(){if let Some((c,sub))=link.watches.lock().unwrap().get(&n){v["sub"]=json!(sub);c.with(|q|q.control(tedr_protocol::frame(&v)));}return Ok(());}
         if v["type"]=="delivery"{v["machineId"]=json!(id);v["sessionId"]=json!(qualify(id,text(&v["sessionId"]))?);core.publish(v);return Ok(());}
         let initial=v["type"]=="snapshot";ensure!(initial||v["type"]=="patch");
         let mut changed=vec![];
         {
-            let mut views=self.0.write().unwrap();let view=views.entry(id.clone()).or_default();
-            if initial{view.link=Some(link.clone());view.sessions.clear();}
+            let mut views=self.0.write().unwrap();let view=views.get_mut(id).filter(|v|v.generation==link.generation).ok_or_else(||anyhow!("连接已替换"))?;
+            if initial{view.link=Some(link.clone());view.sessions.clear();if let Some(d)=&mut view.detail{d.status=MachineStatus::Online;d.error=None;}}
             for original in items(&v["sessions"]){let mut row=original.clone();let key=qualify(id,text(&row["id"]))?;
-                row["machineId"]=json!(id);row["id"]=json!(key);view.sessions.insert(key,row.clone());changed.push(row);}
-            if v["catalogs"].is_array(){view.catalogs=items(&v["catalogs"]).to_vec();for row in &mut view.catalogs{row["machine"]=json!(id);}}
+                row["machineId"]=json!(id);row["id"]=json!(key);view.sessions.insert(key,serde_json::from_value(row.clone())?);changed.push(row);}
+            if v["catalogs"].is_array(){view.catalogs=serde_json::from_value(v["catalogs"].clone())?;for row in &mut view.catalogs{row.machine=id.clone();}}
         }
         if initial{core.publish(core.snapshot());}else{
             let mut update=json!({"type":"patch","sessions":changed});if v["catalogs"].is_array(){update["catalogs"]=json!([]);}core.publish(update);
@@ -100,7 +105,7 @@ pub async fn listen(core:Arc<Core>,address:Ipv4Addr,token:&str,build:String)->Re
     }});Ok(())
 }
 
-async fn connect(core:&Arc<Core>,id:&str,info:&RemoteEndpoint)->Result<()>{
+async fn connect(core:&Arc<Core>,id:&str,info:&RemoteEndpoint,generation:u64)->Result<()>{
     use tokio::io::AsyncReadExt;
     let mut s=timeout(Duration::from_secs(3),TcpStream::connect((info.address,info.port))).await??;s.set_nodelay(true)?;
     let mut nonce=[0u8;16];timeout(Duration::from_secs(3),s.read_exact(&mut nonce)).await??;
@@ -108,7 +113,7 @@ async fn connect(core:&Arc<Core>,id:&str,info:&RemoteEndpoint)->Result<()>{
     let token=mac.finalize().into_bytes().iter().map(|v|format!("{v:02x}")).collect::<String>();
     s.write_all(&tedr_protocol::frame(&json!({"method":"hello","token":token}))).await?;
     let (mut input,mut output)=s.into_split();let (tx,mut rx)=mpsc::channel::<Vec<u8>>(8);
-    let link=Arc::new(Link{id:id.into(),tx,seq:AtomicU64::new(1),calls:Mutex::new(HashMap::new()),watches:Mutex::new(HashMap::new())});
+    let link=Arc::new(Link{generation,id:id.into(),tx,seq:AtomicU64::new(1),calls:Mutex::new(HashMap::new()),watches:Mutex::new(HashMap::new())});
     let writer=async{while let Some(data)=rx.recv().await{timeout(Duration::from_secs(10),output.write_all(&data)).await??;}Ok::<_,anyhow::Error>(())};
     let reader=async{loop{
         let Some((0,wire::DATA,data))=timeout(Duration::from_secs(35),wire::read_frame(&mut input)).await?? else{bail!("远端连接断开")};
@@ -117,19 +122,11 @@ async fn connect(core:&Arc<Core>,id:&str,info:&RemoteEndpoint)->Result<()>{
     let pulse=async{loop{sleep(Duration::from_secs(12)).await;timeout(Duration::from_secs(8),link.call("ping",V::Null)).await??;}};
     let result=tokio::select!{r=reader=>r,w=writer=>w,h=pulse=>h};
     link.calls.lock().unwrap().clear();link.watches.lock().unwrap().clear();
-    {let mut map=core.fleet.0.write().unwrap();let view=map.entry(id.into()).or_default();view.link=None;
-    for s in view.sessions.values_mut(){s["writeState"]=json!("unavailable");s["writeReason"]=json!("机器离线");s["capabilities"]=json!(["timeline"]);}}
-    core.publish(core.snapshot());result
+    core.fleet.status(core,id,generation,MachineStatus::Reconnecting,Some("TCP 连接已断开".into()),None);result
 }
 pub async fn coordinate(core:&Arc<Core>)->Result<()>{
     for row in core.db.list("machines").await?{
-        let t:Target=serde_json::from_value(row)?;t.validate()?;
-        core.fleet.0.write().unwrap().insert(t.id.clone(),View::default());let core=core.clone();
-        tokio::spawn(async move{loop{
-            match t.bootstrap().await{
-                Ok(info)=>{for _ in 0..3{let _=connect(&core,&t.id,&info).await;sleep(Duration::from_millis(500)).await;}},
-                Err(e)=>{eprintln!("{}: {e}",t.id);sleep(Duration::from_secs(15)).await;}
-            }
-        }});
+        let config:MachineConfig=serde_json::from_value(row)?;
+        core.fleet.install(core,config,false)?;
     }Ok(())
 }

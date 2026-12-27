@@ -41,7 +41,7 @@ impl Desk {
             s.settings.permission.as_deref() == Some("plan")
         })
     }
-    fn provider(&self) -> Option<&str> {
+    pub(crate) fn provider(&self) -> Option<&str> {
         if let Some(s) = &self.state.current {
             Some(s.agent.as_str())
         } else {
@@ -348,6 +348,7 @@ impl Desk {
                     #[cfg(feature = "automation")]
                     ("agent-cursor", Agent::Cursor),
                 ] {
+                    if !self.agent_enabled(agent.provider().unwrap_or_default()){continue;}
                     panel = panel.child(self.option(
                         id,
                         agent.label(),

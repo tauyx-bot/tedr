@@ -45,7 +45,7 @@ impl Target {
             Ok("$HOME/.tedr-rust".into())
         }
     }
-    async fn ssh(&self, script: &str, body: Option<Vec<u8>>) -> Result<Vec<u8>> {
+    pub(super) async fn ssh(&self, script: &str, body: Option<Vec<u8>>) -> Result<Vec<u8>> {
         self.validate()?;
         let mut cmd = Command::new("ssh");
         #[cfg(windows)]

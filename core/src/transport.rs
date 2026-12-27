@@ -102,10 +102,11 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             send(&c,&json!({"id":id,"data":true}));
                         }
                         "watch"=>{
+                            let mode=data.get("mode").cloned().map(serde_json::from_value::<tedr_protocol::WatchMode>).transpose()?.unwrap_or_default();
                             let key=text(&data["sessionId"]).to_owned();ensure!(sub!=0&&watches.len()+remote_watches.len()<64);
                             let machine=text(&data["machineId"]);
                             if machine!="local"{
-                                if let Ok(link)=core.fleet.link(machine){remote_watches.insert(sub,link.subscribe(&key,c.clone(),sub).await?);}
+                                if let Ok(link)=core.fleet.link(machine){remote_watches.insert(sub,link.subscribe(&key,c.clone(),sub,mode).await?);}
                                 else{send(&c,&json!({"sub":sub,"data":{"reset":false,"stale":true,"entries":[],"reason":"机器离线"}}));}
                                 continue;
                             }
@@ -113,7 +114,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             core.mark_reader(&key,true);
                             let task=tokio::spawn({let core=core.clone();let id=key.clone();async move{
                                 sleep(Duration::from_millis(150)).await;
-                                if core.reading(&id){tokio::spawn(async move{let _=Live::restore(&core,&id).await;});}
+                                if mode==tedr_protocol::WatchMode::Interactive && core.reading(&id){tokio::spawn(async move{let _=Live::restore(&core,&id).await;});}
                             }});
                             watches.insert(sub,Watch{core:core.clone(),id:key.clone(),before:i64::MAX,task});
                             let stale=Live::preview(&core,&key).await.is_err();

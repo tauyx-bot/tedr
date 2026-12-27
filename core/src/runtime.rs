@@ -273,6 +273,10 @@ impl Core {
             }
         }
         match request.action {
+            Action::Manage{operation}=>{
+                let result=self.fleet.manage(self,operation).await?;
+                Ok(json!({"ok":true,"type":"managed","result":result}))
+            },
             action @ Action::Project { .. } => self.project(machine, action).await,
             Action::Models {
                 provider,

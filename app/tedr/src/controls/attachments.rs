@@ -84,6 +84,7 @@ impl Controls {
 }
 impl Desk {
     pub(super) fn can_attach(&self, key: &DraftKey) -> bool {
+        if !self.can_chat(){return false;}
         if self.is_home() {
             online(&self.state, &key.0)
         } else {

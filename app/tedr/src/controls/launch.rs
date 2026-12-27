@@ -154,6 +154,7 @@ impl Desk {
     }
 
     pub(super) fn start_home(&mut self, cx: &mut Context<Self>) {
+        if !self.can_chat(){return;}
         let Some(key) = self.composer_key() else {
             return;
         };

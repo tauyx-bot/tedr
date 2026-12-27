@@ -62,6 +62,7 @@ impl Desk {
             .detach();
         }
         let mut desk = Self {
+            settings:Default::default(),
             reading_positions: Vec::new(),
             nav: Default::default(),
             preferences: drafts::backend(demo, Drafts::preferences),
@@ -79,6 +80,7 @@ impl Desk {
             input: None,
         };
         Self::start_rich(cx);
+        desk.settings.loaded=demo;
         desk.sync(cx);
         desk
     }
@@ -110,6 +112,8 @@ impl Desk {
         {
             self.preference_error = result.is_err();
             if let Ok(prefs) = result {
+                self.settings.options=prefs.desktop.clone();
+                self.settings.loaded=true;
                 if !self.state.touched {
                     self.nav.home = prefs.home || prefs.recent.is_empty();
                     self.reading_positions = prefs.reading.clone();
@@ -152,6 +156,7 @@ impl Desk {
     pub(super) fn save_preferences(&self) {
         if let Some(store) = &self.preferences {
             store.save_preferences(&tedr_protocol::drafts::Preferences {
+                desktop:self.settings.options.clone(),
                 reading: self.reading_positions.clone(),
                 agents: self.controls.agents.clone(),
                 titles: self.nav.titles.clone(),
@@ -190,6 +195,7 @@ impl Desk {
         self.sync_page();
         self.sync_controls(cx);
         self.controls.sync_machine(self.state.machine.as_deref());
+        self.select_enabled_agent();
         self.sync_chat(cx);
         let p = self.p;
         self.input = None;

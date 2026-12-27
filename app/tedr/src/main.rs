@@ -11,6 +11,7 @@ mod desktop;
 mod drafts;
 mod rich;
 mod sidebar;
+mod settings;
 mod state;
 mod timeline;
 #[cfg(all(windows,not(feature="automation")))]
@@ -186,6 +187,7 @@ fn main() {
 }
 
 struct Desk {
+    settings:settings::SettingsPage,
     reading_positions: Vec<tedr_protocol::drafts::ReadingPosition>,
     nav: sidebar::Navigation,
     preferences: Option<Drafts>,

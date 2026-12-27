@@ -16,6 +16,7 @@ pub struct Request {
     rename_all_fields = "camelCase"
 )]
 pub enum Action {
+    Manage{operation:Management},
     Check,
     Setting {
         op: String,
@@ -71,6 +72,7 @@ pub enum Action {
 
 #[derive(Debug, PartialEq)]
 pub enum Reply {
+    Managed(Managed),
     Project(String),
     Directories(Vec<String>),
     Queued,
@@ -89,6 +91,7 @@ pub enum Reply {
     rename_all_fields = "camelCase"
 )]
 pub enum Response {
+    Managed{result:Managed},
     Project { path: String },
     Directories { paths: Vec<String> },
     Choose,
@@ -114,6 +117,7 @@ fn decode(v: &Value) -> Reply {
         None => return Reply::Unconfirmed,
     }
     match serde_json::from_value(v.clone()) {
+        Ok(Response::Managed{result})=>Reply::Managed(result),
         Ok(Response::Project { path }) => Reply::Project(path),
         Ok(Response::Directories { paths }) => Reply::Directories(paths),
         Ok(Response::Run { session_id }) => Reply::Started(session_id.0),

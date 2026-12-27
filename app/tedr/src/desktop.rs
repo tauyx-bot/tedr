@@ -138,6 +138,7 @@ impl Render for Desk {
         }
         let p = self.p;
         let home = self.is_home();
+        if self.settings.open{return self.settings_page(cx);}
         let request = self
             .state
             .current

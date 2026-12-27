@@ -1,6 +1,6 @@
 use super::*;
 impl Desk {
-    pub(super) fn font_row(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn font_row(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .items_center()

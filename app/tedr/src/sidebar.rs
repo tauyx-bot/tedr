@@ -334,16 +334,10 @@ impl Desk {
                     .footer(
                         self.tracked(div(), "settings", "button", "设置", false)
                             .child(
-                                self.nav_popover(
-                                    "settings",
-                                    Menu::Settings,
                                     Button::new("settings-trigger")
                                         .ghost()
                                         .icon(Icon::new(Glyph::Settings2))
-                                        .label("设置"),
-                                    cx,
-                                )
-                                .child(self.font_row(cx).w(px(190.))),
+                                        .label("设置").on_click(cx.listener(|d,_,_,cx|d.open_settings(0,cx))),
                             ),
                     ),
             );
@@ -357,7 +351,6 @@ pub(super) enum Menu {
     None,
     Machines,
     ProjectMachine,
-    Settings,
     Picker,
     Project(String),
 }

@@ -64,6 +64,10 @@ impl Cached {
     }
 }
 impl Core {
+    pub(crate) fn refresh_catalog(self:&Arc<Self>,agent:&str){
+        if let Some(c)=self.state.write().unwrap().catalogs.get_mut(agent){c.retry_at=0;c.verified=0;}
+        self.probe(agent,"",None);
+    }
     pub(crate) fn has_model(&self, agent: &str, id: &str) -> bool {
         self.state
             .read()

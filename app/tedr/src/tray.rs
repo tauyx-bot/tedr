@@ -89,7 +89,7 @@ pub fn install(window:&mut Window,cx:&mut App,desk:&Entity<Desk>){
                             d.state.data.sessions.iter().find(|s|s.status==if action==3{SessionStatus::Blocked}else{SessionStatus::Working}).map(|s|(s.machine_id.clone(),s.id.clone()))};
                         if let Some((machine,id))=key{d.nav.home=false;d.state.choose(&machine,Some(&id),None);d.sync(cx);}
                     },
-                    5=>{d.nav.menu=sidebar::Menu::Settings;},
+                    5=>d.open_settings(0,cx),
                     6=>{if let Some(t)=TRAY.take(){unsafe{Shell_NotifyIconW(NIM_DELETE,&t.data());}}cx.quit();},
                     _=>{},
                 }

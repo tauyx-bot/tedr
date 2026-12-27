@@ -42,6 +42,7 @@ pub(super) struct Chat {
     data: Transcript,
     poll: Option<Task<()>>,
     active: bool,
+    mode:tedr_protocol::WatchMode,
 }
 
 impl Desk {
@@ -106,6 +107,7 @@ impl Desk {
         };
         let key = (s.machine_id.clone(), s.id.clone());
         let capable = s.capabilities.iter().any(|v| v == "timeline");
+        let mode=if !self.settings.loaded||!self.settings.options.enabled(&key.0,&s.agent){tedr_protocol::WatchMode::ReadOnly}else{tedr_protocol::WatchMode::Interactive};
         if self.chat.as_ref().is_some_and(|c| c.key != key) {
             self.remember_chat(cx);
         }
@@ -147,12 +149,15 @@ impl Desk {
             data: Default::default(),
             poll: None,
             active: false,
+            mode,
         });
-        if chat.active {
+        if chat.active && chat.mode==mode {
             return;
         }
+        chat.poll=None;
+        chat.mode=mode;
         chat.active = true;
-        let stream = Timeline::open(&key.0, &key.1);
+        let stream = Timeline::open(&key.0, &key.1,mode);
         chat.poll = Some(cx.spawn(async move |this, cx| {
             let mut loading_history = false;
             let mut saved=std::time::Instant::now();

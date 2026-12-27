@@ -31,12 +31,12 @@ pub struct Batch {
         rx: Receiver<Batch>,
     }
     impl Timeline {
-        pub fn open(machine: &str, session: &str) -> Self {
+        pub fn open(machine: &str, session: &str,mode:WatchMode) -> Self {
             let (tx, rx) = mpsc::channel();
             let n = id();
             send(Command::Watch(
                 n,
-                json!({"method":"watch","sub":n,"data":{"machineId":machine,"sessionId":session}}),
+                json!({"method":"watch","sub":n,"data":{"machineId":machine,"sessionId":session,"mode":mode}}),
                 tx,
             ));
             Self { n, rx }

@@ -141,6 +141,12 @@ fn merge(existing: &str, sent: Option<&str>, reply: &Reply) -> Option<String> {
 }
 
 impl Desk {
+    pub(crate) fn select_enabled_agent(&mut self){
+        if !self.is_home() || self.can_chat(){return;}
+        let candidates=[Agent::Codex,Agent::Pi,#[cfg(feature="automation")] Agent::Cursor];
+        if let Some(agent)=candidates.into_iter().find(|a|self.agent_enabled(a.provider().unwrap_or_default())){self.controls.agent=agent;}
+        self.controls.menu=None;
+    }
     fn composer_key(&self) -> Option<DraftKey> {
         if self.is_home() {
             Some((self.state.machine.clone()?, "new:".into()))
@@ -240,6 +246,7 @@ impl Desk {
         }
     }
     fn send_draft(&mut self, cx: &mut Context<Self>) {
+        if !self.can_chat(){return;}
         if self.is_home() {
             self.start_home(cx);
             return;
@@ -258,6 +265,7 @@ impl Desk {
         }
     }
     pub(crate) fn resend(&mut self, text: String, cx: &mut Context<Self>) {
+        if !self.can_chat(){return;}
         if self.is_home()
             || text.trim().is_empty()
             || self.state.current.as_ref().is_none_or(|s| {
@@ -312,6 +320,7 @@ impl Desk {
         consume: bool,
         cx: &mut Context<Self>,
     ) {
+        if !self.can_chat() && !matches!(&action,Action::Choose{..}|Action::Answer{..}|Action::Interrupt{..}){return;}
         let cap = match &action {
             Action::Choose { .. } | Action::Answer { .. } => "choose",
             Action::Setting { .. } => "setting",
