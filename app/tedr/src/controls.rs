@@ -49,6 +49,7 @@ pub(super) struct Controls {
     agent: Agent,
     plan: bool,
     model_cursor: usize,
+    effort_slider: Option<Entity<gpui_component::slider::SliderState>>,
     menu_ids: Vec<menus::ModelChoice>,
     model_scroll: ScrollHandle,
     menu: Option<Menu>,

@@ -1,5 +1,20 @@
 # tedr 组件来源表
 
+## 消息组件映射（Orca bab3c9a4）
+
+输出图片和用户附件共用 Sheprd Picture 与查看器，`ContentBlock::OutputImage` 决定归属，左侧为 Agent 输出、右侧为输入附件。没有新增图片控件。生成图内嵌预览采用上游 8 KiB 引用上限，损坏数据不进入正文。
+
+| 阅读语义 | 当前组件与交互 | 覆盖状态 |
+|---|---|---|
+| 正文、表格、代码、补丁、图片 | Message/Bubble、Sheprd 文档、代码框、Diff、图片预览 | 成熟库已覆盖：已有展示；生成图片导入另计 |
+| 计划步骤 | gpui-component 1.1.0 ListItem，沿用既有计划展开操作 | 成熟库已覆盖：只读状态列表 |
+| 资源 | Link 或不可执行的 ListItem | 成熟库已覆盖：HTTP(S) 和只读名称 |
+| 整轮失败、未知消息 | Alert::error、Alert::warning。未知帧不直接输出 | 成熟库已覆盖：简短提示；详细日志未完成 |
+| 思考、命令、读写、搜索、MCP、子任务 | Zeron 分组、Sheprd 详情 | 未完成：缺参数分类、可点击来源和后台任务独立状态 |
+| 审批、提问、撤回、危险动作 | 既有输入接管、标准表单、Windows prompt | 未完成：逐项上游交互对照 |
+| 模型、目录、侧栏 | gpui-component 1.1.0 Slider、Popover、SearchableVec、PopupMenu；保留现有分组布局 | 强度滑块已验证动态档位、拖动提交、方向键预览、Enter 确认和 Esc 取消；侧栏完整组件对照未完成 |
+| 重试、压缩、生成图片、文件附件 | 目前只有部分提示与图片预览 | 未完成：未确认完整成熟组件前不自研 |
+
 共享回复选择在 `protocol/src/timeline/fold.rs`。GPUI 负责显示、附件位置及交互；原生消息来源筛选在 Core。模块差异以 [协议覆盖清单](docs/PROTOCOL-COVERAGE.md) 为准。
 
 轮次阅读：Codex App Server、Cursor ACP、Pi RPC 共用 Entry、TurnMeta 和 SQLite 消息表。Cursor 仅支持 ACP，不读取终端历史。`orca_turns.rs`、`orca_codex.rs`、`pi_branch.rs` 局部移植 Orca 轮次、历史及分支规则（MIT），GPUI 使用 Zeron ListState 锚点和二级工具摘要。详见 [来源](core/UPSTREAM.md) 和 [覆盖清单](docs/PROTOCOL-COVERAGE.md)。

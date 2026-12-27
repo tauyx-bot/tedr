@@ -185,7 +185,8 @@ fn first_send_window() -> Result<(tempfile::TempDir, Owned, Window)> {
     w.click("new-session")?;
     w.click("model-trigger")?;
     w.click("model-option:0")?;
-    w.wait(|t| node(t, "composer").is_some_and(|n| n["focused"] == true))?;
+    w.wait(|t| node(t, "composer").is_some_and(|n| n["focused"] == true)
+        && node(t,"model-trigger").is_some_and(|n|n["text"]=="Fixture Codex"))?;
     Ok((dir, _backend, w))
 }
 
@@ -287,6 +288,18 @@ fn hidden_gpui() -> Result<()> {
             w.click(effort)?;
         }
         w.wait(|t| node(t, "effort-trigger").is_some_and(|n| n["text"] == "high"))?;
+        if agent=="pi" {
+            w.click("model-trigger")?;
+            w.wait(|t|node(t,"effort:4").is_some())?;
+            w.call("key", &["Left"])?;
+            w.wait(|t|node(t,"effort:3").is_some_and(|n|n["selected"]==true))?;
+            w.call("key", &["Escape"])?;
+            w.wait(|t|node(t,"effort:3").is_none() && node(t,"effort-trigger").is_some_and(|n|n["text"]=="high"))?;
+            w.click("model-trigger")?;
+            w.wait(|t|node(t,"effort:4").is_some())?;
+            w.call("drag", &["effort:4","effort:2"])?;
+            w.wait(|t|node(t,"effort:2").is_none() && node(t,"effort-trigger").is_some_and(|n|n["text"]=="low"))?;
+        }
         w.click("model-trigger")?;
         w.click("choose-model")?;
         w.wait(|t| node(t, "model-input").is_some())?;

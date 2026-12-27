@@ -307,6 +307,9 @@ fn execute(
                     cx,
                 );
                 if cmd == "drag" {
+                    if from.first().is_some_and(|id|id.starts_with("effort:")) {
+                        w.dispatch_event(motion(position0 + (end-position0)*0.5, Some(button)), cx);
+                    }
                     w.dispatch_event(motion(end, Some(button)), cx);
                 }
                 w.dispatch_event(
