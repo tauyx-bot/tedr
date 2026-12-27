@@ -1,5 +1,7 @@
 # Third-party notices
 
+Orca turn folding, Codex history, Pi RPC and ACP rules and adapted tests, Copyright (c) 2026 Lovecast Inc. [MIT license](core/vendor/orca/LICENSE), [adaptation notes](core/UPSTREAM.md).
+
 Herdr Core `b7a5ad18`, Apache-2.0. Framing and process management: [license](core/vendor/herdr/LICENSE), [sources and modifications](core/UPSTREAM.md).
 
 Cursor provider logo: reproduced from `chat-in-herdr/mods/chat-in-herdr/icons/providers/cursor.svg` to identify Cursor. The mark belongs to its respective owner.

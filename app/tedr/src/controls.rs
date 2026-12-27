@@ -148,7 +148,6 @@ impl Desk {
         let candidates = [
             Agent::Codex,
             Agent::Pi,
-            #[cfg(feature = "automation")]
             Agent::Cursor,
         ];
         if let Some(agent) = candidates
@@ -303,7 +302,7 @@ impl Desk {
             );
         }
     }
-    fn interrupt(&mut self, confirmed: bool, cx: &mut Context<Self>) {
+    fn interrupt(&mut self, confirmed: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = current(&self.state) else {
             return;
         };
@@ -315,6 +314,17 @@ impl Desk {
             .current
             .as_ref()
             .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Unknown);
+        if !needs && !confirmed {
+            let Some(session) = &self.state.current else { return };
+            let started = session.updated_at;
+            Self::confirm_risk(&format!("中断「{}」的任务？", self.display_title(session)),
+                "将停止当前执行，已经写入的文件不会自动还原。", "中断任务", w, cx, move |d,w,cx| {
+                    if current(&d.state) == Some(key) && d.state.current.as_ref().is_some_and(|s|s.updated_at == started) {
+                        d.interrupt(true,w,cx);
+                    }
+                });
+            return;
+        }
         if needs && (!confirmed || self.controls.confirm.as_ref() != Some(&key)) {
             self.controls.confirm = Some(key);
             cx.notify();

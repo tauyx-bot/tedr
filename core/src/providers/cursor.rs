@@ -1,7 +1,72 @@
 use super::events::Event;
 use super::*;
+use crate::error::AgentError;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
+
+// Orca cursor-dialect.ts + acp-reply-notice-failure.ts: only an entire notice chunk counts.
+#[derive(Default)]
+pub(crate) struct ReplyNotice(Option<String>);
+impl ReplyNotice {
+    pub fn observe(&mut self, update: &V, event: Event) -> Event {
+        match event {
+            Event::Delta {
+                kind: "assistant",
+                ref text,
+                ..
+            } if update["content"]["type"] == "text" && !text.is_empty() => {
+                let transport = text
+                    .strip_prefix("\n\nError: RetriableError: ")
+                    .is_some_and(|s| !s.is_empty() && !s.contains('\n'));
+                if transport
+                    || matches!(
+                        text.as_str(),
+                        "\n\nUpgrade your plan to continue"
+                            | "\n\nAdd a payment method to continue"
+                    )
+                {
+                    self.0 = Some(text.trim().into());
+                    return Event::Ignore;
+                }
+                self.0 = None;
+            }
+            Event::Completed {
+                interrupted: false,
+                ref error,
+            } if error.is_empty() => {
+                if let Some(reason) = self.0.take() {
+                    return Event::completed(&reason);
+                }
+            }
+            _ => {}
+        }
+        event
+    }
+}
+
+#[test]
+fn transport_notice_after_work_or_recovery() {
+    let error = "\n\nError: RetriableError: [unavailable] upstream connect error";
+    for (chunk, recover, failed) in [
+        (error, false, true),
+        (error, true, false),
+        ("Error: RetriableError: example", false, false),
+        ("\n\nError: RetriableError: test\n(quoted)", false, false),
+    ] {
+        let mut state = ReplyNotice::default();
+        let u = json!({"content":{"type":"text"}});
+        state.observe(&u, Event::delta(false, "Writing", ""));
+        state.observe(&u, Event::Tool(vec![]));
+        state.observe(&u, Event::delta(false, chunk, ""));
+        if recover {
+            state.observe(&u, Event::delta(false, "Recovered.", ""));
+        }
+        assert_eq!(
+            matches!(state.observe(&V::Null,Event::completed("")),Event::Completed{error,..} if !error.is_empty()),
+            failed
+        );
+    }
+}
 
 pub(super) fn event(v: &V, native: &str, request: &str) -> Event {
     let p = &v["params"];
@@ -10,6 +75,18 @@ pub(super) fn event(v: &V, native: &str, request: &str) -> Event {
     }
     let method = text(&v["method"]);
     if method.is_empty() && v["id"] == request {
+        match text(&v["result"]["stopReason"]) {
+            "cancelled" => {
+                return Event::Completed {
+                    interrupted: true,
+                    error: String::new(),
+                };
+            }
+            "max_tokens" => return Event::completed("已达到输出长度上限"),
+            "max_turn_requests" => return Event::completed("已达到本轮请求上限"),
+            "refusal" => return Event::completed("模型拒绝了本次请求"),
+            _ => {}
+        }
         return Event::completed(text(&v["error"]["message"]));
     }
     if !method.is_empty() && v.get("id").is_some() {
@@ -27,6 +104,53 @@ pub(super) fn event(v: &V, native: &str, request: &str) -> Event {
     let u = &p["update"];
     match text(&u["sessionUpdate"]) {
         "config_option_update" => Event::Config(u["configOptions"].clone()),
+        "plan" | "plan_update" | "plan_removed" => {
+            let (item, entries) = if u["sessionUpdate"] == "plan" {
+                ("steps".to_string(), items(&u["entries"]))
+            } else {
+                let removed = u["sessionUpdate"] == "plan_removed";
+                let plan = if removed { u } else { &u["plan"] };
+                let id = text(&plan["planId"]).trim();
+                if id.is_empty() {
+                    return Event::Ignore;
+                }
+                let entries = if !removed && plan["type"] == "items" {
+                    items(&plan["entries"])
+                } else {
+                    &[]
+                };
+                (format!("named:{id}"), entries)
+            };
+            Event::Plan {
+                item,
+                body: entries
+                    .iter()
+                    .filter(|e| !text(&e["content"]).trim().is_empty())
+                    .filter_map(|e| {
+                        let state = match text(&e["status"]) {
+                            "completed" => "已完成",
+                            "in_progress" => "进行中",
+                            _ => "待处理",
+                        };
+                        Some(format!("- {state}：{}", e["content"].as_str()?))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            }
+        }
+        "agent_message_chunk" if u["content"]["type"] == "resource_link" => {
+            let link = &u["content"];
+            Event::delta(
+                false,
+                link["name"].as_str().unwrap_or(text(&link["uri"])),
+                text(&u["messageId"]),
+            )
+        }
+        "agent_message_chunk" if u["content"]["type"] == "resource" => Event::delta(
+            false,
+            text(&u["content"]["resource"]["text"]),
+            text(&u["messageId"]),
+        ),
         "agent_message_chunk" | "agent_thought_chunk" => Event::delta(
             u["sessionUpdate"] == "agent_thought_chunk",
             text(&u["content"]["text"]),
@@ -37,34 +161,20 @@ pub(super) fn event(v: &V, native: &str, request: &str) -> Event {
     }
 }
 
-pub(super) fn cli_event(v: &V, streamed: &mut bool) -> Event {
-    match text(&v["type"]) {
-        "result" => Event::Completed {
-            interrupted: false,
-            error: if v["is_error"] == true {
-                "Cursor 任务失败".into()
-            } else {
-                String::new()
-            },
-            result: (!*streamed)
-                .then(|| v["result"].as_str().map(str::to_owned))
-                .flatten(),
-        },
-        "assistant" => {
-            let partial = v.get("timestamp_ms").is_some() && v.get("model_call_id").is_none();
-            if *streamed && !partial {
-                return Event::Ignore;
-            }
-            *streamed = true;
-            Event::delta(
-                false,
-                &crate::history::content(&v["message"]["content"]),
-                "",
-            )
-        }
-        "thinking" => Event::delta(true, text(&v["text"]), ""),
-        "tool_call" => Event::tool("tool_call", v),
-        _ => Event::Ignore,
+#[test]
+fn named_plan_replaces_and_clears_same_item() {
+    for (op, title) in [
+        ("plan_update", "one"),
+        ("plan_update", "two"),
+        ("plan_removed", ""),
+    ] {
+        let v = json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":op,"planId":"a","plan":{"type":"items","planId":"a","entries":[{"content":title}]}}}});
+        let Event::Plan { item, body } = event(&v, "s", "t") else {
+            panic!("expected plan")
+        };
+        assert_eq!(item, "named:a");
+        assert_eq!(body.is_empty(), title.is_empty());
+        assert!(body.ends_with(title));
     }
 }
 
@@ -78,7 +188,14 @@ struct Awaiting {
 pub(crate) struct Acceptance(Arc<Mutex<Option<Awaiting>>>);
 
 impl Acceptance {
-    pub async fn prompt(&self, pipe: &Pipe, native: &str, id: &str, input: Vec<V>) -> Result<()> {
+    pub async fn prompt(
+        &self,
+        pipe: &Pipe,
+        native: &str,
+        id: &str,
+        input: Vec<V>,
+        stop: &tokio::sync::Notify,
+    ) -> Result<()> {
         let params = json!({"sessionId":native,"prompt":input});
         let _: agent_client_protocol::v1::schema::PromptRequest =
             serde_json::from_value(params.clone())?;
@@ -95,12 +212,14 @@ impl Acceptance {
         let result = tokio::time::timeout(Duration::from_secs(25), async {
             pipe.write(json!({"jsonrpc":"2.0","method":"session/prompt","id":id,"params":params}))
                 .await?;
-            wait.await
-                .map_err(|_| anyhow::anyhow!("Agent 连接已断开"))?
+            tokio::select! {
+                accepted = wait => accepted.map_err(|_| AgentError::Disconnected)?,
+                _ = stop.notified() => Ok(()),
+            }
         })
         .await;
         self.close();
-        result.map_err(|_| anyhow::anyhow!("Cursor 请求超时"))?
+        result.map_err(|_| AgentError::Timeout)?
     }
     pub fn close(&self) {
         self.0.lock().unwrap().take();
@@ -115,7 +234,7 @@ impl Acceptance {
                     let message = event["error"]["message"]
                         .as_str()
                         .unwrap_or("Cursor 拒绝请求");
-                    Err(anyhow::anyhow!("{message}"))
+                    Err(AgentError::reply(message).into())
                 }
                 None if event["id"] == pending.request && event["result"].is_object() => Ok(()),
                 Some("session/update")
@@ -136,25 +255,6 @@ impl Acceptance {
             let _ = pending.done.send(accepted);
         }
     }
-}
-
-pub(crate) async fn cli_confirmation(events: &mut mpsc::Receiver<V>) -> Result<V> {
-    tokio::time::timeout(Duration::from_secs(25), async {
-        while let Some(v) = events.recv().await {
-            if v["is_error"] == true || v["type"] == "error" {
-                bail!("{}", v["result"].as_str().unwrap_or("Cursor CLI 拒绝请求"));
-            }
-            if matches!(
-                text(&v["type"]),
-                "assistant" | "thinking" | "tool_call" | "result"
-            ) {
-                return Ok(v);
-            }
-        }
-        bail!("Cursor CLI 连接已断开")
-    })
-    .await
-    .map_err(|_| anyhow::anyhow!("Cursor CLI 确认超时"))?
 }
 
 pub(super) async fn initialize(pipe: &Pipe, info: V) -> Result<&'static str> {
@@ -252,10 +352,15 @@ impl Agent {
         self.settings.thinking = None;
         Ok(())
     }
-    pub(super) async fn send_cursor(&mut self, id: &str, input: Vec<V>) -> Result<()> {
+    pub(super) async fn send_cursor(
+        &mut self,
+        id: &str,
+        input: Vec<V>,
+        stop: &tokio::sync::Notify,
+    ) -> Result<()> {
         self.pipe
             .acceptance
-            .prompt(&self.pipe, &self.native, id, input)
+            .prompt(&self.pipe, &self.native, id, input, stop)
             .await
     }
     pub(super) async fn interrupt_cursor(&self) -> Result<()> {

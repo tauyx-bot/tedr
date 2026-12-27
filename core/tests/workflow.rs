@@ -16,6 +16,8 @@ use tokio::{
 type Stream = tokio::net::windows::named_pipe::NamedPipeClient;
 #[cfg(unix)]
 type Stream = tokio::net::UnixStream;
+#[path = "workflow/recovery.rs"]
+mod recovery;
 struct Backend {
     child: Child,
     s: Stream,
@@ -181,7 +183,7 @@ async fn machine_crud_and_read_only_subscription() -> Result<()> {
 }
 
 #[tokio::test]
-async fn cursor_cli_resume_and_codex_writer_conflict() -> Result<()> {
+async fn excludes_terminal_history_and_respects_codex_writer() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let native = uuid::Uuid::new_v4().to_string();
@@ -193,7 +195,13 @@ async fn cursor_cli_resume_and_codex_writer_conflict() -> Result<()> {
         ("codex", "occupied", blocked),
     ] {
         let record = json!({"cwd":root,"agent":agent,"native":id,"cli":agent=="cursor"});
-        db.put("sessions", key, &tedr_core::runtime::fresh(&record))
+        let mut saved=tedr_core::runtime::fresh(&record);
+        if agent=="cursor" {
+            saved["cli"]=json!(true);
+            saved["path"]=json!(root.join(".cursor/chats/bucket/id/store.db"));
+            db.upsert(key,vec![json!({"id":"old","kind":"user","text":"hidden"})]).await?;
+        }
+        db.put("sessions", key, &saved)
             .await?;
     }
     drop(db);
@@ -214,19 +222,11 @@ async fn cursor_cli_resume_and_codex_writer_conflict() -> Result<()> {
     );
     ensure!(entries(&b.watch(blocked, 1).await?).is_empty());
     assert_eq!(b.request("drafts", V::Null).await?[0][2], "未发送");
-    b.watch(&cursor, 2).await?;
-    b.call(json!({"type":"check","sessionId":cursor})).await?;
-    ensure!(
-        b.call(json!({"type":"send","sessionId":cursor,"text":"reject"}))
-            .await
-            .is_err()
-    );
-    ensure!(!has(&b.watch(&cursor, 3).await?, 3, "reject"));
-    for msg in ["第一轮", "第二轮"] {
-        b.call(json!({"type":"send","sessionId":cursor,"text":msg}))
-            .await?;
-        b.wait(|v| has(v, 2, &format!("{native}:{msg}"))).await?;
-    }
+    ensure!(!b.events[0]["sessions"].as_array().unwrap().iter().any(|s|s["id"]==cursor));
+    ensure!(entries(&b.watch(&cursor,2).await?).is_empty());
+    ensure!(b.call(json!({"type":"check","sessionId":cursor})).await.is_err());
+    ensure!(b.call(json!({"type":"send","sessionId":cursor,"text":"blocked"})).await.is_err());
+    ensure!(Store::open(root)?.any(&cursor).await?);
     Ok(())
 }
 

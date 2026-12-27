@@ -12,6 +12,7 @@ use subtle::ConstantTimeEq;
 use tedr_protocol::{frame, reader};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
+    sync::{broadcast::error::RecvError, mpsc},
     time::{sleep, timeout},
 };
 
@@ -19,6 +20,8 @@ struct Watch {
     core: Arc<Core>,
     id: String,
     before: i64,
+    /// The first page went out; before that there is nothing an update could continue.
+    ready: bool,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Watch {
@@ -30,6 +33,45 @@ impl Drop for Watch {
 
 fn send(c: &Conn, v: &V) {
     c.with(|q| q.control(frame(v)));
+}
+/// Sends the newest page, which replaces whatever the viewer has.
+async fn page(c: &Conn, core: &Core, sub: u64, watch: &mut Watch, stale: bool) -> Result<()> {
+    // The reply in progress is read first: once finished it moves into the stored page.
+    let live = core.slot(&watch.id).map(|s| s.writing()).unwrap_or_default();
+    let (mut rows, before, more) = core.db.page(&watch.id, i64::MAX).await?;
+    for row in live {
+        match rows.iter_mut().rev().find(|r| r["id"] == row["id"]) {
+            Some(old) => *old = row,
+            None => rows.push(row),
+        }
+    }
+    watch.before = before;
+    watch.ready = true;
+    send(c, &json!({"sub":sub,"data":{"reset":true,"entries":rows,"hasMore":more,"stale":stale}}));
+    Ok(())
+}
+/// Shows a session, connects it, and keeps up with other clients for as long as it is watched.
+async fn follow(core: Arc<Core>, id: String, mode: tedr_protocol::WatchMode, sub: u64, first: mpsc::Sender<(u64, bool)>) {
+    let shown = core.db.any(&id).await.unwrap_or(false);
+    if shown {
+        let _ = first.send((sub, false)).await;
+    }
+    let read = Live::refresh(&core, &id).await;
+    if !shown {
+        let _ = first.send((sub, read.is_err())).await;
+    }
+    sleep(Duration::from_millis(150)).await;
+    if mode == tedr_protocol::WatchMode::Interactive && core.reading(&id) {
+        // Outlives this viewer: a half-started Agent must not be dropped.
+        let (core, id) = (core.clone(), id.clone());
+        tokio::spawn(async move {
+            let _ = Live::restore(&core, &id).await;
+        });
+    }
+    loop {
+        sleep(Duration::from_secs(3)).await;
+        let _ = Live::refresh(&core, &id).await;
+    }
 }
 async fn write_frames(c: Arc<Conn>, mut w: impl AsyncWrite + Unpin) -> Result<()> {
     loop {
@@ -64,6 +106,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     w.write_all(&frame(&core.snapshot())).await?;
     let c = Arc::new(Conn::default());
     let mut watches = HashMap::<u64, Watch>::new();
+    let (first, mut firsts) = mpsc::channel::<(u64, bool)>(64);
+    core.look.notify_one();
     let mut remote_watches = HashMap::<u64, crate::machines::Subscription>::new();
     let mut forwarding: Option<Arc<crate::machines::Link>> = None;
     let mut upload: Option<(tokio::fs::File, std::path::PathBuf, u64)> = None;
@@ -71,15 +115,29 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         loop {
             tokio::select! {
                 event=events.recv()=>{
-                    let event=event?;
+                    let event=match event{
+                        Ok(event)=>event,
+                        Err(RecvError::Closed)=>break,
+                        Err(RecvError::Lagged(_))=>{
+                            // Updates were lost, so send the current state instead.
+                            send(&c,&core.snapshot());
+                            for (sub,watch) in watches.iter_mut().filter(|(_,w)|w.ready){page(&c,&core,*sub,watch,false).await?;}
+                            continue;
+                        }
+                    };
                 if event["type"]=="snapshot"{
                     for (sub,watch) in &mut remote_watches{
                         if let Some(link)=watch.replacement(&core) && let Ok(next)=link.subscribe(&watch.key,c.clone(),*sub,watch.mode).await{*watch=next;}
                     }
                 }
                     if event["type"]=="entry"{
-                        for (sub,watch) in &watches{if event["sessionId"]==watch.id{send(&c,&json!({"sub":sub,"data":event["data"]}));}}
+                        for (sub,watch) in &watches{if watch.ready&&event["sessionId"]==watch.id{send(&c,&json!({"sub":sub,"data":event["data"]}));}}
+                    }else if event["type"]=="reload"{
+                        for (sub,watch) in &mut watches{if watch.ready&&event["sessionId"]==watch.id{page(&c,&core,*sub,watch,false).await?;}}
                     }else{send(&c,&event);}
+                },
+                Some((sub,stale))=firsts.recv()=>{
+                    if let Some(watch)=watches.get_mut(&sub){page(&c,&core,sub,watch,stale).await?;}
                 },
                 next=input.next()=>{
                     let Some(buf)=next else{break};let buf=buf?;
@@ -111,24 +169,21 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             let key=text(&data["sessionId"]).to_owned();ensure!(sub!=0&&watches.len()+remote_watches.len()<64);
                             let machine=text(&data["machineId"]);
                             if machine!="local"{
-                                if let Ok(link)=core.fleet.link(machine){remote_watches.insert(sub,link.subscribe(&key,c.clone(),sub,mode).await?);}
+                                let watch=match core.fleet.link(machine){Ok(link)=>link.subscribe(&key,c.clone(),sub,mode).await,Err(e)=>Err(e)};
+                                if let Ok(watch)=watch{remote_watches.insert(sub,watch);}
                                 else{send(&c,&json!({"sub":sub,"data":{"reset":false,"stale":true,"entries":[],"reason":"机器离线"}}));}
                                 continue;
                             }
                             ensure!(key.starts_with("local:"));
+                            if core.slot(&key).is_err() {
+                                send(&c,&json!({"sub":sub,"data":{"reset":true,"stale":true,"entries":[],"reason":"会话不可用"}}));
+                                continue;
+                            }
                             core.mark_reader(&key,true);
-                            let task=tokio::spawn({let core=core.clone();let id=key.clone();async move{
-                                sleep(Duration::from_millis(150)).await;
-                                if mode==tedr_protocol::WatchMode::Interactive && core.reading(&id){tokio::spawn(async move{let _=Live::restore(&core,&id).await;});}
-                            }});
-                            watches.insert(sub,Watch{core:core.clone(),id:key.clone(),before:i64::MAX,task});
-                            let stale=Live::preview(&core,&key).await.is_err();
-                            let (mut rows,before,more)=core.db.page(&key,i64::MAX).await?;
-                            if let Ok(slot)=core.slot(&key)&&let Ok(s)=slot.try_lock(){rows.extend(s.tail());}
-                            watches.get_mut(&sub).unwrap().before=before;
-                            send(&c,&json!({"sub":sub,"data":{"reset":true,"entries":rows,"hasMore":more,"stale":stale}}));
+                            let task=tokio::spawn(follow(core.clone(),key.clone(),mode,sub,first.clone()));
+                            watches.insert(sub,Watch{core:core.clone(),id:key,before:i64::MAX,ready:false,task});
                         },
-                        "history"=>if let Some(remote)=remote_watches.get(&sub){let _=remote.older().await;}else if let Some(w)=watches.get_mut(&sub){let (rows,before,more)=core.db.page(&w.id,w.before).await?;w.before=before;send(&c,&json!({"sub":sub,"data":{"reset":false,"prepend":true,"hasMore":more,"entries":rows,"stale":false}}));},
+                        "history"=>if let Some(remote)=remote_watches.get(&sub){let _=remote.older().await;}else if let Some(w)=watches.get_mut(&sub).filter(|w|w.ready){let (rows,before,more)=core.db.page(&w.id,w.before).await?;w.before=before;send(&c,&json!({"sub":sub,"data":{"reset":false,"prepend":true,"hasMore":more,"entries":rows,"stale":false}}));},
                         "unwatch"=>{watches.remove(&sub);remote_watches.remove(&sub);},
                         "control"=>{
                             let core=core.clone();let c=c.clone();let id=id.clone();let data=data.clone();

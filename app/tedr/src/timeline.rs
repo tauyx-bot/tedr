@@ -201,7 +201,13 @@ impl Desk {
                                 chat.data.expanded.clone_from(&mark.expanded);
                             }
                             let own = batch.own_turn.clone();
+                            chat.data.preserve_reading=!chat.data.feed.following()||chat.reading.active()||chat.reading.text().is_some();
                             chat.data.apply(batch);
+                            if chat.data.gap {
+                                chat.active = false;
+                                desk.sync_chat(cx);
+                                return false;
+                            }
                             if let Some(id) = own
                                 && let Some(row) = chat
                                     .data

@@ -16,6 +16,7 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 const CHUNK: usize = 3072;
 #[cfg(test)]
 mod tests;
+mod orca_turns;
 
 pub(super) struct Message {
     pub(super) entry: Entry,
@@ -48,11 +49,16 @@ pub(super) struct Transcript {
     messages: Vec<Message>,
     pub expanded: HashSet<String>,
     pub groups: HashSet<String>,
+    pub preserve_reading: bool,
+    auto_open: HashSet<String>,
+    manual_closed: HashSet<String>,
     pub feed: Viewport,
     pub rows: Vec<Row>,
     pub stale: Option<String>,
     pub loaded: bool,
     pub has_more: bool,
+    /// An update did not continue what is shown; the session has to be read again.
+    pub gap: bool,
 }
 
 fn blocks(text: &str) -> Vec<SharedString> {
@@ -75,7 +81,7 @@ fn blocks(text: &str) -> Vec<SharedString> {
 
 fn update_blocks(entry: &Entry, previous: &mut Vec<SharedString>) {
     use pulldown_cmark::{Event, Options, Parser};
-    if entry.kind == "user" {
+    if matches!(entry.kind.as_str(), "user" | "plan") {
         *previous = vec![entry.text.clone().into()];
         return;
     }
@@ -92,6 +98,12 @@ fn update_blocks(entry: &Entry, previous: &mut Vec<SharedString>) {
         }
         offset += block.len();
         keep += 1;
+    }
+    // Without a blank line in between, the next characters may still join the block above:
+    // a lone "|" is a paragraph until it becomes a table row.
+    while keep > 0 && !previous[keep - 1].ends_with("\n\n") {
+        keep -= 1;
+        offset -= previous[keep].len();
     }
     if offset > 0 && !entry.text[offset..].starts_with(|c: char| !c.is_whitespace()) {
         offset = 0;
@@ -139,7 +151,7 @@ impl Transcript {
     pub fn answer(&self, range: (usize, usize)) -> String {
         self.messages[range.0..=range.1]
             .iter()
-            .filter(|m| m.entry.kind == "assistant")
+            .filter(|m| m.entry.kind == "assistant" && m.entry.turn.phase!=tedr_protocol::timeline::MessagePhase::Commentary)
             .map(|m| m.entry.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n")
@@ -165,6 +177,7 @@ impl Transcript {
             return;
         }
         self.loaded = true;
+        self.gap &= !batch.reset;
         if let Some(more) = batch.has_more {
             self.has_more = more;
         } else if batch.reset {
@@ -184,9 +197,28 @@ impl Transcript {
             .map(|(i, m)| (m.entry.id.clone(), i))
             .collect();
         let mut changed = reset;
-        for entry in batch.entries {
+        for mut entry in batch.entries {
             if entry.id.is_empty() {
                 continue;
+            }
+            if let Some(offset) = entry.offset.take() {
+                if let Some(&index) = indices.get(&entry.id) {
+                    let m = &mut self.messages[index];
+                    let shown = m.entry.text.len();
+                    if offset > shown || !m.entry.text.is_char_boundary(offset) {
+                        self.gap = true;
+                    } else if offset + entry.text.len() > shown {
+                        m.entry.text.truncate(offset);
+                        m.entry.text.push_str(&entry.text);
+                        update_blocks(&m.entry, &mut m.blocks);
+                        changed = true;
+                    }
+                    continue;
+                }
+                if offset > 0 {
+                    self.gap = true;
+                    continue;
+                }
             }
             if let Some(&index) = indices.get(&entry.id) {
                 if prepend {
@@ -242,7 +274,7 @@ impl Transcript {
         self.messages.drain(..self.messages.len() - keep);
         let live: HashSet<_> = self.messages.iter().map(|m| m.entry.id.as_str()).collect();
         self.expanded.retain(|id| live.contains(id.as_str()));
-        self.groups.retain(|id| live.contains(id.as_str()));
+        self.groups.retain(|id| id.starts_with("turn:") || live.contains(id.as_str()));
         self.prepare(reset);
     }
     pub fn toggle(&mut self, id: &str) {
@@ -251,125 +283,7 @@ impl Transcript {
         }
         self.prepare(false);
     }
-    pub fn process(&mut self, id: &str) {
-        if !self.groups.remove(id) {
-            self.groups.insert(id.to_owned());
-        }
-        self.prepare(false);
-    }
-    fn prepare(&mut self, _reset: bool) {
-        let mut rows = Vec::new();
-        let mut start = 0;
-        let mut prompt = None;
-        while start < self.messages.len() {
-            if self.messages[start].entry.kind == "user" {
-                prompt = Some(start);
-                self.push(&mut rows, start, false, false, None, None);
-                start += 1;
-                continue;
-            }
-            let end = start
-                + self.messages[start..]
-                    .iter()
-                    .take_while(|m| m.entry.kind != "user")
-                    .count();
-            let group = super::zeron_groups::rows_for_entry(&self.messages, start..end);
-            let mut grouped = HashSet::new();
-            if let Some(group) = group {
-                grouped.extend(group.visible.iter().copied());
-                grouped.extend(group.linked.values().flatten().copied());
-                let first = group.visible[0];
-                if grouped.len() == 1 && self.messages[first].entry.kind == "thinking" {
-                    self.push(&mut rows, first, false, group.done, None, None);
-                } else {
-                    self.process_rows(&mut rows, group);
-                }
-            }
-            let mut answers = (start..end)
-                .filter(|i| !grouped.contains(i) && self.messages[*i].entry.kind == "assistant");
-            let first_answer = answers.next();
-            let last_answer = answers.next_back().or(first_answer);
-            for i in start..end {
-                if grouped.contains(&i) {
-                    continue;
-                }
-                let answer = first_answer
-                    .filter(|_| Some(i) == last_answer)
-                    .map(|a| (a, i));
-                self.push(&mut rows, i, false, false, answer, prompt);
-            }
-            start = end;
-        }
-        self.feed.sync(&self.rows, &rows);
-        self.rows = rows;
-    }
-
-    fn process_rows(&self, rows: &mut Vec<Row>, group: super::zeron_groups::Group) {
-        let super::zeron_groups::Group {
-            visible,
-            linked,
-            summary: title,
-            failed,
-            done,
-        } = group;
-        let first = visible[0];
-        let m = &self.messages[first];
-        let open = self.groups.contains(&m.entry.id);
-        let header = rows.len();
-        rows.push(Row {
-            revision: fingerprint((&title, open, done)),
-            message: first,
-            key: EntryId((m.base << 20) + (1 << 19)),
-            id: m.entry.id.clone().into(),
-            kind: "process".into(),
-            title: title.into(),
-            body: "".into(),
-            first: true,
-            nested: false,
-            divider: false,
-            completed: done,
-            failed,
-            time: "".into(),
-            answer: None,
-            prompt: None,
-            expanded: open,
-        });
-        if open || failed {
-            for i in visible {
-                let error = matches!(
-                    self.messages[i].entry.status.as_deref(),
-                    Some("error" | "failed")
-                );
-                if !open && !error {
-                    continue;
-                }
-                let children = linked.get(&i);
-                self.push(rows, i, true, children.is_some() || done, None, None);
-                if let Some(children) = children
-                    && (error || self.expanded.contains(&self.messages[i].entry.id))
-                {
-                    for &child in children {
-                        let from = rows.len();
-                        self.push_inner(rows, child, true, true, None, None, true);
-                        for row in &mut rows[from..] {
-                            row.first = false;
-                            row.expanded = true;
-                        }
-                    }
-                }
-            }
-        }
-        if open {
-            let mut tail = rows[header].clone();
-            tail.kind = "process-end".into();
-            tail.key = EntryId(tail.key.0 + 1);
-            tail.title = "收起过程".into();
-            rows.push(tail);
-        }
-        if let Some(last) = rows.last_mut() {
-            last.divider = done;
-        }
-    }
+    // Turn projection and disclosure state live in orca_turns.
 
     fn push(
         &self,
@@ -397,7 +311,16 @@ impl Transcript {
         let expanded = linked || self.expanded.contains(&e.id) || nested && e.kind == "thinking";
         let fold = matches!(e.kind.as_str(), "thinking" | "tool" | "result" | "diff");
         let name = e.name.as_deref().unwrap_or("");
+        let plan = (e.kind == "user").then(|| {
+            let mut lines = e.text.trim_start().lines();
+            if lines.next()?.trim() != "PLEASE IMPLEMENT THIS PLAN:" { return None; }
+            let heading = lines.find(|s| !s.trim().is_empty())?.trim().trim_start_matches('#').trim();
+            (!heading.is_empty()).then(|| format!("计划 · {heading}"))
+        }).flatten();
         let title: SharedString = match e.kind.as_str() {
+            "user" => plan.as_deref().unwrap_or(""),
+            "plan" => e.text.lines().next().and_then(|s| s.trim().strip_prefix("# "))
+                .map_or("计划", |heading| heading),
             "thinking" => "思考过程",
             "tool" | "diff" | "approval_diff" if !name.is_empty() => name,
             "tool" => "工具",

@@ -1,4 +1,5 @@
 use super::{events::Event, *};
+use crate::error::AgentError;
 pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
     let p = &v["params"];
     if p["threadId"].as_str().is_some_and(|s| s != native) {
@@ -16,7 +17,6 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
         "turn/completed" => Event::Completed {
             interrupted: p["turn"]["status"] == "interrupted",
             error: text(&p["turn"]["error"]["message"]).into(),
-            result: None,
         },
         "thread/tokenUsage/updated" => {
             let u = &p["tokenUsage"];
@@ -26,8 +26,35 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
             })
         }
         "item/agentMessage/delta" => Event::delta(false, text(&p["delta"]), text(&p["itemId"])),
-        "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" | "item/plan/delta" => {
+        "item/plan/delta" => Event::Delta {
+            kind: "plan",
+            item: text(&p["itemId"]).into(),
+            text: text(&p["delta"]).into(),
+        },
+        "item/started" if p["item"]["type"] == "plan" && text(&p["item"]["text"]).is_empty() => {
+            Event::Ignore
+        }
+        "item/started" | "item/completed" if p["item"]["type"] == "plan" => Event::Plan {
+            item: text(&p["item"]["id"]).into(),
+            body: text(&p["item"]["text"]).into(),
+        },
+        "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
             Event::delta(true, text(&p["delta"]), text(&p["itemId"]))
+        }
+        "item/started" | "item/completed" if p["item"]["type"] == "agentMessage" => {
+            let it = &p["item"];
+            Event::TextItem {
+                item: text(&it["id"]).into(),
+                phase: serde_json::from_value(it["phase"].clone()).unwrap_or_default(),
+                body: if method == "item/completed" {
+                    it["text"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| crate::history::content(&it["content"]))
+                } else {
+                    String::new()
+                },
+            }
         }
         "item/started" | "item/completed" => Event::tool(method, &p["item"]),
         _ => Event::Ignore,
@@ -49,9 +76,10 @@ impl Agent {
             let params = json!({"cwd":cwd,"threadId":id,"excludeTurns":true});
             match self.pipe.call("thread/resume", params.clone()).await {
                 Err(e)
-                    if ["is closing", "already has an active writer"]
-                        .iter()
-                        .any(|reason| e.to_string().contains(&format!("thread {id} {reason}"))) =>
+                    if matches!(
+                        AgentError::of(&e),
+                        Some(AgentError::Closing | AgentError::Occupied)
+                    ) =>
                 {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     self.pipe.call("thread/resume", params).await?
@@ -67,6 +95,7 @@ impl Agent {
                 .await?
         };
         self.native = text(&result["thread"]["id"]).into();
+        self.path = result["thread"]["path"].as_str().map(Into::into);
         self.settings = Settings {
             model: result["model"].as_str().map(str::to_owned),
             thinking: result["reasoningEffort"].as_str().map(str::to_owned),

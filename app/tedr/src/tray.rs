@@ -55,44 +55,9 @@ pub fn hidden() -> bool {
     !h.is_null() && unsafe { IsWindowVisible(h) == 0 || IsIconic(h) != 0 }
 }
 pub fn apply_placement(saved: Option<[i32; 5]>) {
-    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
     let h = hwnd();
-    if h.is_null() {
-        return;
-    }
-    if let Some([left, top, right, bottom, max]) = saved {
-        let rect = RECT {
-            left,
-            top,
-            right,
-            bottom,
-        };
-        let title = RECT {
-            left,
-            top,
-            right,
-            bottom: top.saturating_add(32),
-        };
-        if right.saturating_sub(left) >= 700
-            && bottom.saturating_sub(top) >= 460
-            && !unsafe { MonitorFromRect(&title, MONITOR_DEFAULTTONULL) }.is_null()
-        {
-            let p = WINDOWPLACEMENT {
-                length: std::mem::size_of::<WINDOWPLACEMENT>() as _,
-                rcNormalPosition: rect,
-                showCmd: if hidden() {
-                    SW_HIDE as _
-                } else if max != 0 {
-                    SW_SHOWMAXIMIZED as _
-                } else {
-                    SW_SHOWNORMAL as _
-                },
-                ..Default::default()
-            };
-            unsafe {
-                SetWindowPlacement(h, &p);
-            }
-        }
+    if !h.is_null() && let Some(bounds)=saved {
+        crate::placement::schedule(h,bounds);
     }
 }
 fn placement() -> Option<[i32; 5]> {
@@ -406,6 +371,7 @@ pub fn install(window: &mut Window, cx: &mut App, desk: &Entity<Desk>) {
                 let _ = cx.update(|w, cx| {
                     weak.update(cx, |d, cx| {
                         if action == 8 {
+                            if !hidden(){crate::placement::sync_viewport(w,cx);}
                             if d.settings.loaded
                                 && let Some(p) = placement()
                                 && d.settings.options.placement != Some(p)

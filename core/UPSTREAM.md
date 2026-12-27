@@ -1,5 +1,16 @@
 # Rust Core 来源与验证
 
+## Orca 轮次规则
+
+新增局部 Rust 适配：`codex-local-history.ts`、`transcript-line-decoders-codex.ts` 的分页来源选择，`native-chat-turn-fold.ts` 的追加回复保留，`rpc-messages.ts` 的时间戳编号，`rpc-idle-check.ts` 的空闲确认，以及 `cursor-dialect.ts`、`acp-reply-notice-failure.ts` 的独立错误帧判断。原始路径、关联测试、差异见 [覆盖矩阵](../docs/PROTOCOL-COVERAGE.md)。
+
+新增分支读取参考 `src/main/native-chat/agent-session-journal/history-import/journal-pi-active-branch.ts`，Rust 对应 `src/history/pi_branch.rs`，用文件偏移代替临时 SQLite 保存原始行，分支切换触发重投影。ACP 标准计划更新参考 `src/main/acp/timeline/acp-plan-update.ts`，Cursor 请求差异参考 `src/main/acp/acp-dialects/cursor-dialect.ts`。详见[覆盖与差异](../docs/PROTOCOL-COVERAGE.md)。
+
+固定 `stablyai/orca@bab3c9a4af65e9963174912a6e5bc40e41728bee`，Copyright (c) 2026 Lovecast Inc.，[MIT](vendor/orca/LICENSE)。TypeScript 模块依赖 Orca Journal 与 UI，不能作为 Rust crate 引用，以下为规则和样例的局部等价适配，不引入其宿主：
+
+- `src/main/ai-vault/scanners/codex/session-scanner-codex-request-text.ts` 和 `src/main/native-chat/agent-session-journal/history-import/journal-codex-history.ts` → `src/history/orca_codex.rs`：按已知上下文和最后一个请求标题提取正文；保留结构化图片、轮次来源、阶段和耗时。测试使用脱敏混合记录。
+- `src/shared/native-chat/transcript/turns/native-chat-turn-grouping.ts`、`folding/native-chat-turn-fold.ts` 及其测试 → `app/tedr/src/timeline/model/orca_turns.rs`：优先原生轮次，缺少时使用用户锚点；只折叠可确认的过程内容，保留交互和最终文本。使用本地增量条目、两级工具组和 GPUI 阅读锚点；不包含 Orca 特有的代理邮箱、插件和 hook UI。
+
 `providers/codex.rs`、`pi.rs`、`cursor.rs`、`interactions.rs` 是本地协议适配，并非 Orca 整模块移植。`runtime/models.rs` 参考其缓存和选择规则。Herdr 的现有分帧和进程组代码未因本轮拆分而改变。
 
 - Herdr Core `b7a5ad18f4c96ed49d1242d7aa43dc07abfde70e`，Apache-2.0。`protocol/vendor/herdr/wire.rs` 保留上游分帧和测试；`core/src/process.rs` 局部适配进程组和 Windows Job，直接使用 Rust ChildExt 持有的主线程句柄。无需启动 Herdr 服务。

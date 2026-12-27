@@ -83,13 +83,14 @@ fn run_preserves_quoted_arguments_and_rejects_partial_commands() {
 }
 
 #[test]
-fn cursor_preference_is_only_restored_in_automation() {
+fn cursor_preference_is_restored_in_release() {
     let mut c = super::Controls::default();
     assert_eq!(Agent::Cursor.provider(), Some("cursor"));
     c.agents.insert("a".into(), "cursor".into());
     c.sync_machine(Some("a"));
-    assert_eq!(c.agent == Agent::Cursor, cfg!(feature = "automation"));
-    if !cfg!(feature = "automation") {
-        assert!(c.agent == Agent::Codex);
-    }
+    assert!(c.agent == Agent::Cursor);
+    c.sync_machine(Some("b"));
+    assert!(c.agent == Agent::Codex);
+    c.sync_machine(Some("a"));
+    assert!(c.agent == Agent::Cursor);
 }

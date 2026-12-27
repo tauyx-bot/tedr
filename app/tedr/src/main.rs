@@ -8,6 +8,8 @@ mod automation;
 mod controls;
 mod desk;
 mod desktop;
+#[cfg(windows)]
+mod placement;
 mod drafts;
 mod rich;
 mod settings;
@@ -38,6 +40,7 @@ fn agent_icon(agent: &str) -> &'static str {
 }
 impl AssetSource for DesktopAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path=="icons/tedr.svg" {return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!("../assets/brand/tedr.svg"))));}
         if path == "icons/codex.svg" {
             return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!(
                 "../sheprd_codex.svg"
@@ -124,7 +127,7 @@ fn main() {
             });
             let bounds = Bounds::centered(
                 None,
-                if auto {
+                if auto && std::env::var_os("TEDR_TEST_DEFAULT_WINDOW").is_none() {
                     size(px(1280.), px(788.))
                 } else {
                     size(px(1200.), px(780.))

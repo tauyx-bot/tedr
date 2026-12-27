@@ -13,30 +13,10 @@ pub(super) struct Group {
 }
 
 // tedr receives separate result and patch entries; Zeron receives tool parts.
-pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>) -> Option<Group> {
+pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>, done:bool) -> Option<Group> {
     let entry = |i: usize| &messages[i].entry;
-    let work = |i| {
-        matches!(
-            entry(i).kind.as_str(),
-            "tool" | "result" | "diff" | "thinking"
-        )
-    };
-    let last = turn.clone().rfind(|&i| work(i))?;
-    let mut reply_start = turn
-        .clone()
-        .rfind(|&i| entry(i).kind == "assistant" && !entry(i).text.trim().is_empty());
-    if let Some(start) = &mut reply_start {
-        while *start > turn.start
-            && entry(*start - 1).kind == "assistant"
-            && !entry(*start - 1).text.trim().is_empty()
-        {
-            *start -= 1;
-        }
-    }
-    let done = reply_start.is_some_and(|i| i > last);
-    let parts = turn
-        .filter(|&i| work(i) || (done && i < last && entry(i).kind == "assistant"))
-        .collect::<Vec<_>>();
+    if turn.is_empty(){return None;}
+    let parts = turn.collect::<Vec<_>>();
     let owners = parts
         .iter()
         .filter_map(|&i| {
@@ -100,7 +80,7 @@ pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>) -> Option
             }
             _ if !paths.is_empty() => edited.extend(paths.into_iter().map(str::to_owned)),
             _ => match name.to_ascii_lowercase().as_str() {
-                "exec" | "bash" | "shell" | "exec_command" | "commandexecution" => commands += 1,
+                "exec" | "execute" | "bash" | "shell" | "exec_command" | "commandexecution" => commands += 1,
                 "write" | "edit" | "write_file" | "edit_file" | "apply_patch" | "filechange" => {
                     edited.insert(
                         chat_list::rows::file_name(&e.text).unwrap_or_else(|| e.text.clone()),
@@ -115,6 +95,11 @@ pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>) -> Option
         }
     }
     let mut segments = Vec::new();
+    if visible.iter().all(|&i| entry(i).name.as_deref() == Some("subagent")) {
+        let label = if running.is_some() { "正在执行" } else if failed > 0 { "已结束" } else { "已完成" };
+        segments.push(format!("{label} {} 个子任务", visible.len()));
+        other = 0;
+    }
     if thoughts > 0 {
         segments.push("思考过程".to_owned());
     }
@@ -122,7 +107,7 @@ pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>) -> Option
         segments.push(format!("{notes} 条说明"));
     }
     if commands > 0 {
-        segments.push(format!("执行 {commands} 条命令"));
+        segments.push(format!("已运行 {commands} 条命令"));
     }
     if !edited.is_empty() {
         segments.push(format!("修改 {} 个文件", edited.len()));
@@ -145,8 +130,8 @@ pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>) -> Option
     if failed > 0 {
         segments.push(format!("{failed} 项失败"));
     }
-    if let Some(name) = running {
-        segments.insert(0, format!("正在执行 {name}"));
+    if running.is_some() {
+        segments.insert(0, if commands>0{"正在执行命令"}else{"正在处理"}.into());
     }
     Some(Group {
         visible,

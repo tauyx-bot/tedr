@@ -1,7 +1,6 @@
 use super::*;
 impl Desk {
     pub(super) fn project_row(&self, path: String, cx: &mut Context<Self>) -> Stateful<Div> {
-        let p = self.p;
         let name = self.project_name(&path);
         let info = self.project_info(&path);
         let favorite = info.is_some_and(|v| v.favorite);
@@ -9,48 +8,9 @@ impl Desk {
         let mid = self.state.machine.clone().unwrap_or_default();
         let key = format!("project:{mid}:{path}");
         let open = path.clone();
-        let pin = path.clone();
-        let rename = path.clone();
-        let label = if favorite {
-            "取消收藏"
-        } else {
-            "收藏项目"
-        };
-        let menu = div()
-            .flex()
-            .flex_col()
-            .w(px(165.))
-            .child(
-                self.item("favorite-project".into(), label.into(), false)
-                    .on_click(cx.listener(move |desk, _, _, cx| {
-                        desk.change_project("pin", pin.clone(), None, cx);
-                        desk.nav.menu = Menu::None;
-                        desk.save_preferences();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                self.item("rename-project".into(), "重命名项目".into(), false)
-                    .on_click(cx.listener(move |desk, _, w, cx| {
-                        desk.edit_nav(Edit::Project(rename.clone()), w, cx)
-                    })),
-            );
-        let remove = path.clone();
-        let menu = menu.child(
-            self.item("remove-project".into(), "移除项目".into(), false)
-                .on_click(cx.listener(move |desk, _, _, cx| {
-                    desk.nav.menu = Menu::None;
-                    desk.change_project("remove", remove.clone(), None, cx);
-                })),
-        );
-        let more = Button::new("more")
-            .ghost()
-            .compact()
-            .icon(Icon::new(Glyph::Ellipsis))
-            .tooltip("项目选项");
-        let pop = self
-            .nav_popover("project-options", Menu::Project(path.clone()), more, cx)
-            .child(menu);
+        let pop = Button::new("more").ghost().compact().icon(Icon::new(Glyph::Ellipsis))
+            .tooltip("项目选项").dropdown_menu_with_anchor(Anchor::TopRight,
+                context::project_menu(cx.weak_entity(),mid.clone(),path.clone()));
         let add = Button::new("create")
             .ghost()
             .compact()
@@ -60,70 +20,22 @@ impl Desk {
                 cx.stop_propagation();
                 desk.new_page(Some(open.clone()), w, cx);
             }));
-        let item = ListItem::new("toggle").child(
-            div()
-                .flex()
-                .gap_1()
-                .items_center()
-                .min_w_0()
-                .child(icon(
-                    if expanded {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    12.,
-                    p.muted,
-                ))
-                .child(icon(
-                    if favorite { "star" } else { "folder" },
-                    16.,
-                    if self.state.project.as_ref() == Some(&path) {
-                        p.accent
-                    } else {
-                        p.muted
-                    },
-                ))
-                .child(div().min_w_0().truncate().child(name)),
-        );
-        let weak = cx.weak_entity();
-        let context_path = path.clone();
+        let toggle = path.clone();
+        let item = div().id("toggle").flex().h(px(32.)).items_center().min_w_0().gap_2().pl_2()
+            .cursor_pointer().child(icon(if favorite {"star"} else {"folder"}, 15., 0x626265))
+            .child(div().flex_1().min_w_0().truncate().child(name))
+            .on_click(cx.listener(move |desk,_,_,cx| {
+                desk.change_project(if expanded {"collapse"} else {"expand"},toggle.clone(),None,cx);
+            }));
         let group = div()
             .group("project-row")
+            .rounded(px(10.)).hover(|s|s.bg(rgb(0xefeff0)))
             .id(SharedString::from(key.clone()))
             .flex()
             .items_center()
-            .child(
-                self.tracked(div(), key.clone(), "button", path.clone(), expanded)
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().id("project-context").child(item).context_menu(
-                        move |menu, _, _| {
-                            let (new, rename, pin) = (weak.clone(), weak.clone(), weak.clone());
-                            let (a, b, c) = (
-                                context_path.clone(),
-                                context_path.clone(),
-                                context_path.clone(),
-                            );
-                            menu.item(PopupMenuItem::new("在此新建会话").on_click(
-                                move |_, w, cx| {
-                                    let _ =
-                                        new.update(cx, |d, cx| d.new_page(Some(a.clone()), w, cx));
-                                },
-                            ))
-                            .item(PopupMenuItem::new("重命名项目").on_click(move |_, w, cx| {
-                                let _ = rename.update(cx, |d, cx| {
-                                    d.edit_nav(Edit::Project(b.clone()), w, cx)
-                                });
-                            }))
-                            .item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                                let _ = pin.update(cx, |d, cx| {
-                                    d.change_project("pin", c.clone(), None, cx)
-                                });
-                            }))
-                        },
-                    )),
-            )
+            .child(self.tracked(div(), key.clone(), "button", path.clone(), expanded)
+                .flex_1().min_w_0()
+                .child(item.context_menu(context::project_menu(cx.weak_entity(),mid,path.clone()))))
             .child(
                 self.tracked(div(), format!("more:{key}"), "button", "项目选项", false)
                     .id("project-more-slot")
@@ -140,84 +52,27 @@ impl Desk {
             );
         group
     }
-    pub(super) fn project_tree(&mut self, cx: &mut Context<Self>) -> Div {
-        let mut roots = vec![];
-        let mut signature = Vec::new();
-        let mut count = 0;
+    pub(super) fn project_tree(&self, cx: &mut Context<Self>) -> Div {
+        let mut list = div().flex().flex_col().flex_none();
         for path in self.paths() {
-            let Some(project) = self.project_info(&path) else {
-                continue;
-            };
-            let mut node = TreeItem::new(path.clone(), self.project_name(&path))
-                .folder(true)
-                .expanded(!project.collapsed);
-            signature.push((path.clone(), project.collapsed));
-            count += 1;
-            for s in self.state.sessions.iter().filter(|s| s.cwd == path) {
-                node = node.child(TreeItem::new(s.id.clone(), self.display_title(s)));
-                signature.push((s.id.clone(), false));
-                if !project.collapsed {
-                    count += 1;
+            list = list.child(self.project_row(path.clone(),cx));
+            if self.project_info(&path).is_some_and(|p| !p.collapsed) {
+                let key = (self.state.machine.clone().unwrap_or_default(),path.clone());
+                let limit = self.nav.project_limits.get(&key).copied().unwrap_or(20);
+                let mut sessions = self.state.sessions.iter().filter(|s|s.cwd == path);
+                for session in sessions.by_ref().take(limit) {
+                    list = list.child(self.session_row(session,true,cx));
+                }
+                if sessions.next().is_some() {
+                    list = list.child(Button::new(SharedString::from(format!("more-sessions:{path}")))
+                        .ghost().compact().label("加载更多").on_click(cx.listener(move |desk,_,_,cx| {
+                            desk.nav.project_limits.insert(key.clone(),limit+20);
+                            cx.notify();
+                        })));
                 }
             }
-            roots.push(node);
         }
-        if roots.is_empty() {
-            return div().py_1().child(
-                Button::new("empty-project")
-                    .ghost()
-                    .w_full()
-                    .icon(Icon::new(Glyph::FolderPlus))
-                    .label("新建项目")
-                    .on_click(cx.listener(|d, _, w, cx| d.add_project(w, cx))),
-            );
-        }
-        if self.nav.tree.is_none() {
-            let state = cx.new(|cx| TreeState::new(cx));
-            cx.subscribe(&state, |desk, _, event: &TreeEvent, cx| {
-                let (path, collapsed) = match event {
-                    TreeEvent::Collapsed(p) => (p, true),
-                    TreeEvent::Expanded(p) => (p, false),
-                };
-                if desk.project_info(path).is_some() {
-                    desk.change_project(
-                        if collapsed { "collapse" } else { "expand" },
-                        path.to_string(),
-                        None,
-                        cx,
-                    );
-                    cx.notify();
-                }
-            })
-            .detach();
-            self.nav.tree = Some(state);
-        }
-        let Some(state) = self.nav.tree.as_ref() else {
-            return div();
-        };
-        if self.nav.tree_keys != signature {
-            self.nav.tree_keys = signature;
-            state.update(cx, |tree, cx| tree.set_items(roots, cx));
-        }
-        let weak = cx.weak_entity();
-        let tree = Tree::new(state, move |ix, entry, _, _, cx| {
-            let id = entry.item().id.to_string();
-            let row = ListItem::new(("tree-row", ix));
-            let content = weak.update(cx, |desk, cx| {
-                if entry.is_root() {
-                    return desk.project_row(id, cx).into_any_element();
-                }
-                if let Some(session) = desk.state.sessions.iter().find(|s| s.id == id) {
-                    return desk.session_row(session, true, cx).into_any_element();
-                }
-                div().into_any_element()
-            });
-            row.children(content.ok())
-        });
-        div()
-            .w_full()
-            .h(px((count * 42 + 2).min(254) as f32))
-            .child(tree)
+        list
     }
     pub(super) fn paths(&self) -> Vec<String> {
         self.state.projects()
@@ -519,87 +374,13 @@ impl Desk {
         self.sync(cx);
         self.save_preferences();
     }
-    pub(super) fn project_picker(&self, cx: &mut Context<Self>) -> Div {
-        let label = self
-            .state
-            .project
-            .as_deref()
-            .map(|path| self.project_name(path))
-            .unwrap_or_else(|| "选择项目".into());
-        let trigger = Button::new("project-trigger")
-            .ghost()
-            .compact()
-            .tooltip(
-                self.state
-                    .project
-                    .clone()
-                    .unwrap_or_else(|| "选择项目".into()),
-            )
-            .child(div().max_w(px(132.)).truncate().child(label.clone()))
-            .dropdown_caret(true);
-        let mut list = div()
-            .id("project-options")
-            .w(px(280.))
-            .max_h(px(205.))
-            .overflow_y_scroll();
-        let query = self
-            .nav
-            .project_search
-            .as_ref()
-            .map(|f| f.read(cx).value().trim().to_lowercase())
-            .unwrap_or_default();
-        for path in self.paths() {
-            let name = self.project_name(&path);
-            if !name.to_lowercase().contains(&query) && !path.to_lowercase().contains(&query) {
-                continue;
-            }
-            let id = format!("workspace:{path}");
-            let selected = self.state.project.as_ref() == Some(&path);
-            let entry = ListItem::new(SharedString::from(id.clone()))
-                .confirmed(selected)
-                .child(div().truncate().child(name.clone()))
-                .on_click(cx.listener(move |desk, _, w, cx| {
-                    desk.start_project(path.clone(), cx);
-                    if let Some(field) = &desk.input {
-                        w.focus(&field.read(cx).focus.clone(), cx);
-                    }
-                }));
-            list = list.child(
-                self.tracked(div(), id, "button", name, selected)
-                    .child(entry),
-            );
-        }
-        let add = Button::new("pick-project")
-            .ghost()
-            .w_full()
-            .icon(Icon::new(Glyph::Plus))
-            .label("新建项目")
-            .on_click(cx.listener(|desk, _, w, cx| desk.add_project(w, cx)));
-        let picker = self
-            .nav_popover("projects-picker", Menu::Picker, trigger, cx)
-            .children(self.nav.project_search.as_ref().map(|f| {
-                Input::new(f)
-                    .appearance(false)
-                    .prefix(Icon::new(Glyph::Search).size(px(15.)))
-            }))
-            .child(list)
-            .child(
-                self.tracked(div(), "pick-project", "button", "新建项目", false)
-                    .child(add),
-            );
-        self.tracked(div(), "workspace-picker", "button", label, false)
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(28.))
-            .child(picker)
-    }
+
     pub(super) fn add_project(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit_nav(Edit::Add, w, cx);
     }
     pub(crate) fn new_project_button(&self, id: &'static str, cx: &Context<Self>) -> Div {
         self.tracked(div(), id, "button", "新建项目", false)
-            .flex_1()
+            .flex_none().w(px(32.))
             .child(
                 Button::new(id)
                     .ghost()

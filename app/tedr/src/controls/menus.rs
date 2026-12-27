@@ -35,6 +35,19 @@ pub(super) enum Menu {
     Photo(usize),
 }
 
+pub(super) fn effort_label(value: &str) -> &str {
+    match value {
+        "none" | "off" => "关闭",
+        "minimal" => "极轻",
+        "low" => "轻度",
+        "medium" => "中度",
+        "high" => "高度",
+        "xhigh" => "超高",
+        "max" => "最大",
+        _ => value,
+    }
+}
+
 impl Desk {
     pub(super) fn plan_enabled(&self) -> bool {
         self.state.current.as_ref().map_or(self.controls.plan, |s| {
@@ -202,9 +215,13 @@ impl Desk {
         trigger: Button,
         cx: &mut Context<Self>,
     ) -> Popover {
-        let open = self.controls.menu == Some(menu);
+        let matches_menu = move |current| current == Some(menu)
+            || (menu == Menu::Model && current == Some(Menu::Effort));
+        let open = matches_menu(self.controls.menu);
         let mut pop = Popover::new(id)
-            .anchor(if menu == Menu::Tools {
+            .anchor(if self.controls.menu == Some(Menu::Effort) {
+                Anchor::BottomRight
+            } else if menu == Menu::Tools {
                 if self.is_home() {
                     Anchor::TopLeft
                 } else {
@@ -219,14 +236,15 @@ impl Desk {
             .open(open)
             .on_open_change(cx.listener(move |desk, next: &bool, w, cx| {
                 if *next {
-                    desk.open_controls_menu(menu, w, cx);
-                } else if desk.controls.menu == Some(menu) {
+                    let first = if menu == Menu::Model && !desk.levels().is_empty() { Menu::Effort } else { menu };
+                    desk.open_controls_menu(first, w, cx);
+                } else if matches_menu(desk.controls.menu) {
                     desk.controls.menu = None;
                     cx.notify();
                 }
             }));
         if open && let Some(key) = self.composer_key() {
-            if menu == Menu::Model
+            if self.controls.menu == Some(Menu::Model)
                 && let Some(field) = self.composer_model_input()
             {
                 pop = pop.track_focus(&field.read(cx).focus_handle(cx));
@@ -242,7 +260,7 @@ impl Desk {
                 .levels()
                 .iter()
                 .position(|v| Some(v.as_str()) == self.selected_effort())
-                .unwrap_or(0);
+                .unwrap_or(usize::MAX);
         }
         if menu == Menu::Model {
             self.controls.model_cursor = 0;
@@ -326,7 +344,6 @@ impl Desk {
                 match id {
                     "agent-codex" => desk.choose_agent(Agent::Codex, w, cx),
                     "agent-pi" => desk.choose_agent(Agent::Pi, w, cx),
-                    #[cfg(feature = "automation")]
                     "agent-cursor" => desk.choose_agent(Agent::Cursor, w, cx),
                     "agent-custom" | "advanced" => desk.choose_agent(Agent::Custom, w, cx),
                     "put" => desk.attach(cx),
@@ -345,7 +362,6 @@ impl Desk {
                 for (id, agent) in [
                     ("agent-codex", Agent::Codex),
                     ("agent-pi", Agent::Pi),
-                    #[cfg(feature = "automation")]
                     ("agent-cursor", Agent::Cursor),
                 ] {
                     if !self.agent_enabled(agent.provider().unwrap_or_default()){continue;}
@@ -359,19 +375,47 @@ impl Desk {
                 }
             }
             Menu::Effort => {
-                for (i, level) in self.levels().iter().enumerate() {
-                    let value = level.clone();
-                    let id = format!("effort:{i}");
-                    let selected = self.selected_effort() == Some(level.as_str());
-                    let item = ListItem::new(SharedString::from(id.clone()))
-                        .selected(self.controls.model_cursor == i)
-                        .confirmed(selected)
-                        .child(value.clone())
-                        .on_click(cx.listener(move |desk, _, w, cx| {
-                            desk.set_option("set_thinking", value.clone(), w, cx)
+                let levels = self.levels();
+                let cursor = self.controls.model_cursor;
+                let label = levels.get(cursor).map_or("选择强度", |v| effort_label(v));
+                let model = self.model_label(self.selected_model().unwrap_or("选择模型"));
+                let link = div().id("choose-model").flex().items_center().justify_center().gap_1()
+                    .cursor_pointer().text_color(rgb(p.muted)).text_size(px(13.))
+                    .hover(|s| s.text_color(rgb(p.text)))
+                    .child(div().max_w(px(218.)).truncate().child(model.clone()))
+                    .child(Icon::new(Glyph::ChevronRight).size(px(14.)))
+                    .on_click(cx.listener(|desk, _, w, cx| desk.open_controls_menu(Menu::Model, w, cx)));
+                panel = panel.w(px(256.)).p_2().gap_2()
+                    .child(div().text_center().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0x2879ed)).child(label.to_owned()))
+                    .child(self.composer_node(link, "choose-model", "button", &model, false));
+                let mut rail = div().flex().items_center().justify_between().rounded_full().h(px(26.)).bg(rgb(0xeceef1));
+                for (i, level) in levels.iter().enumerate() {
+                    let selected = cursor == i;
+                    let dot = div().rounded_full().when(selected, |v| v.size(px(22.)).bg(rgb(0xffffff)).shadow_sm())
+                        .when(!selected, |v| v.size(px(5.)).bg(rgb(0xb5bac1)));
+                    let step = 214. / levels.len().saturating_sub(1).max(1) as f32;
+                    let edge = i == 0 || i + 1 == levels.len();
+                    let stop = div().id(("level", i)).flex().items_center().cursor_pointer()
+                        .when(i == 0, |s| s.justify_start())
+                        .when(i + 1 == levels.len(), |s| s.justify_end())
+                        .when(!edge, |s| s.justify_center())
+                        .h(px(26.)).w(px(if edge { 13. + step / 2. } else { step }))
+                        .child(div().flex().items_center().justify_center().w(px(26.)).child(dot))
+                        .on_mouse_move(cx.listener(move |d, e: &MouseMoveEvent, _, cx| {
+                            if e.pressed_button == Some(MouseButton::Left) && d.controls.model_cursor != i {
+                                d.controls.model_cursor = i;
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_up(MouseButton::Left, cx.listener(move |d, _, w, cx| {
+                            if let Some(value) = d.levels().get(i).cloned() {
+                                d.set_option("set_thinking", value, w, cx);
+                            }
                         }));
-                    panel = panel.child(self.composer_node(item, &id, "button", level, selected));
+                    rail = rail.child(self.composer_node(stop, &format!("effort:{i}"), "button", level, selected));
                 }
+                if levels.len() > 1 { panel = panel.child(rail); }
             }
             Menu::Tools => {
                 if self
@@ -548,9 +592,9 @@ impl Desk {
         if self.controls.menu == Some(Menu::Effort) {
             let i = self.controls.model_cursor;
             match e.keystroke.key.as_str() {
-                "up" => self.controls.model_cursor = i.saturating_sub(1),
-                "down" => {
-                    self.controls.model_cursor = (i + 1).min(self.levels().len().saturating_sub(1))
+                "up" | "left" => self.controls.model_cursor = i.saturating_sub(1).min(self.levels().len().saturating_sub(1)),
+                "down" | "right" => {
+                    self.controls.model_cursor = i.wrapping_add(1).min(self.levels().len().saturating_sub(1))
                 }
                 "enter" => {
                     if let Some(value) = self.levels().get(i).cloned() {

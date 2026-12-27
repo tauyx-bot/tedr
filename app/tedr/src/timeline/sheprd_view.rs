@@ -20,7 +20,8 @@ impl Desk {
             .min(data.rows.len().saturating_sub(1));
         let mut jobs = Vec::new();
         for row in data.rows.iter().skip(top.saturating_sub(8)).take(96) {
-            if !matches!(row.kind.as_ref(), "assistant" | "user")
+            if !matches!(row.kind.as_ref(), "assistant" | "user" | "plan")
+                || (matches!(row.kind.as_ref(), "user" | "plan") && !row.title.is_empty() && !row.expanded)
                 || !row.body.contains([
                     '#', '*', '_', '`', '|', '~', '$', '\\', '[', '>', '\n', '-', '+', '.', ')',
                 ])
@@ -52,7 +53,7 @@ impl Desk {
             .take(100)
         {
             if row.body == job.text
-                && row.kind.as_ref() == if job.user { "user" } else { "assistant" }
+                && (if job.user { row.kind.as_ref() == "user" } else { matches!(row.kind.as_ref(), "assistant" | "plan") })
             {
                 chat.data.feed.list.remeasure_items(i..i + 1);
             }
@@ -159,51 +160,6 @@ impl Desk {
             .child(entries)
             .child(watch)
             .vertical_scrollbar(&feed.list);
-        let questions = data
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.first && r.kind.as_ref() == "user")
-            .collect::<Vec<_>>();
-        if questions.len() > 1 {
-            let mut nav = div().absolute().right_4().top_4().flex().flex_col().gap_1();
-            let top = feed.list.logical_scroll_top().item_ix;
-            for (name, icon, prev) in [
-                ("上一个问题", gpui_component::IconName::ChevronUp, true),
-                ("下一个问题", gpui_component::IconName::ChevronDown, false),
-            ] {
-                let target = if prev {
-                    questions.iter().rfind(|(i, _)| *i < top)
-                } else {
-                    questions.iter().find(|(i, _)| *i > top)
-                };
-                if let Some((_, row)) = target {
-                    let question = row.body.chars().take(48).collect::<String>();
-                    let key = row.key;
-                    nav = nav.child(
-                        Button::new(name)
-                            .ghost()
-                            .compact()
-                            .icon(icon)
-                            .tooltip(format!("{name}：{question}"))
-                            .on_click(cx.listener(move |d, _, _, cx| {
-                                if let Some(chat) = &d.chat
-                                    && let Some(item_ix) =
-                                        chat.data.rows.iter().position(|r| r.key == key)
-                                {
-                                    chat.data.feed.hold();
-                                    chat.data.feed.list.scroll_to(ListOffset {
-                                        item_ix,
-                                        offset_in_item: px(0.),
-                                    });
-                                    cx.notify();
-                                }
-                            })),
-                    );
-                }
-            }
-            body = body.child(nav);
-        }
         if feed.away() {
             let label = if feed.waiting() {
                 "新消息"
@@ -273,16 +229,16 @@ impl Desk {
             .line_height(px(font * 1.6));
         let mut visible = row.body.clone();
         let disclosure =
-            matches!(k, "tool" | "result" | "diff") || (k == "thinking" && !row.nested);
-        if k == "process" || (disclosure && row.first) {
+            (k == "user" && !row.title.is_empty()) || matches!(k, "plan" | "tool" | "result" | "diff") || (k == "thinking" && !row.nested);
+        if matches!(k,"process"|"tools") || (disclosure && row.first) {
             body = body.child(self.disclosure(row, cx));
-            if !row.expanded || k == "process" {
+            if !row.expanded || matches!(k,"process"|"tools") {
                 visible = row.title.clone();
             }
         }
         if !disclosure || row.expanded {
             match k {
-                "process" => {}
+                "process"|"tools" => {}
                 "process-end" => {
                     let target = row.id.clone();
                     let close =
@@ -340,17 +296,17 @@ impl Desk {
                             .child(scope.plain(row.body.clone())),
                     )
                 }
-                "thinking" | "notice" => {
+                "thinking" | "notice" | "attachment" => {
                     body = body
                         .text_color(rgb(p.muted))
                         .text_size(px(13.))
                         .child(scope.plain(row.body.clone()))
                 }
                 "image" => body = body.child(self.thumbnail(row, cx)),
-                "assistant" | "user" => {
+                "assistant" | "user" | "plan" => {
                     if let Some(doc) = self.rich.get(&row.body, k == "user") {
                         let mut number = 0;
-                        body = body.child(doc.cards(Some(&scope), |_, lang, source, lines| {
+                        let cards = doc.cards(Some(&scope), |_, lang, source, lines| {
                             let key = if row.first {
                                 format!("{}:{number}", row.id)
                             } else {
@@ -358,7 +314,8 @@ impl Desk {
                             };
                             number += 1;
                             self.code_card(key, lang, source, lines, cx)
-                        }));
+                        });
+                        body = body.child(if k=="user" {cards.gap(px(2.))} else {cards});
                     } else {
                         body = body.child(scope.plain(row.body.clone()));
                     }
@@ -395,7 +352,14 @@ impl Desk {
                             .group_hover("user-bubble", |v| v.opacity(1.)),
                     ),
                 );
-            lane = lane.group("user-bubble").pt(px(26.)).child(message);
+            let previous = index.checked_sub(1).and_then(|i|chat.data.rows.get(i));
+            let spacing = match previous {
+                Some(prev) if prev.kind.as_ref()=="user" => 7.,
+                Some(prev) if matches!(prev.kind.as_ref(),"image"|"attachment") => 7.,
+                Some(prev) if prev.answer.is_some() => 0., // The answer footer supplies the gap.
+                _ => 24.,
+            };
+            lane = lane.group("user-bubble").pt(px(spacing)).child(message);
         } else if k == "assistant" {
             let mut message = Message::new()
                 .gap_1()
@@ -425,7 +389,7 @@ impl Desk {
             };
             lane = lane
                 .pt(px(above))
-                .when(row.nested, |v| v.pl(px(22.)))
+                .when(row.nested && k!="tools", |v| v.pl(px(18.)))
                 .child(body);
             if row.divider {
                 lane = lane.pb(px(6.)).border_b_1().border_color(rgb(p.border));

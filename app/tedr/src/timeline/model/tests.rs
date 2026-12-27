@@ -1,6 +1,76 @@
 use super::*;
 
 #[test]
+fn steer_keeps_previous_and_first_split_reply() {
+    let mut b=batch("");
+    let seed=b.entries.pop().unwrap();
+    for (i,kind) in ["user","assistant","tool","user","image","tool","assistant","thinking","assistant","tool","assistant","tool","assistant"].iter().enumerate() {
+        let mut e=Entry{id:format!("r{i}"),kind:kind.to_string(),text:format!("part{i}"),..seed.clone()};
+        e.turn.id="opener".into();
+        if i==1 {e.turn.phase=tedr_protocol::timeline::MessagePhase::Commentary;}
+        b.entries.push(e);
+    }
+    let mut t=Transcript::default();
+    t.apply(b);
+    assert_eq!(t.rows.iter().filter(|r|r.kind.as_ref()!="process").map(|r|r.message).collect::<Vec<_>>(),[0,1,4,3,6,8,12]);
+    assert_eq!(t.answer(t.rows.last().unwrap().answer.unwrap()),"part12");
+}
+
+#[test]
+fn implementation_prompt_folds_without_replacing_original() {
+    let text = "PLEASE IMPLEMENT THIS PLAN:\r\n# 修复滚动\r\n\r\n正文";
+    let mut b = batch(text);
+    b.entries[0].kind = "user".into();
+    let mut t = Transcript::default();
+    t.apply(b);
+    let id = t.rows[0].id.to_string();
+    assert_eq!(t.rows[0].title.as_ref(), "计划 · 修复滚动");
+    assert!(!t.rows[0].expanded);
+    t.toggle(&id);
+    assert!(t.rows[0].expanded);
+    assert_eq!(t.rows[0].body.as_ref(), text);
+}
+
+#[test]
+fn whole_turn_is_one_disclosure_after_pagination_and_settle(){
+    use tedr_protocol::timeline::{MessagePhase,TurnStatus};
+    let mut b=batch("");let template=b.entries.pop().unwrap();
+    for (n,k) in ["user","assistant","tool","assistant","tool","assistant","assistant"].iter().enumerate(){
+        let mut e=template.clone();e.id=format!("id-{n}");e.kind=k.to_string();e.text=format!("text-{n}");e.turn.id="native".into();
+        e.turn.phase=match n{1|3=>MessagePhase::Commentary,5|6=>MessagePhase::FinalAnswer,_=>MessagePhase::Unknown};
+        if n==0{e.turn.status=Some(TurnStatus::Running);}
+        if n==2{e.status=Some("failed".into());}
+        b.entries.push(e);
+    }
+    let mut t=Transcript::default();let mut earlier=batch("");earlier.entries=b.entries.drain(..3).collect();earlier.prepend=true;
+    t.apply(b);let last=t.rows.last().unwrap().key;t.apply(earlier);
+    assert_eq!(t.rows.iter().filter(|r|r.kind.as_ref()=="tools").count(),2);
+    let mut finished=batch("");let mut opener=t.messages[0].entry.clone();opener.turn.status=Some(TurnStatus::Completed);opener.turn.duration_ms=Some(86000);finished.entries=vec![opener];t.apply(finished);
+    assert_eq!(t.rows.len(),4);assert_eq!(t.rows[1].title.as_ref(),"用时 1分钟26秒");
+    assert_eq!(t.answer(t.rows.last().unwrap().answer.unwrap()),"text-5\n\ntext-6");
+    t.process("turn:native");assert_eq!(t.rows.last().unwrap().key,last);
+    assert_eq!(t.rows.iter().filter(|r|r.answer.is_some()).count(),1);
+    assert!(!t.rows.iter().any(|r|r.kind.as_ref()=="tool"));
+}
+
+#[test]
+fn process_never_overtakes_an_answer_or_new_prompt() {
+    let mut b=batch("");
+    let seed=b.entries.pop().unwrap();
+    for (i,k) in ["user","assistant","tool","approval","thinking","assistant","user","user","assistant"].into_iter().enumerate(){
+        b.entries.push(Entry{id:format!("row-{i}"),kind:k.into(),text:format!("message {i}"),..seed.clone()});
+    }
+    let mut t=Transcript::default();
+    t.apply(b);
+    assert_eq!(t.rows.iter().filter(|r|r.kind.as_ref()=="process").count(),1);
+    assert!(t.rows.iter().any(|r|r.kind.as_ref()=="approval"));
+    t.process("turn:row-0");
+    let visible=t.rows.iter().filter(|r|!matches!(r.kind.as_ref(),"process"|"process-end")).map(|r|r.message).collect::<Vec<_>>();
+    assert_eq!(visible,(0..9).collect::<Vec<_>>());
+    assert_eq!(t.rows.last().unwrap().prompt,Some(7));
+}
+
+#[test]
 fn markdown_tail_preserves_fenced_code_and_previous_identity() {
     let mut t = Transcript::default();
     let text = format!(
@@ -27,6 +97,7 @@ fn batch(text: &str) -> Batch {
         stale: false,
         reason: None,
         entries: vec![Entry {
+            turn:Default::default(),
             status: None,
             time: None,
             id: "same".into(),
@@ -35,6 +106,7 @@ fn batch(text: &str) -> Batch {
             call_id: None,
             name: None,
             image: None,
+            offset: None,
         }],
     }
 }
@@ -60,12 +132,10 @@ fn process_links_results_and_preserves_answer_target() {
     let mut data = Transcript::default();
     data.apply(turn);
     assert_eq!(data.rows.len(), 3);
-    assert_eq!(
-        data.rows[1].title.as_ref(),
-        "思考过程 · 修改 1 个文件 · 调用 1 次工具"
-    );
+    assert_eq!(data.rows[1].title.as_ref(),"查看过程");
     assert_eq!(data.rows[2].prompt, Some(0));
-    data.process("row-2");
+    data.process("turn:row-1");
+    data.process("row-3");
     assert!(!data.rows.iter().any(|r| r.id.as_ref() == "row-4"));
     data.toggle("row-3");
     assert!(
@@ -101,8 +171,10 @@ fn collapsed_summary_counts_files_once_even_when_result_arrives_first() {
     }
     let mut t = Transcript::default();
     t.apply(b);
-    assert_eq!(t.rows[0].title.as_ref(), "修改 1 个文件 · 1 项失败");
-    assert_eq!(t.rows[0].id.as_ref(), "part1");
+    assert_eq!(t.rows[0].title.as_ref(),"查看过程");
+    assert_eq!(t.rows.len(),2);
+    t.process("turn:part0");
+    assert!(t.rows.iter().any(|r|r.title.as_ref()=="修改 1 个文件 · 1 项失败"));
 }
 #[test]
 fn image_source_survives_prepend_and_counts_towards_bytes() {
@@ -173,7 +245,7 @@ fn folded_blocks_survive_refresh_and_split_without_losing_unicode() {
     let mut data = Transcript::default();
     data.apply(update);
     assert_eq!(data.rows.len(), 1);
-    data.toggle("same");
+    data.process("turn:same");
     assert!(data.rows.len() > 1);
     assert_eq!(
         data.rows
@@ -187,4 +259,33 @@ fn folded_blocks_survive_refresh_and_split_without_losing_unicode() {
     reset.reset = true;
     data.apply(reset);
     assert!(data.rows[0].expanded);
+}
+
+#[test]
+fn appended_text_equals_whole_text_and_gaps_are_noticed() {
+    let text = "# 标题\n\n第一段\n\n```rust\nlet a=1;\n```\n\n|a|b|\n|---|---|\n|1|2|\n\n结尾";
+    let append = |offset: usize, text: &str| {
+        let mut b = batch(text);
+        b.entries[0].offset = Some(offset);
+        b
+    };
+    let mut data = Transcript::default();
+    for (i, c) in text.char_indices() {
+        data.apply(append(i, &c.to_string()));
+    }
+    let mut whole = Transcript::default();
+    whole.apply(batch(text));
+    let show = |t: &Transcript| t.rows.iter().map(|r| r.body.clone()).collect::<Vec<_>>();
+    assert_eq!(show(&data), show(&whole));
+    // An overlap adds only what is new; a repeat changes nothing.
+    data.apply(append(text.len() - "结尾".len(), "结尾了"));
+    data.apply(append(0, "# 标题"));
+    assert_eq!(data.text(&data.rows[0]), format!("{text}了"));
+    assert!(!data.gap);
+    data.apply(append(text.len() + 100, "丢了一段"));
+    assert!(data.gap);
+    let mut again = batch(text);
+    again.reset = true;
+    data.apply(again);
+    assert!(!data.gap);
 }

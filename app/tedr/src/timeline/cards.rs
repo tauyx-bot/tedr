@@ -5,7 +5,6 @@ use gpui::*;
 use gpui_component::{
     Selectable as _,
     button::{Button, ButtonVariants},
-    list::ListItem,
 };
 use gpui_kit_assets::IconName;
 use std::sync::Arc;
@@ -125,21 +124,25 @@ impl Desk {
     }
     pub(super) fn disclosure(&self, r: &Row, cx: &Context<Self>) -> Div {
         let p = self.p;
-        let summary = r.kind.as_ref() == "process";
+        let summary = matches!(r.kind.as_ref(),"process"|"tools");
         let diff = r.kind.as_ref() == "diff";
+        let plan = matches!(r.kind.as_ref(), "user" | "plan");
         let (symbol, label) = match r.title.as_ref() {
+            _ if plan && r.expanded => (IconName::FileText, "收起计划".into()),
+            _ if plan => (IconName::FileText, r.title.to_string()),
+            "subagent" => (IconName::Terminal, "子任务".into()),
             _ if summary => (IconName::Terminal, r.title.to_string()),
             _ if diff => (IconName::Pencil, "修改了文件".into()),
             "Read" | "read" => (IconName::FileText, "读取了文件".into()),
             "Edit" | "edit" | "apply_patch" => (IconName::Pencil, "修改了文件".into()),
             "Search" | "search" | "grep" => (IconName::Search, "搜索了".into()),
-            "Bash" | "bash" => (IconName::Terminal, "执行了命令".into()),
+            "Bash" | "bash" | "commandExecution" | "exec_command" | "shell" => (IconName::Terminal, "命令".into()),
             "思考过程" => (IconName::Sparkles, r.title.to_string()),
             _ => (IconName::Wrench, r.title.to_string()),
         };
         let target = r.id.clone();
         let item =
-            ListItem::new(("disclosure", r.key.0)).on_click(cx.listener(move |d, _, _, cx| {
+            div().id(("disclosure",r.key.0)).cursor_pointer().flex().items_center().min_h(px(26.)).on_click(cx.listener(move |d, _, _, cx| {
                 if let Some(chat) = &mut d.chat {
                     let list = chat.data.feed.list.clone();
                     let top = list.logical_scroll_top();
@@ -156,19 +159,23 @@ impl Desk {
             }));
         let mut head = div()
             .flex()
-            .w_full()
+            .when(!summary,|v|v.w_full())
             .min_w_0()
             .items_center()
-            .gap_2()
+            .gap_1()
+            .hover(|v|v.text_color(rgb(p.text)))
+            .text_size(px(13.))
+            .line_height(px(20.))
             .text_color(rgb(p.muted))
-            .child(icon(symbol, 13.))
+            .children((r.kind.as_ref()!="process" && r.kind.as_ref()!="thinking").then(||icon(symbol,13.)))
             .child(
                 div()
-                    .flex_none()
-                    .when(r.failed, |v| v.text_color(rgb(0xba3434)))
+                    .when(!plan, |v| v.flex_none())
+                    .when(plan, |v| v.min_w_0().truncate().text_color(rgb(p.text)))
+                    .when(r.failed && !summary, |v| v.text_color(rgb(0xba3434)))
                     .child(label.clone()),
             );
-        if !summary {
+        if !summary && !plan && r.kind.as_ref()!="thinking" {
             let detail = chat_list::rows::file_name(&r.body).unwrap_or_else(|| {
                 if diff {
                     r.title.to_string()
@@ -185,21 +192,12 @@ impl Desk {
             }
             if r.failed {
                 head = head.child(div().text_color(rgb(0xba3434)).child("失败"));
-            } else if r.completed {
-                head = head.child(icon(IconName::Check, 13.).text_color(rgb(p.online)));
             }
         }
-        head = head.child(icon(
-            if r.expanded {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            },
-            12.,
-        ));
+        head=head.child(icon(if r.expanded {IconName::ChevronDown}else{IconName::ChevronRight}, 13.));
         self.tagged(
             item.child(head),
-            format!("{}:{}", if summary { "process" } else { "toggle" }, r.id),
+            format!("{}:{}", if summary { r.kind.as_ref() } else { "toggle" }, r.id),
             "button",
             label.into(),
             r.expanded,

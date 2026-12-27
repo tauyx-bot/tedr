@@ -1,5 +1,6 @@
+use crate::error::AgentError;
 use crate::platform::{ExecGroup, exec_group};
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Result, ensure};
 use serde_json::{Value as V, json};
 use std::{
     collections::HashMap,
@@ -30,7 +31,7 @@ pub struct Pipe {
 
 fn program(agent: &str) -> Result<Command> {
     ensure!(
-        matches!(agent, "codex" | "pi" | "cursor" | "cursor-cli"),
+        matches!(agent, "codex" | "pi" | "cursor"),
         "不支持的 Agent"
     );
     #[cfg(feature = "automation")]
@@ -44,16 +45,7 @@ fn program(agent: &str) -> Result<Command> {
         let (bin, args): (&str, &[&str]) = match agent {
             "codex" => ("codex", &["app-server"]),
             "pi" => ("pi", &["--mode", "rpc"]),
-            "cursor-cli" => (
-                "cursor-agent",
-                &[
-                    "--print",
-                    "--output-format",
-                    "stream-json",
-                    "--stream-partial-output",
-                ],
-            ),
-            _ => ("cursor-agent", &["acp"]),
+            _ => ("cursor-agent", &["--disable-auto-update", "acp"]),
         };
         let paths = std::env::var_os("PATH").unwrap_or_default();
         let extensions: &[&str] = if cfg!(windows) {
@@ -69,42 +61,45 @@ fn program(agent: &str) -> Result<Command> {
                     .map(move |ext| dir.join(format!("{bin}{ext}")))
             })
             .find(|p| p.is_file())
-            .ok_or_else(|| anyhow!("未找到 {bin}"))?;
+            .or_else(|| {
+                if !cfg!(windows) || bin != "cursor-agent" { return None; }
+                let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+                    .join("cursor-agent").join("cursor-agent.cmd");
+                (path.is_absolute() && path.is_file()).then_some(path)
+            })
+            .ok_or_else(|| anyhow::anyhow!("未找到 {bin}"))?;
+        #[cfg(windows)]
+        if bin == "cursor-agent" && file.ends_with("cursor-agent.cmd")
+            && let Some(mut cmd) = cursor_bundle(&file) {
+            cmd.args(args);
+            return Ok(cmd);
+        }
         let mut cmd = Command::new(file);
         cmd.args(args);
         Ok(cmd)
     }
 }
+// Match the official Windows launcher without routing JSONL through PowerShell.
+#[cfg(all(windows, not(feature = "automation")))]
+fn cursor_bundle(launcher: &Path) -> Option<Command> {
+    let root = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("cursor-agent");
+    if launcher.parent()? != root { return None; }
+    let (_, dir) = std::fs::read_dir(root.join("versions")).ok()?.flatten().filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        let (stamp, hash) = name.rsplit_once('-')?;
+        if hash.is_empty() || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {return None;}
+        let parts = stamp.split(['.', '-']).map(str::parse::<u32>).collect::<Result<Vec<_>,_>>().ok()?;
+        let dir = entry.path();
+        (matches!(parts.len(), 3 | 6) && dir.join("node.exe").is_file() && dir.join("index.js").is_file()).then_some((parts,dir))
+    }).max()?;
+    let mut cmd = Command::new(dir.join("node.exe"));
+    cmd.arg(dir.join("index.js")).env("CURSOR_INVOKED_AS", "cursor-agent.cmd");
+    Some(cmd)
+}
+
 impl Pipe {
     pub fn spawn(agent: &str, cwd: &Path) -> Result<(Self, mpsc::Receiver<V>)> {
-        Self::spawn_command(program(agent)?, cwd)
-    }
-    pub fn cli(cwd: &Path, id: &str, model: &str) -> Result<(Self, mpsc::Receiver<V>)> {
-        uuid::Uuid::parse_str(id)?;
-        let mut cmd = program("cursor-cli")?;
-        cmd.args(["--resume", id]);
-        if !model.is_empty() {
-            ensure!(
-                !model.starts_with('-')
-                    && model
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b".-_/:".contains(&b))
-            );
-            cmd.args(["--model", model]);
-        }
-        Self::spawn_command(cmd, cwd)
-    }
-    pub async fn finish_input(&self, text: &str) -> Result<()> {
-        let mut input = self
-            .input
-            .lock()
-            .await
-            .take()
-            .ok_or_else(|| anyhow!("输入已关闭"))?;
-        timeout(Duration::from_secs(5), input.write_all(text.as_bytes())).await??;
-        Ok(())
-    }
-    fn spawn_command(mut cmd: Command, cwd: &Path) -> Result<(Self, mpsc::Receiver<V>)> {
+        let mut cmd = program(agent)?;
         cmd.current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -183,10 +178,12 @@ impl Pipe {
                 .lock()
                 .await
                 .as_mut()
-                .ok_or_else(|| anyhow!("连接已关闭"))?
+                .ok_or(AgentError::Disconnected)?
                 .write_all(&bytes),
         )
-        .await??;
+        .await
+        .map_err(|_| AgentError::Timeout)?
+        .map_err(|_| AgentError::Disconnected)?;
         Ok(())
     }
     pub async fn call(&self, method: &str, mut params: V) -> Result<V> {
@@ -203,15 +200,10 @@ impl Pipe {
         self.pending.lock().unwrap().insert(key.clone(), tx);
         let result = timeout(Duration::from_secs(25), async {
             self.write(msg).await?;
-            let mut v = rx.await.map_err(|_| anyhow!("Agent 连接已断开"))?;
+            let mut v = rx.await.map_err(|_| AgentError::Disconnected)?;
             if !v["error"].is_null() || v["success"] == false {
-                bail!(
-                    "{}",
-                    v["error"]["message"]
-                        .as_str()
-                        .or(v["error"].as_str())
-                        .unwrap_or("Agent 请求失败")
-                );
+                let message = v["error"]["message"].as_str().or(v["error"].as_str());
+                return Err(AgentError::reply(message.unwrap_or("Agent 请求失败")).into());
             }
             Ok(if method.starts_with("pi:") {
                 v["data"].take()
@@ -221,7 +213,7 @@ impl Pipe {
         })
         .await;
         self.pending.lock().unwrap().remove(&key);
-        result.map_err(|_| anyhow!("{method} 请求超时"))?
+        result.map_err(|_| AgentError::Timeout)?
     }
 }
 impl Drop for Pipe {

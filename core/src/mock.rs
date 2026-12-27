@@ -7,18 +7,6 @@ fn emit(v: V) {
     io::stdout().flush().unwrap();
 }
 pub fn run() -> Result<()> {
-    let args: Vec<_> = std::env::args().collect();
-    if args.get(2).map(String::as_str) == Some("cursor-cli") {
-        anyhow::ensure!(args.get(3).map(String::as_str) == Some("--resume"));
-        let native = uuid::Uuid::parse_str(&args[4])?;
-        let input = io::read_to_string(io::stdin().lock())?;
-        if input.trim() == "reject" {
-            emit(json!({"type":"result","is_error":true,"result":"rejected"}));
-            return Ok(());
-        }
-        emit(json!({"type":"result","result":format!("{native}:{}",input.trim())}));
-        return Ok(());
-    }
     let mut native = uuid::Uuid::new_v4().to_string();
     let mut effort = "medium".to_string();
     for line in io::stdin().lock().lines() {
@@ -49,6 +37,9 @@ pub fn run() -> Result<()> {
                 if let Some(n) = p["threadId"].as_str() {
                     native = n.into();
                 }
+                if native == "slow" {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                }
                 if native == "occupied" {
                     emit(
                         json!({"id":id,"error":{"message":"thread occupied already has an active writer"}}),
@@ -64,7 +55,7 @@ pub fn run() -> Result<()> {
                 json!({"models":[{"provider":"fixture","id":"deepseek-test","name":"DeepSeek","reasoning":true}]}),
             ),
             "cursor/list_available_models" => {
-                reply(json!({"models":[{"value":"fixture","name":"Fixture Cursor"}]}))
+                reply(json!({"models":[{"value":"fixture","name":"Fixture Cursor"},{"value":"reasoner","name":"Cursor Reasoner","configOptions":[{"category":"thought_level","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}]}))
             }
             "set_thinking_level" => {
                 effort = text(&r["level"]).into();
@@ -94,9 +85,84 @@ pub fn run() -> Result<()> {
                     continue;
                 }
                 if codex {
-                    reply(json!({"turn":{"id":"t"}}));
+                    reply(json!({"turn":{"id":uuid::Uuid::new_v4().to_string()}}));
                 } else if pi {
                     reply(json!({}));
+                }
+                if msg=="turn-contract" {
+                    if codex {
+                        event("item/plan/delta",json!({"itemId":"steps","delta":"计划草稿"}));
+                        event("item/completed",json!({"item":{"type":"plan","id":"steps","text":"检查并验证"}}));
+                        for (key,phase,body) in [("first","commentary","开始检查"),("last","final_answer","校验完成")]{
+                            event("item/started",json!({"item":{"type":"agentMessage","id":key,"phase":phase}}));
+                            event("item/agentMessage/delta",json!({"itemId":key,"delta":"待校正"}));
+                            event("item/completed",json!({"item":{"type":"agentMessage","id":key,"phase":phase,"text":body}}));
+                            if key=="first"{event("item/completed",json!({"item":{"type":"commandExecution","id":"inspect","command":"检查","exitCode":1}}));}
+                        }
+                        event("turn/completed",json!({"turn":{"status":"completed"}}));
+                    }else if pi{
+                        for body in ["开始检查","校验完成"]{
+                            emit(json!({"type":"turn_start"}));
+                            emit(json!({"type":"message_start","message":{"role":"assistant"}}));
+                            emit(json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"待校正"}}));
+                            emit(json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":body}]}}));
+                            if body=="开始检查"{emit(json!({"type":"tool_execution_end","toolCallId":"inspect","toolName":"bash","isError":true}));}
+                            emit(json!({"type":"turn_end"}));
+                        }
+                        emit(json!({"type":"agent_end"}));
+                    }else{
+                        for status in ["in_progress","completed"] {
+                            event("session/update",json!({"sessionId":native,"update":{"sessionUpdate":"plan","entries":[{"content":"检查并验证","status":status}]}}));
+                        }
+                        for u in [json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"开始检查"}}),json!({"sessionUpdate":"tool_call","toolCallId":"inspect","kind":"execute","title":"检查","status":"in_progress"}),json!({"sessionUpdate":"tool_call_update","toolCallId":"inspect","status":"failed"}),json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"校验完成"}})]{event("session/update",json!({"sessionId":native,"update":u}));}
+                        reply(json!({"stopReason":"end_turn"}));
+                    }
+                    continue;
+                }
+                if msg == "mixed" {
+                    event("item/agentMessage/delta", json!({"itemId":"a","delta":"先看一下代码"}));
+                    event("item/started", json!({"item":{"type":"commandExecution","id":"c1","command":"rg foo"}}));
+                    event("item/completed", json!({"item":{"type":"commandExecution","id":"c1","command":"rg foo","status":"completed","aggregatedOutput":"hit"}}));
+                    event("item/agentMessage/delta", json!({"itemId":"b","delta":"最终答案"}));
+                    event("turn/completed", json!({"turn":{"status":"completed"}}));
+                    continue;
+                }
+                if msg == "crash" {
+                    event("item/agentMessage/delta", json!({"itemId":"a","delta":"崩溃前已经输出的内容"}));
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    std::process::exit(3);
+                }
+                if msg == "unsupported" {
+                    emit(json!({"id":920,"method":"item/tool/call","params":{"tool":"x"}}));
+                    continue;
+                }
+                if msg == "slow-answer" {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    event("session/update", json!({"sessionId":native,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"迟到"}}}));
+                    reply(json!({"stopReason":"cancelled"}));
+                    continue;
+                }
+                if msg == "blocks" {
+                    let say = |t: &str| emit(json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":t}}));
+                    say("先看");
+                    emit(json!({"type":"tool_execution_start","toolCallId":"b1","toolName":"bash"}));
+                    say("结论");
+                    emit(json!({"type":"agent_end"}));
+                    continue;
+                }
+                if msg == "parallel" {
+                    emit(json!({"id":910,"method":"item/commandExecution/requestApproval","params":{"command":"one"}}));
+                    emit(json!({"id":911,"method":"item/commandExecution/requestApproval","params":{"command":"two"}}));
+                    continue;
+                }
+                if let Some(n) = msg.strip_prefix("flood ").and_then(|n| n.parse::<u64>().ok()) {
+                    for i in 0..n {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        event("item/agentMessage/delta", json!({"itemId":"a","delta":format!("第{i}段流式文字内容，")}));
+                    }
+                    event("item/agentMessage/delta", json!({"itemId":"a","delta":"FLOOD-END"}));
+                    event("turn/completed", json!({"turn":{"status":"completed"}}));
+                    continue;
                 }
                 if msg == "hold" {
                     continue;
@@ -193,6 +259,11 @@ pub fn run() -> Result<()> {
             "turn/interrupt" => {
                 reply(json!({}));
                 event("turn/completed", json!({"turn":{"status":"interrupted"}}));
+            }
+            "" if id == 910 => {}
+            "" if r.get("error").is_some() => {
+                event("item/agentMessage/delta", json!({"itemId":"a","delta":"已跳过不支持的请求"}));
+                event("turn/completed", json!({"turn":{"status":"completed"}}));
             }
             "" if r.get("result").is_some() => {
                 if id == 901 {

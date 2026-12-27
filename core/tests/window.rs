@@ -53,7 +53,7 @@ impl Window {
         let t = w.wait(|t| t["link"] == "live")?;
         assert_eq!(
             t["width"].as_f64().unwrap() * t["scale"].as_f64().unwrap(),
-            1920.
+            if std::env::var_os("TEDR_TEST_DEFAULT_WINDOW").is_some(){1800.}else{1920.}
         );
         assert_eq!(t["scale"], 1.5);
         assert_eq!(t["theme"], "light");
@@ -119,6 +119,54 @@ impl Window {
 }
 #[test]
 #[ignore = "requires cargo build -p tedr -p tedr-core --features automation"]
+fn fast_stream_is_shown_as_it_arrives() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let _backend = spawn(root, false)?;
+    for _ in 0..100 {
+        if root.join("endpoint.json").exists() {
+            break;
+        }
+        sleep(Duration::from_millis(25));
+    }
+    let mut w = Window::new(root)?;
+    w.click("add-project")?;
+    w.call("type", &["nav-input", root.to_str().unwrap()])?;
+    w.click("edit-accept")?;
+    w.wait(|t| node(t,"nav-input").is_none() && t["nodes"].as_array().unwrap().iter().any(|n|n["id"].as_str().is_some_and(|v|v.starts_with("project:local:"))))?;
+    w.click("new-session")?;
+    w.click("model-trigger")?;
+    w.click("model-option:0")?;
+    w.wait(|t| node(t, "composer").is_some_and(|n| n["focused"] == true))?;
+    w.call("type", &["composer", "flood 600"])?;
+    w.call("key", &["Enter"])?;
+    let start = Instant::now();
+    let (mut working, mut done, mut shown) = (false, None, None);
+    while shown.is_none() || done.is_none() {
+        ensure!(start.elapsed() < Duration::from_secs(40), "not finished: {done:?} {shown:?}");
+        let t = w.call("tree", &[])?;
+        let stop = node(&t, "interrupt").is_some();
+        working |= stop;
+        if working && !stop && done.is_none() {
+            done = Some(start.elapsed());
+        }
+        if shown.is_none()
+            && t["nodes"].as_array().unwrap().iter().any(|n| {
+                n["text"].as_str().is_some_and(|s| s.contains("FLOOD-END"))
+            })
+        {
+            shown = Some(start.elapsed());
+        }
+        sleep(Duration::from_millis(20));
+    }
+    let late = shown.unwrap().saturating_sub(done.unwrap());
+    eprintln!("stream done {done:?}, shown {shown:?}");
+    ensure!(late < Duration::from_millis(500), "text trails by {late:?}");
+    w.shot("fast-stream")?;
+    Ok(())
+}
+#[test]
+#[ignore = "requires cargo build -p tedr -p tedr-core --features automation"]
 fn hidden_gpui() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -135,7 +183,16 @@ fn hidden_gpui() -> Result<()> {
     w.shot("create-project")?;
     w.call("type", &["nav-input", root.to_str().unwrap()])?;
     w.click("edit-accept")?;
-    w.wait(|t| node(t, "nav-input").is_none() && node(t, "workspace-picker").is_some())?;
+    w.wait(|t| node(t,"nav-input").is_none() && t["nodes"].as_array().unwrap().iter().any(|n|n["id"].as_str().is_some_and(|v|v.starts_with("project:local:"))))?;
+    let project=w.call("tree",&[])?["nodes"].as_array().unwrap().iter()
+        .filter_map(|n|n["id"].as_str()).find(|s|s.starts_with("project:local:")).unwrap().to_owned();
+    w.call("right-click", &[&project])?;
+    sleep(Duration::from_millis(250));
+    w.shot("project-menu")?;
+    w.call("key", &["R"])?;
+    w.wait(|t|node(t,"nav-input").is_some())?;
+    w.call("key", &["Escape"])?;
+    w.wait(|t|node(t,"nav-input").is_none())?;
     for (agent, effort) in [("codex", "effort:1"), ("pi", "effort:4")] {
         w.click("new-session")?;
         w.click("agent-trigger")?;
@@ -163,16 +220,22 @@ fn hidden_gpui() -> Result<()> {
         } else {
             w.click("model-option:0")?;
         }
-        w.click("effort-trigger")?;
+        w.click("model-trigger")?;
         w.wait(|t| node(t, effort).is_some())?;
         w.shot(&format!("effort-{agent}"))?;
         if agent == "codex" {
-            w.call("key", &["Down"])?;
+            w.call("key", &["Right"])?;
+            w.call("key", &["Right"])?;
+            w.shot("effort-preview")?;
             w.call("key", &["Enter"])?;
         } else {
             w.click(effort)?;
         }
         w.wait(|t| node(t, "effort-trigger").is_some_and(|n| n["text"] == "high"))?;
+        w.click("model-trigger")?;
+        w.click("choose-model")?;
+        w.wait(|t| node(t, "model-input").is_some())?;
+        w.call("key", &["Escape"])?;
         w.call("type", &["composer", &format!("{agent} 中文测试")])?;
         w.call("key", &["Enter"])?;
         w.wait(|t| {
@@ -192,6 +255,7 @@ fn hidden_gpui() -> Result<()> {
                 && node(t, "send").is_some()
         })?;
     }
+    w.wait(|t|t["nodes"].as_array().unwrap().iter().any(|n|n["visible"]==true && n["text"].as_str().is_some_and(|s|s.contains("模拟回复 42"))))?;
     w.shot("restored")?;
     w.call("key", &["Ctrl+K"])?;
     w.wait(|t| node(t, "nav-input").is_some())?;
@@ -203,5 +267,25 @@ fn hidden_gpui() -> Result<()> {
         node(t, "nav-input").is_none()
             && node(t, "model-trigger").is_some_and(|n| n["text"] == "Fixture Codex")
     })?;
+    w.click("new-session")?;
+    w.click("agent-trigger")?;
+    w.click("agent-cursor")?;
+    w.wait(|t|node(t,"agent-trigger").is_some_and(|n|n["text"]=="Cursor"))?;
+    w.click("model-trigger")?;
+    w.click("model-option:0")?;
+    w.wait(|t|node(t,"model-trigger").is_some_and(|n|n["text"]=="Fixture Cursor"))?;
+    w.call("type", &["composer", "Cursor 新聊天"])?;
+    w.call("hover", &["agent-trigger"])?;
+    sleep(Duration::from_millis(200));
+    w.shot("cursor-ready")?;
+    w.call("key", &["Enter"])?;
+    w.wait(|t|node(t,"send").is_some() && t["nodes"].as_array().unwrap().iter().any(|n|n["text"].as_str().is_some_and(|s|s.contains("模拟回复 42"))))?;
+    w.shot("cursor-sidebar")?;
+    drop(w);
+    w = Window::new(root)?;
+    w.wait(|t|node(t,"send").is_some() && node(t,"model-trigger").is_some_and(|n|n["text"]=="Fixture Cursor"))?;
+    w.call("type", &["composer", "turn-contract"])?;
+    w.call("key", &["Enter"])?;
+    w.wait(|t|t["nodes"].as_array().unwrap().iter().any(|n|n["text"]=="校验完成"))?;
     Ok(())
 }

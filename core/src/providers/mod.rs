@@ -8,7 +8,7 @@ pub(crate) mod cursor;
 pub(crate) mod events;
 pub(crate) mod interactions;
 mod models;
-mod pi;
+pub(crate) mod pi;
 use base64::Engine;
 use tokio::sync::mpsc;
 
@@ -19,10 +19,13 @@ pub fn items(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 pub struct Agent {
+    pub(crate) notice: cursor::ReplyNotice,
     pub init_us: u128,
     pub pipe: std::sync::Arc<Pipe>,
     pub kind: Provider,
     pub native: String,
+    /// The Agent's own record of the session, when it told us.
+    pub path: Option<std::path::PathBuf>,
     pub settings: Settings,
     pub full: bool,
     pub configs: V,
@@ -49,10 +52,12 @@ impl Agent {
             .saturating_sub(pipe.spawn_us.iter().sum());
         Ok((
             Self {
+                notice: Default::default(),
                 pipe: pipe.into(),
                 init_us,
                 kind,
                 native: String::new(),
+                path: None,
                 settings: Settings::default(),
                 full: false,
                 configs: V::Null,
@@ -99,8 +104,16 @@ impl Agent {
         };
         Ok(())
     }
-    pub async fn prompt(&mut self, message: &str, files: &[String], id: &str) -> Result<()> {
+    /// `stop` ends the wait for a slow first answer; the message itself stays sent.
+    pub async fn prompt(
+        &mut self,
+        message: &str,
+        files: &[String],
+        id: &str,
+        stop: &tokio::sync::Notify,
+    ) -> Result<()> {
         self.turn = id.into();
+        self.notice=Default::default();
         let mut input = vec![json!({"type":"text","text":message})];
         let mut images = vec![];
         for path in files {
@@ -127,7 +140,7 @@ impl Agent {
         match self.kind {
             Provider::Codex => self.send_codex(id, input).await,
             Provider::Pi => self.send_pi(message, images).await,
-            Provider::Cursor => self.send_cursor(id, input).await,
+            Provider::Cursor => self.send_cursor(id, input, stop).await,
         }
     }
     pub async fn interrupt(&self) -> Result<()> {

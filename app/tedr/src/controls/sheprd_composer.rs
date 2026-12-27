@@ -19,7 +19,7 @@ impl ComposerParts {
             .flex_col()
             .rounded(px(tedr_theme::PANEL_RADIUS))
             .shadow_sm()
-            .gap(px(12.))
+            .gap(px(5.))
             .pt(px(8.))
             .border_1()
             .border_color(rgb(theme.border))
@@ -30,7 +30,7 @@ impl ComposerParts {
                     .min_w_0()
                     .px(px(tedr_theme::INSET))
                     .pt_1()
-                    .min_h(px(52.)),
+                    .min_h(px(38.)),
             )
             .child(
                 div()

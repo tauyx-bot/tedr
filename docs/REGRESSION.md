@@ -1,5 +1,9 @@
 # Rust 回归入口
 
+`paginated_steer_mirrors_across_reads` 逐条读取脱敏 ordinal 34697/34698 和 34951/34952，比较全量与增量结果。`paginated_steer_layout` 在 1800、1920、2560 三种宽度下验证两个问题、一张缩略图、前后回复与附件相对位置。`concurrent_blocks_and_repeated_stamps`、`compaction_precedes_kept_messages`、`transport_notice_after_work_or_recovery` 和 `named_plan_replaces_and_clears_same_item` 分别覆盖 Pi 与 ACP 的特定行为。
+
+`three_protocols_preserve_turns_across_restart` 连续两次提交同文，验证跨轮工具 ID、计划快照、Pi 完整块校正及重启复读。`excludes_terminal_history_and_respects_codex_writer` 验证终端缓存不可见、不可订阅、不可发送且未删除。`plan_and_helpers` 检查双层折叠、计划正文和子任务。`whole_turn_is_one_disclosure_after_pagination_and_settle` 校验分页、折叠、正文复制及身份。`complete_turn_disclosure` 验证 3/2/2 命令组、失败日志、原生日志图片与请求正文。默认隐藏窗口 1920×1182，可设置 `TEDR_TEST_DEFAULT_WINDOW=1` 检查 1800×1170，`startup_resize` 另覆盖 2560×1334。跨协议样例不替代真实模型验证。
+
 ## 构建
 
 Windows 在根目录运行 `cargo build --release --locked`。正式版正在运行时可以用 `--target-dir target/verified` 验证独立产物，不关闭用户实例。
@@ -19,8 +23,11 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 - `history_and_follow`：S01–S05、S07、S08、S10。SQLite 预置 300 条记录，自动化版 Core 通过 IPC 注入内容增量与状态变更。
 - `selection_and_folding`：S06、S09。测试跨消息选择与复制、工具组展开及底部收起、代码展开。
 - `own_turn_and_completion`：模拟 Codex 经实际会话通道执行发送、短回复完成、长回复跟随、手动脱离和拒绝发送。
+- `fast_stream_is_shown_as_it_arrives`：每 10 ms 一段的长回复，界面显示完成不得比 Core 晚 0.5 秒。
 - `hidden_gpui`：项目创建、长模型名截断、方向键与 Enter、模型切换后编辑焦点、Pi 推理菜单、草稿恢复和 Ctrl+K 搜索。
 - `reading_and_questions`：中文 Markdown、表格、代码、错误、命令和文件审批、输入区接管、草稿和焦点恢复、单选、多选、自由回答及提交。
+
+会话恢复用例位于 [recovery](../core/tests/workflow/recovery.rs)，只经 IPC，不开窗口：消息顺序与半截回复在崩溃和重启后保留；流式文字每个字节只发一次；排队失败退回原文；并发审批逐个回答，不支持的请求回绝后继续；慢 Agent 不阻塞连接和停止；其他客户端写入的回合自动出现且不重复。原生记录解析（含 Codex 的 `.jsonl.zst`）由 `core/src/history.rs` 的单元测试覆盖。
 
 |编号|场景|
 |---|---|

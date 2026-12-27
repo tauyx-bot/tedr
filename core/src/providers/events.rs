@@ -2,15 +2,41 @@ use super::interactions::Interaction;
 use super::*;
 use crate::history;
 use tedr_protocol::Provider;
+use tedr_protocol::timeline::Entry;
 
 pub(crate) enum Event {
+    Plan {
+        item: String,
+        body: String,
+    },
+    TextItem {
+        item: String,
+        body: String,
+        phase: tedr_protocol::timeline::MessagePhase,
+    },
+    Boundary,
+    Settling(String),
+    RunResumed,
+    CompactionDone,
+    MessageStart(Option<u64>),
+    BlockEnd {
+        index: usize,
+        kind: &'static str,
+        body: String,
+    },
+    MessageEnd(Vec<(usize, &'static str, String)>),
+    BlockDelta {
+        index: usize,
+        kind: &'static str,
+        text: String,
+    },
     Ignore,
     Delta {
         kind: &'static str,
         item: String,
         text: String,
     },
-    Tool(Vec<V>),
+    Tool(Vec<Entry>),
     Interaction(Result<Option<Interaction>>),
     Usage(tedr_protocol::Usage),
     Config(V),
@@ -18,23 +44,17 @@ pub(crate) enum Event {
     Completed {
         interrupted: bool,
         error: String,
-        result: Option<String>,
     },
 }
 impl Event {
-    pub fn decode(
-        provider: Provider,
-        cli: bool,
-        raw: &V,
-        native: &str,
-        turn: &str,
-        streamed: &mut bool,
-    ) -> Self {
-        match provider {
+    pub fn decode(agent: &mut Agent, raw: &V) -> Self {
+        let (native, turn) = (&agent.native, &agent.turn);
+        match agent.kind {
             Provider::Codex => codex::event(raw, native, turn),
             Provider::Pi => pi::event(raw),
-            Provider::Cursor if cli => cursor::cli_event(raw, streamed),
-            Provider::Cursor => cursor::event(raw, native, turn),
+            Provider::Cursor => agent
+                .notice
+                .observe(&raw["params"]["update"], cursor::event(raw, native, turn)),
         }
     }
     pub(super) fn delta(thinking: bool, text: &str, item: &str) -> Self {
@@ -48,7 +68,6 @@ impl Event {
         Self::Completed {
             interrupted: false,
             error: error.into(),
-            result: None,
         }
     }
     pub(super) fn interaction(method: &str, id: &V, p: &V) -> Self {
@@ -66,26 +85,61 @@ impl Event {
         };
         let name = it["toolName"]
             .as_str()
+            .or(it["kind"].as_str())
             .or(it["title"].as_str())
             .unwrap_or(text(&it["type"]));
-        let status = if it["isError"] == true {
-            "failed"
-        } else if method == "item/started" || method == "tool_execution_start" {
-            "running"
-        } else {
-            it["status"].as_str().unwrap_or("completed")
-        };
-        let mut rows = vec![
-            json!({"id":call,"callId":call,"kind":"tool","name":name,"text":it["command"].as_str().unwrap_or(name),"status":status}),
-        ];
-        let result = it["aggregatedOutput"]
+        let status =
+            if it["isError"] == true || it["exitCode"].as_i64().is_some_and(|code| code != 0) {
+                "failed"
+            } else if matches!(
+                method,
+                "item/started" | "tool_execution_start" | "tool_execution_update"
+            ) {
+                "running"
+            } else {
+                match it["status"].as_str() {
+                    Some("inProgress" | "in_progress" | "pending") => "running",
+                    Some(status) => status,
+                    // An ACP update may carry only new content.
+                    None if method == "session/update" => "running",
+                    None => "completed",
+                }
+            };
+        let mut rows = vec![Entry {
+            id: call.into(),
+            call_id: Some(call.into()),
+            kind: "tool".into(),
+            name: Some(name.into()),
+            text: it["command"]
+                .as_str()
+                .or(it["title"].as_str())
+                .unwrap_or(name)
+                .into(),
+            status: Some(status.into()),
+            ..Default::default()
+        }];
+        let mut result = it["aggregatedOutput"]
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| history::content(&it["result"]["content"]));
+        if result.is_empty() {
+            result = history::content(&it["partialResult"]["content"]);
+        }
+        if result.is_empty() {
+            result = items(&it["content"])
+                .iter()
+                .filter_map(|part| part["content"]["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
         if !result.is_empty() {
-            rows.push(
-                json!({"kind":"result","id":format!("{call}:result"),"callId":call,"text":result}),
-            );
+            rows.push(Entry {
+                kind: "result".into(),
+                id: format!("{call}:result"),
+                call_id: Some(call.into()),
+                text: result,
+                ..Default::default()
+            });
         }
         for (i, change) in items(&it["changes"])
             .iter()
@@ -102,7 +156,14 @@ impl Event {
                 })
             });
             if let Some(body) = diff {
-                rows.push(json!({"id":format!("{call}:diff:{i}"),"kind":"diff","name":change["path"],"callId":call,"text":body}));
+                rows.push(Entry {
+                    id: format!("{call}:diff:{i}"),
+                    kind: "diff".into(),
+                    name: change["path"].as_str().map(str::to_owned),
+                    call_id: Some(call.into()),
+                    text: body,
+                    ..Default::default()
+                });
             }
         }
         Self::Tool(rows)

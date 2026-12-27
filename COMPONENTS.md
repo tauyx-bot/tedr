@@ -1,5 +1,9 @@
 # tedr 组件来源表
 
+共享回复选择在 `protocol/src/timeline/fold.rs`。GPUI 负责显示、附件位置及交互；原生消息来源筛选在 Core。模块差异以 [协议覆盖清单](docs/PROTOCOL-COVERAGE.md) 为准。
+
+轮次阅读：Codex App Server、Cursor ACP、Pi RPC 共用 Entry、TurnMeta 和 SQLite 消息表。Cursor 仅支持 ACP，不读取终端历史。`orca_turns.rs`、`orca_codex.rs`、`pi_branch.rs` 局部移植 Orca 轮次、历史及分支规则（MIT），GPUI 使用 Zeron ListState 锚点和二级工具摘要。详见 [来源](core/UPSTREAM.md) 和 [覆盖清单](docs/PROTOCOL-COVERAGE.md)。
+
 Core 内部使用共享 Rust 类型、Tokio mpsc/oneshot 和 SQLite。`providers` 负责各 Agent 的原生事件和交互编码，`runtime/models.rs` 负责模型目录和偏好。桌面 `desk.rs` 同步状态，`sidebar/` 与 `controls/` 按功能持有 GPUI 视图。未新增运行时或 crate。
 
 DSH Web `e018ed8b99` 的 InputBar、ModelSelect、ApprovalPanel、QuestionComposer 为布局和交互参考。使用 gpui-component Theme、Popover、SearchableVec、ListItem 及表单控件；审批使用共享 Approval 类型和既有 Sheprd Diff。未引入 Web 运行时。

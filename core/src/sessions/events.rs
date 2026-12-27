@@ -11,9 +11,45 @@ impl Live {
         let agent = self.agent.as_ref().ok_or_else(|| anyhow!("连接不可用"))?;
         ask.respond(agent, answer, selected).await?;
         self.clear_ask();
+        if let Some(next) = self.waiting.pop_front() {
+            return self.present(core, next).await;
+        }
         self.row.view.status = SessionStatus::Working;
         self.publish(core);
         Ok(())
+    }
+    async fn present(&mut self, core: &Core, mut ask: Interaction) -> Result<()> {
+        if let Some(a) = ask.approval.as_mut()
+            && a.cwd.is_empty()
+        {
+            a.cwd = self.row.view.cwd.clone();
+        }
+        self.row.view.questionnaire = ask.questionnaire.clone();
+        self.row.view.approval = ask.approval.clone();
+        self.row.view.actions = ask.actions.clone();
+        let entry = json!({"id":format!("ask:{}",ask.token),"kind":ask.kind,"text":if ask.title.is_empty(){"需要确认"}else{&ask.title}});
+        self.ask = Some(ask);
+        self.row.view.status = SessionStatus::Blocked;
+        self.publish(core);
+        self.record(core, entry, None).await
+    }
+    /// Tells the Agent that nobody will answer, so it does not wait forever.
+    async fn refuse(&mut self, core: &Core, v: &V, why: &str) -> Result<()> {
+        let reply = if v["type"] == "extension_ui_request" {
+            json!({"type":"extension_ui_response","id":v["id"],"cancelled":true})
+        } else {
+            json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"not supported by tedr"}})
+        };
+        let agent = self.agent.as_ref().ok_or(AgentError::Disconnected)?;
+        agent.pipe.write(reply).await?;
+        let name = v["method"].as_str().unwrap_or_default();
+        let text = format!("未处理 Agent 的请求 {name}：{why}");
+        self.record(
+            core,
+            json!({"id":Uuid::new_v4().to_string(),"kind":"error","text":text}),
+            None,
+        )
+        .await
     }
     pub(super) fn clear_ask(&mut self) {
         self.ask = None;
@@ -25,14 +61,21 @@ impl Live {
         if self.turn.is_empty() {
             return Ok(());
         }
-        if self.cli.take().is_some() {
-            self.generation += 1;
-        }
-        let pending = self.partial.drain(..).map(|v| json!(v)).collect::<Vec<_>>();
-        if !pending.is_empty() {
-            core.db.upsert(self.id(), pending).await?;
-        }
+        self.settle(core).await?;
+        use tedr_protocol::timeline::TurnStatus;
+        self.close_turn(
+            core,
+            if !error.is_empty() {
+                TurnStatus::Failed
+            } else if self.stopped {
+                TurnStatus::Interrupted
+            } else {
+                TurnStatus::Completed
+            },
+        )
+        .await?;
         self.turn.clear();
+        self.waiting.clear();
         self.clear_ask();
         self.last = Instant::now();
         self.row.view.status = if error.is_empty() {
@@ -53,55 +96,107 @@ impl Live {
         self.save(core).await?;
         self.next(core).await
     }
-    pub(super) async fn event(&mut self, core: &Arc<Core>, v: V) -> Result<()> {
-        let provider = self.kind().parse().map_err(|_| anyhow!("未知 Agent"))?;
-        let native_turn = self
+    fn check_idle(&mut self, core: &Arc<Core>) -> Result<()> {
+        if self.turn.is_empty() || self.stream.settling.is_none() {
+            return Ok(());
+        }
+        let pipe = self
             .agent
             .as_ref()
-            .map_or(self.turn.as_str(), |a| a.turn.as_str());
-        match Event::decode(
-            provider,
-            self.row.cli == Some(true),
-            &v,
-            &self.row.native,
-            native_turn,
-            &mut self.streamed,
-        ) {
-            Event::Ignore => {}
-            Event::Interaction(request) => {
-                let Some(mut ask) = request? else {
-                    return Ok(());
-                };
-                ensure!(self.ask.is_none(), "有多个待回答请求");
-                if let Some(a) = ask.approval.as_mut()
-                    && a.cwd.is_empty()
-                {
-                    a.cwd = self.row.view.cwd.clone();
-                }
-                self.row.view.questionnaire = ask.questionnaire.clone();
-                self.row.view.approval = ask.approval.clone();
-                self.row.view.actions = ask.actions.clone();
-                let entry = json!({"id":format!("ask:{}",ask.token),"kind":ask.kind,"text":if ask.title.is_empty(){"需要确认"}else{&ask.title}});
-                self.ask = Some(ask);
-                self.row.view.status = SessionStatus::Blocked;
-                self.publish(core);
-                self.record(core, entry, None).await?;
+            .ok_or(AgentError::Disconnected)?
+            .pipe
+            .clone();
+        self.stream.revision += 1;
+        let revision = self.stream.revision;
+        let generation = self.generation;
+        let slot = core.slot(self.id())?;
+        let core = Arc::downgrade(core);
+        tokio::spawn(async move {
+            let idle = Agent::pi_idle(&pipe).await;
+            let Some(core) = core.upgrade() else { return };
+            let mut session = slot.lock().await;
+            if session.generation != generation || session.stream.revision != revision {
+                return;
             }
-            Event::Completed {
-                interrupted,
-                error,
-                result,
-            } => {
+            match idle {
+                Ok(true) => {
+                    if let Some(error) = session.stream.settling.take() {
+                        if let Err(e) = session.finish(&core, &error).await {
+                            session.fail(&core, &e).await;
+                        }
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => session.fail(&core, &e).await,
+            }
+        });
+        Ok(())
+    }
+    pub(super) async fn event(&mut self, core: &Arc<Core>, v: V) -> Result<()> {
+        let Some(agent) = self.agent.as_mut() else {
+            return Ok(());
+        };
+        let event = Event::decode(agent, &v);
+        if !matches!(
+            event,
+            Event::Delta { .. } | Event::BlockDelta { .. } | Event::Ignore
+        ) {
+            self.flush(core);
+        }
+        match event {
+            Event::TextItem { item, body, phase } => {
+                self.complete_text(core, "assistant", item, body, phase)
+                    .await?
+            }
+            Event::Plan { item, body } => {
+                self.complete_text(core, "plan", item, body, Default::default())
+                    .await?
+            }
+            Event::Boundary => self.stream.open = None,
+            Event::Settling(error) => {
+                self.stream.settling = Some(error);
+                self.check_idle(core)?;
+            }
+            Event::RunResumed => {
+                self.stream.revision += 1;
+                self.stream.open = None;
+            }
+            Event::CompactionDone => self.check_idle(core)?,
+            Event::MessageStart(timestamp) => {
+                self.stream.open = None;
+                self.stream.messages.start(timestamp, self.generation);
+            }
+            Event::BlockEnd { index, kind, body } => {
+                let item = self.stream.messages.key(self.generation, index, kind);
+                self.complete_text(core, kind, item, body, Default::default())
+                    .await?;
+            }
+            Event::BlockDelta { index, kind, text } => {
+                if !self.turn.is_empty() && !text.is_empty() {
+                    let item = self.stream.messages.key(self.generation, index, kind);
+                    self.delta(core, kind, item, &text).await?;
+                }
+            }
+            Event::MessageEnd(blocks) => {
+                for (index, kind, body) in blocks {
+                    let item = self.stream.messages.key(self.generation, index, kind);
+                    self.complete_text(core, kind, item, body, Default::default())
+                        .await?;
+                }
+                self.stream.messages.end();
+                self.stream.open = None;
+            }
+            Event::Ignore => {}
+            Event::Interaction(request) => match request {
+                Ok(None) => {}
+                Ok(Some(ask)) if self.ask.is_none() => self.present(core, ask).await?,
+                Ok(Some(ask)) if self.waiting.len() < 32 => self.waiting.push_back(ask),
+                Ok(Some(_)) => self.refuse(core, &v, "等待回答的请求过多").await?,
+                Err(e) => self.refuse(core, &v, &e.to_string()).await?,
+            },
+            Event::Completed { interrupted, error } => {
                 if self.turn.is_empty() {
                     return Ok(());
-                }
-                if let Some(text) = result {
-                    self.record(
-                        core,
-                        json!({"kind":"assistant","id":format!("{}:result",self.turn),"text":text}),
-                        None,
-                    )
-                    .await?;
                 }
                 if interrupted {
                     self.stopped = true;
@@ -128,39 +223,16 @@ impl Live {
                     .await?
             }
             Event::Tool(rows) => {
-                core.db.upsert(self.id(), rows.clone()).await?;
-                self.timeline(core, rows, None);
+                self.tools(core, rows).await?;
             }
             Event::Delta {
                 kind,
                 item,
                 text: delta,
             } => {
-                if delta.is_empty() || self.turn.is_empty() {
-                    return Ok(());
+                if !delta.is_empty() && !self.turn.is_empty() {
+                    self.delta(core, kind, item, &delta).await?;
                 }
-                let id = format!("{}:{kind}:{item}", self.turn);
-                let index = self
-                    .partial
-                    .iter()
-                    .position(|entry| entry.id == id)
-                    .unwrap_or_else(|| {
-                        self.partial.push(tedr_protocol::timeline::Entry {
-                            id,
-                            kind: kind.into(),
-                            text: String::new(),
-                            name: None,
-                            status: None,
-                            time: None,
-                            call_id: None,
-                            image: None,
-                        });
-                        self.partial.len() - 1
-                    });
-                let row = &mut self.partial[index];
-                row.text.push_str(&delta);
-                let output = json!(row);
-                self.timeline(core, vec![output], None);
             }
         }
         Ok(())

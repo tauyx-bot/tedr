@@ -8,7 +8,6 @@ pub struct Record {
     pub view: Session,
     pub native: String,
     pub path: Option<PathBuf>,
-    pub cli: Option<bool>,
     #[cfg(feature = "automation")]
     #[serde(rename = "spawnUs")]
     pub spawn_us: Option<[u128; 3]>,
@@ -25,7 +24,6 @@ impl Record {
         Self {
             native: native.into(),
             path: record["path"].as_str().map(PathBuf::from),
-            cli: record["cli"].as_bool(),
             view: Session {
                 machine_id: "local".into(),
                 id: key(agent, native),

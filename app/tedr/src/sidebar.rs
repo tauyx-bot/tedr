@@ -1,12 +1,12 @@
 mod machines;
+mod context;
 mod projects;
 mod search;
 mod sessions;
 mod settings;
 use super::*;
-use gpui::prelude::FluentBuilder;
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{
     Icon,
     button::{Button, ButtonVariants},
@@ -14,8 +14,6 @@ use gpui_component::{
 use gpui_component::{
     list::ListItem,
     popover::Popover,
-    sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
-    tree::{Tree, TreeEvent, TreeItem, TreeState},
 };
 use gpui_kit_assets::IconName as Glyph;
 use tedr_protocol::drafts::Project;
@@ -31,17 +29,8 @@ impl Desk {
         Popover::new(id)
             .trigger(trigger)
             .open(self.nav.menu == which)
-            .on_open_change(cx.listener(move |desk, open: &bool, w, cx| {
+            .on_open_change(cx.listener(move |desk, open: &bool, _, cx| {
                 if *open {
-                    if which == Menu::Picker {
-                        let field = cx.new(|cx| InputState::new(w, cx).placeholder("搜索项目"));
-                        field.update(cx, |input, cx| input.focus(w, cx));
-                        cx.subscribe(&field, |_, _, _: &gpui_component::input::InputEvent, cx| {
-                            cx.notify()
-                        })
-                        .detach();
-                        desk.nav.project_search = Some(field);
-                    }
                     desk.nav.menu = which.clone();
                 } else if desk.nav.menu == which {
                     desk.nav.menu = Menu::None;
@@ -49,13 +38,32 @@ impl Desk {
                 cx.notify();
             }))
     }
+    fn section_toggle(&self, projects: bool, cx: &Context<Self>) -> Div {
+        let (id, label, closed) = if projects {
+            ("toggle-projects", "项目", self.nav.projects_closed)
+        } else {
+            ("toggle-recent", "最近", self.nav.recent_closed)
+        };
+        self.tracked(div(), id, "button", label, !closed).flex_1().child(
+            div().id(id).flex().items_center().gap_1().h(px(32.)).pl_2().cursor_pointer()
+                .text_color(rgb(0x89898d)).hover(|s| s.text_color(rgb(0x535357)))
+                .child(label).child(icon(if closed {"chevron-right"} else {"chevron-down"}, 13., 0x89898d))
+                .on_click(cx.listener(move |desk, _, _, cx| {
+                    if projects { desk.nav.projects_closed = !closed; }
+                    else { desk.nav.recent_closed = !closed; }
+                    cx.notify();
+                })),
+        )
+    }
     pub(super) fn sidebar(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.p;
         let machine = self.machine_name();
         let trigger = Button::new("machine-trigger")
             .ghost()
             .w_full()
-            .label(machine.clone())
+            .compact()
+            .tooltip(machine.clone())
+            .child(div().min_w_0().truncate().child(machine.clone()))
             .dropdown_caret(true);
         let mut picker = self
             .nav_popover("machines", Menu::Machines, trigger, cx)
@@ -104,121 +112,27 @@ impl Desk {
             );
         }
         picker = picker.child(options);
-        let mut nav = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(18.))
-                            .child("tedr"),
-                    )
-                    .child(self.nav_icon("sidebar-toggle", "panel-left", "收起侧栏", cx)),
-            )
-            .child(
-                self.tracked(div(), "machine-trigger", "button", machine, false)
-                    .flex()
-                    .child(picker),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .w_full()
-                    .child(
-                        self.tracked(div(), "new-session", "button", "新建会话", false)
-                            .flex_1()
-                            .child(
-                                Button::new("new-session")
-                                    .ghost()
-                                    .w_full()
-                                    .h(px(32.))
-                                    .icon(Icon::new(Glyph::SquarePen).size(px(18.)))
-                                    .tooltip("新建会话")
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        let path = this
-                                            .state
-                                            .current
-                                            .as_ref()
-                                            .map(|s| s.cwd.clone())
-                                            .filter(|s| !s.is_empty())
-                                            .or_else(|| this.state.project.clone());
-                                        this.new_page(path, w, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        self.tracked(div(), "workspace-search", "button", "搜索会话", false)
-                            .flex_1()
-                            .child(
-                                Button::new("workspace-search")
-                                    .ghost()
-                                    .w_full()
-                                    .h(px(32.))
-                                    .icon(Icon::new(Glyph::Search).size(px(18.)))
-                                    .tooltip("搜索会话  Ctrl+K")
-                                    .on_click(cx.listener(|desk, _, w, cx| {
-                                        desk.edit_nav(Edit::Search, w, cx)
-                                    })),
-                            ),
-                    )
-                    .child(self.new_project_button("add-project", cx)),
-            )
-            .child(
-                div()
-                    .mt_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_color(rgb(p.muted))
-                    .h(px(28.))
-                    .child("项目")
-                    .when(self.is_home(), |line| line.child(self.project_picker(cx))),
-            );
-        if let Some((Edit::Project(_) | Edit::Session(_), field)) = &self.nav.edit {
-            let edit = self
-                .tracked(
-                    div(),
-                    "nav-input",
-                    "textbox",
-                    field.read(cx).value().to_string(),
-                    false,
-                )
-                .flex()
-                .items_center()
-                .child(div().flex_1().min_w_0().child(Input::new(field)))
-                .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
-                    if this
-                        .nav
-                        .edit
-                        .as_ref()
-                        .is_some_and(|(_, field)| field.read(cx).is_composing())
-                    {
-                        return;
-                    }
-                    match e.keystroke.key.as_str() {
-                        "enter" => this.finish_nav(cx),
-                        "escape" => {
-                            this.nav.edit = None;
-                            cx.notify();
-                        }
-                        _ => return,
-                    }
-                    w.prevent_default();
-                    cx.stop_propagation();
-                }));
-            nav = nav.child(
-                edit.child(self.nav_icon("edit-accept", "check", "保存", cx))
-                    .child(self.nav_icon("edit-cancel", "x", "关闭", cx)),
-            );
+        let mut nav = div().flex().flex_col().w_full().gap_1()
+            .child(div().flex().items_center().h(px(40.)).gap_1()
+                .child(div().pl(px(8.)).text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("tedr"))
+                .child(self.tracked(div(),"machine-trigger","button",machine,false)
+                    .flex().flex_1().min_w_0().overflow_hidden().child(picker))
+                .child(self.tracked(div(), "workspace-search", "button", "搜索会话", false)
+                    .child(Button::new("workspace-search").ghost().compact()
+                        .icon(Icon::new(Glyph::Search).size(px(16.))).tooltip("搜索会话  Ctrl+K")
+                        .on_click(cx.listener(|desk, _, w, cx| desk.edit_nav(Edit::Search, w, cx)))))
+                .child(self.nav_icon("sidebar-toggle", "panel-left", "收起侧栏", cx)))
+            .child(self.tracked(div(), "new-session", "button", "新聊天", false)
+                .child(div().id("new-session").cursor_pointer().flex().items_center().gap_2().px_2()
+                    .h(px(32.)).rounded(px(10.)).hover(|s|s.bg(rgb(0xeeeeef)))
+                    .child(Icon::new(Glyph::SquarePen).size(px(15.))).child("新聊天")
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        let path = this.state.current.as_ref().map(|s|s.cwd.clone())
+                            .filter(|s|!s.is_empty()).or_else(||this.state.project.clone());
+                        this.new_page(path,w,cx);
+                    }))));
+        if matches!(self.nav.edit, Some((Edit::Project(_), _))) {
+            nav = nav.child(self.rename_editor(cx));
         }
         if let Some(error) = &self.nav.error {
             nav = nav.child(gpui_component::alert::Alert::error(
@@ -226,121 +140,38 @@ impl Desk {
                 error.clone(),
             ));
         }
-        let list = self.project_tree(cx);
-        nav = nav.child(list).child(
-            div()
-                .text_color(rgb(p.muted))
-                .text_size(px(12.))
-                .child("最近"),
-        );
-        let mut recent = SidebarMenu::new();
+        let mut recent = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px_1()
+            .child(div().flex().flex_none().items_center().mt_3()
+                .child(self.section_toggle(true,cx)).child(self.new_project_button("add-project",cx)));
+        if !self.nav.projects_closed { recent = recent.child(self.project_tree(cx)); }
+        recent = recent.child(div().flex().flex_none().mt_3().child(self.section_toggle(false,cx)));
+        if !self.nav.recent_closed {
         let machine = self.state.machine.clone().unwrap_or_default();
         let matches = self.state.sessions.iter().collect::<Vec<_>>();
         let cursor = self.nav.recent_cursor.get(&machine);
         let limit = recent_limit(&matches, cursor);
         for s in matches.iter().take(limit) {
-            let mid = s.machine_id.clone();
-            let id = s.id.clone();
-            let title = self.display_title(s);
-            let key = format!("session:{mid}:{id}");
-            let selected = !self.nav.from_tree
-                && self
-                    .state
-                    .current
-                    .as_ref()
-                    .is_some_and(|v| v.id == id && v.machine_id == mid);
-            let (right, color) = self.session_marker(s);
-            let right = right.to_owned();
-            #[cfg(feature = "automation")]
-            let layout = self.layout.clone();
-            recent = recent.child(
-                SidebarMenuItem::new(title.clone())
-                    .id(SharedString::from(key.clone()))
-                    .active(selected)
-                    .icon(Icon::default().path(crate::agent_icon(&s.agent)))
-                    .suffix(move |_, _| {
-                        let suffix = div()
-                            .relative()
-                            .size(px(16.))
-                            .text_size(px(11.))
-                            .text_color(rgb(color))
-                            .child(right.clone());
-                        #[cfg(feature = "automation")]
-                        if let Some(layout) = &layout {
-                            return suffix.child(layout.probe(
-                                key.clone(),
-                                "button",
-                                title.clone(),
-                                selected,
-                            ));
-                        }
-                        suffix
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.nav.from_tree = false;
-                        if let Some(tree) = &this.nav.tree {
-                            tree.update(cx, |t, cx| t.set_selected_index(None, cx));
-                        }
-                        this.nav.home = false;
-                        this.nav.pending = None;
-                        this.nav.menu = Menu::None;
-                        this.state.choose(&mid, Some(&id), None);
-                        this.sync(cx);
-                        this.save_preferences();
-                    })),
-            );
+            recent = recent.child(self.session_row(s,false,cx));
         }
         if matches.len() > limit {
             let next = matches[(limit + 20).min(matches.len()) - 1];
             let end = (next.updated_at, next.id.clone());
-            #[cfg(feature = "automation")]
-            let layout = self.layout.clone();
-            recent = recent.child(
-                SidebarMenuItem::new("加载更多")
-                    .id("recent-more")
-                    .icon(Icon::new(Glyph::ChevronDown))
-                    .suffix(move |_, _| {
-                        let slot = div().relative().size(px(20.));
-                        #[cfg(feature = "automation")]
-                        if let Some(layout) = &layout {
-                            return slot.child(layout.probe(
-                                "recent-more".into(),
-                                "button",
-                                "加载更多".into(),
-                                false,
-                            ));
-                        }
-                        slot
-                    })
-                    .on_click(cx.listener(move |desk, _, _, cx| {
-                        desk.nav.recent_cursor.insert(machine.clone(), end.clone());
-                        cx.notify();
-                    })),
-            );
+            recent = recent.child(self.tracked(div(),"recent-more","button","加载更多",false).flex_none()
+                .child(Button::new("recent-more").ghost().label("加载更多").on_click(cx.listener(move |desk,_,_,cx| {
+                    desk.nav.recent_cursor.insert(machine.clone(),end.clone());
+                    cx.notify();
+                }))));
         }
-        let nav = self
-            .tracked(div(), "nav", "navigation", "", false)
-            .text_size(px(14.))
-            .bg(rgb(self.p.sidebar))
-            .relative()
-            .w(px(ui::SIDEBAR))
-            .flex_none()
-            .h_full()
-            .child(
-                Sidebar::new("navigation")
-                    .w(px(ui::SIDEBAR))
-                    .header(nav)
-                    .child(recent)
-                    .footer(
-                        self.tracked(div(), "settings", "button", "设置", false)
-                            .child(
-                                    Button::new("settings-trigger")
-                                        .ghost()
-                                        .icon(Icon::new(Glyph::Settings2))
-                                        .label("设置").on_click(cx.listener(|d,_,_,cx|d.open_settings(0,cx))),
-                            ),
-                    ),
-            );
+        }
+        let nav = self.tracked(div(),"nav","navigation","",false)
+            .flex().flex_col().text_size(px(14.)).text_color(rgb(0x535357)).bg(rgb(0xf9f9f9))
+            .relative().w(px(ui::SIDEBAR)).flex_none().h_full()
+            .child(div().px_1().pt_2().flex_none().child(nav))
+            .child(recent.child(div().flex_none().h(px(48.))))
+            .child(div().flex().flex_none().justify_start().p_2().bg(rgb(0xf9f9f9))
+                .child(self.tracked(div(),"settings","button","设置",false).size(px(32.))
+                    .child(Button::new("settings-trigger").ghost().size(px(32.)).icon(Icon::new(Glyph::Settings2).size(px(17.)))
+                    .tooltip("设置").on_click(cx.listener(|d,_,_,cx|d.open_settings(0,cx))))));
         nav
     }
 }
@@ -351,8 +182,6 @@ pub(super) enum Menu {
     None,
     Machines,
     ProjectMachine,
-    Picker,
-    Project(String),
 }
 #[derive(Clone)]
 pub(super) enum Edit {
@@ -365,39 +194,39 @@ pub(super) struct Navigation {
     search_cursor: usize,
     search_scroll: ScrollHandle,
     from_tree: bool,
-    tree: Option<Entity<TreeState>>,
-    tree_keys: Vec<(String, bool)>,
+    projects_closed: bool,
+    recent_closed: bool,
     pub home: bool,
     pub collapsed: bool,
     pub menu: Menu,
     pub pending: Option<DraftKey>,
     pub titles: Vec<(String, String, String)>,
     recent_cursor: HashMap<String, (i64, String)>,
+    project_limits: HashMap<DraftKey, usize>,
     pub error: Option<String>,
     directories: Vec<String>,
     project_name: Option<Entity<InputState>>,
-    project_search: Option<Entity<InputState>>,
     pub edit: Option<(Edit, Entity<InputState>)>,
     filter: Option<&'static str>,
 }
 impl Default for Navigation {
     fn default() -> Self {
         Self {
-            tree: None,
             search_cursor: 0,
             search_scroll: ScrollHandle::new(),
             from_tree: false,
-            tree_keys: vec![],
+            projects_closed: false,
+            recent_closed: false,
             home: true,
             collapsed: false,
             menu: Menu::None,
             pending: None,
             titles: vec![],
             recent_cursor: HashMap::new(),
+            project_limits: HashMap::new(),
             error: None,
             directories: vec![],
             project_name: None,
-            project_search: None,
             edit: None,
             filter: None,
         }
@@ -438,6 +267,43 @@ fn basename(path: &str) -> String {
 }
 
 impl Desk {
+    pub(super) fn rename_editor(&self, cx: &mut Context<Self>) -> Div {
+        let Some((_, field)) = &self.nav.edit else {return div()};
+            let edit = self
+                .tracked(
+                    div(),
+                    "nav-input",
+                    "textbox",
+                    field.read(cx).value().to_string(),
+                    false,
+                )
+                .flex()
+                .items_center()
+                .child(div().flex_1().min_w_0().child(Input::new(field)))
+                .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
+                    if this
+                        .nav
+                        .edit
+                        .as_ref()
+                        .is_some_and(|(_, field)| field.read(cx).is_composing())
+                    {
+                        return;
+                    }
+                    match e.keystroke.key.as_str() {
+                        "enter" => this.finish_nav(cx),
+                        "escape" => {
+                            this.nav.edit = None;
+                            cx.notify();
+                        }
+                        _ => return,
+                    }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }));
+            edit.flex_1().min_w_0().max_w(px(520.))
+                .child(self.nav_icon("edit-accept", "check", "保存", cx))
+                .child(self.nav_icon("edit-cancel", "x", "关闭", cx))
+    }
     pub(super) fn edit_nav(&mut self, mode: Edit, w: &mut Window, cx: &mut Context<Self>) {
         let (hint, text) = match &mode {
             Edit::Search => ("搜索会话", String::new()),
@@ -457,7 +323,7 @@ impl Desk {
             self.nav.search_cursor = 0;
             self.nav.filter = None;
             self.nav.search_scroll = ScrollHandle::new();
-        } else {
+        } else if !matches!(mode, Edit::Session(_)) {
             self.nav.collapsed = false;
         }
         let input = cx.new(|cx| InputState::new(w, cx).placeholder(hint).default_value(text));

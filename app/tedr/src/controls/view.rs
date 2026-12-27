@@ -39,8 +39,8 @@ impl Desk {
                 "run-submit" => desk.start_home(cx),
                 "send" => desk.send_draft(cx),
                 "put" => desk.attach(cx),
-                "interrupt" => desk.interrupt(false, cx),
-                "interrupt-confirm" => desk.interrupt(true, cx),
+                "interrupt" => desk.interrupt(false, w, cx),
+                "interrupt-confirm" => desk.interrupt(true, w, cx),
                 "interrupt-cancel" => {
                     desk.controls.confirm = None;
                     cx.notify();

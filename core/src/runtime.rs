@@ -3,7 +3,7 @@ mod projects;
 use crate::{
     history,
     providers::{Agent, items, text},
-    sessions::Live,
+    sessions::{Live, Slot},
     storage::Store,
 };
 use anyhow::{Result, bail, ensure};
@@ -38,12 +38,14 @@ struct Book {
     projects: Vec<tedr_protocol::drafts::Project>,
     sessions: HashMap<String, Record>,
     catalogs: HashMap<String, Cached>,
-    live: HashMap<String, Arc<Mutex<Live>>>,
+    live: HashMap<String, Arc<Slot>>,
     readers: HashMap<String, usize>,
     probes: HashSet<String>,
 }
 pub struct Core {
     pub shutdown:tokio::sync::Notify,
+    /// A viewer connected: look for sessions made elsewhere now.
+    pub(crate) look: tokio::sync::Notify,
     pub fleet: crate::machines::Fleet,
     pub db: Store,
     pub root: PathBuf,
@@ -62,7 +64,13 @@ impl Core {
             book.projects = serde_json::from_value(projects)?;
         }
         for row in db.list("sessions").await? {
+            if !Self::supported_history(&row) { continue; }
             let row = Record::from_history(&row).disconnected();
+            // Older builds listed Pi records under a path Pi itself never reports.
+            if row.view.agent == "pi" && PathBuf::from_iter(Path::new(&row.native).components()).to_str() != Some(&row.native) {
+                db.forget(&row.view.id).await?;
+                continue;
+            }
             book.sessions.insert(row.view.id.clone(), row);
         }
         for stored in db.list("catalogs").await? {
@@ -73,6 +81,7 @@ impl Core {
         }
         let core = Arc::new(Self {
             shutdown:Default::default(),
+            look: Default::default(),
             fleet: Default::default(),
             db,
             root,
@@ -82,12 +91,27 @@ impl Core {
             project_lock: Mutex::new(()),
             model_lock: Mutex::new(()),
         });
-        let this = core.clone();
+        let weak = Arc::downgrade(&core);
         tokio::spawn(async move {
-            let rows = tokio::task::spawn_blocking(move || history::discover(&home))
-                .await
-                .unwrap_or_default();
-            this.index(rows).await;
+            let mut seen = HashMap::new();
+            loop {
+                let home = home.clone();
+                let found = tokio::task::spawn_blocking(move || {
+                    let rows = history::discover(&home, &mut seen);
+                    (rows, seen)
+                })
+                .await;
+                let Some(core) = weak.upgrade() else { break };
+                let Ok((rows, next)) = found else { break };
+                seen = next;
+                core.index(rows).await;
+                loop {
+                    let wait = tokio::time::timeout(Duration::from_secs(30), core.look.notified());
+                    if wait.await.is_ok() || core.tx.receiver_count() > 0 {
+                        break;
+                    }
+                }
+            }
         });
         let weak = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -99,11 +123,32 @@ impl Core {
         });
         Ok(core)
     }
+    fn supported_history(row: &V) -> bool {
+        if row["agent"] != "cursor" { return true; }
+        if let Some(path) = row["path"].as_str() {
+            return Path::new(path).ancestors().any(|d| d.file_name().is_some_and(|s| s == "acp-sessions"));
+        }
+        row["cli"] != true
+    }
     pub async fn index(&self, rows: Vec<V>) {
         let mut changed = vec![];
         for record in rows {
+            if !Self::supported_history(&record) { continue; }
             let mut row = Record::from_history(&record);
             let id = row.view.id.clone();
+            let open = self.state.read().unwrap().live.get(&id).cloned();
+            if let Some(slot) = open {
+                let learned = slot.try_lock().ok().and_then(|mut s| {
+                    let row = s.learn(&row)?;
+                    self.state.write().unwrap().sessions.insert(id.clone(), row.clone());
+                    Some(row)
+                });
+                if let Some(row) = learned {
+                    let _ = self.db.put("sessions", &id, &json!(row)).await;
+                    changed.push(row);
+                }
+                continue;
+            }
             {
                 let mut b = self.state.write().unwrap();
                 if b.live.contains_key(&id) {
@@ -199,15 +244,15 @@ impl Core {
             .get(id)
             .is_some_and(|n| *n > 0)
     }
-    pub(crate) fn reserve(&self, row: Record) -> Result<Arc<Mutex<Live>>> {
+    pub(crate) fn reserve(&self, row: Record) -> Result<Arc<Slot>> {
         let mut book = self.state.write().unwrap();
         let id = row.view.id.clone();
         ensure!(!book.live.contains_key(&id), "Agent 返回了正在使用的会话");
-        let slot = Arc::new(Mutex::new(Live::new(row)));
+        let slot = Arc::new(Slot::new(row));
         book.live.insert(id, slot.clone());
         Ok(slot)
     }
-    pub(crate) fn discard_reservation(&self, id: &str, slot: &Arc<Mutex<Live>>) {
+    pub(crate) fn discard_reservation(&self, id: &str, slot: &Arc<Slot>) {
         let mut book = self.state.write().unwrap();
         if book
             .live
@@ -217,7 +262,7 @@ impl Core {
             book.live.remove(id);
         }
     }
-    pub fn slot(&self, id: &str) -> Result<Arc<Mutex<Live>>> {
+    pub fn slot(&self, id: &str) -> Result<Arc<Slot>> {
         let mut b = self.state.write().unwrap();
         let row = b
             .sessions
@@ -226,7 +271,7 @@ impl Core {
             .clone();
         Ok(b.live
             .entry(id.into())
-            .or_insert_with(|| Arc::new(Mutex::new(Live::new(row))))
+            .or_insert_with(|| Arc::new(Slot::new(row)))
             .clone())
     }
     pub fn patch(&self, row: &Record) {

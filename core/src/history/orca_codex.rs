@@ -1,0 +1,525 @@
+//! Adapted from Orca bab3c9a4 session-scanner-codex-request-text and journal-codex-history.
+//! Copyright (c) 2026 Lovecast Inc., MIT. See core/UPSTREAM.md.
+use super::*;
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Journal {
+    ids: HashMap<String, String>,
+    pending: Vec<Observation>,
+    image_source: Option<(u64, Vec<String>)>,
+}
+#[derive(Serialize, Deserialize)]
+struct Observation {
+    role: String,
+    native: Option<String>,
+    row: String,
+    #[serde(default)]
+    body: String,
+    sources: Vec<String>,
+}
+impl Journal {
+    fn observe(
+        &mut self,
+        role: &str,
+        body: &str,
+        origin: &str,
+        native: Option<&str>,
+        row: &str,
+    ) -> Option<String> {
+        let key = native.map(|id| format!("{role}:{id}"));
+        if let Some(saved) = key.as_ref().and_then(|k| self.ids.get(k)) {
+            return Some(saved.clone());
+        }
+        let mirror = self.pending.iter_mut().find(|entry| {
+            !body.is_empty()
+                && entry.role == role
+                && entry.body == body
+                && !entry.sources.iter().any(|s| s == origin)
+                && (native.is_none() || entry.native.is_none())
+        });
+        let matched = if let Some(entry) = mirror {
+            entry.sources.push(origin.into());
+            if let Some(id) = native {
+                entry.native = Some(id.into());
+            }
+            Some(entry.row.clone())
+        } else {
+            self.pending.retain(|entry| entry.sources.len() < 3);
+            self.pending.push(Observation {
+                role: role.into(),
+                native: native.map(str::to_owned),
+                row: row.into(),
+                body: body.into(),
+                sources: vec![origin.into()],
+            });
+            None
+        };
+        if let Some(key) = key {
+            self.ids
+                .insert(key, matched.clone().unwrap_or_else(|| row.into()));
+        }
+        matched
+    }
+}
+
+fn notification(source: &str) -> Option<V> {
+    let payload = source
+        .trim()
+        .strip_prefix("<subagent_notification>")?
+        .strip_suffix("</subagent_notification>")?;
+    let event = serde_json::from_str::<V>(payload).ok()?;
+    ((event["agent_path"].is_string() || event["agent_id"].is_string())
+        && !event["status"].is_null())
+    .then_some(event)
+}
+
+fn request(source: &str) -> Option<(String, Vec<String>)> {
+    let normalized = source.replace("\r\n", "\n");
+    let body = normalized.trim_start();
+    if [
+        "# AGENTS.md instructions for ",
+        "<environment_context>",
+        "<permissions instructions>",
+        "<collaboration_mode>",
+        "<app-context>",
+        "<skills_instructions>",
+    ]
+    .iter()
+    .any(|prefix| body.starts_with(prefix))
+    {
+        return None;
+    }
+    let mut names = Vec::new();
+    if [
+        "# Files mentioned by the user:",
+        "# Context from my IDE:",
+        "# Chrome tabs:",
+        "<page-comment-context>",
+        "# Active file:",
+    ]
+    .iter()
+    .any(|s| body.starts_with(s))
+    {
+        if let Some((start, marker)) = ["\n## My request:\n", "\n## My request for Codex:\n"]
+            .into_iter()
+            .filter_map(|m| body.rfind(m).map(|i| (i, m)))
+            .max_by_key(|p| p.0)
+        {
+            for line in body[..start].lines() {
+                if let Some((name, _)) = line
+                    .trim_start()
+                    .strip_prefix("## ")
+                    .and_then(|s| s.split_once(": "))
+                {
+                    let base = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+                    if !base.is_empty() && base.contains('.') {
+                        names.push(base.to_string());
+                    }
+                }
+            }
+            let mut typed = body[start + marker.len()..].trim();
+            if !names.is_empty()
+                && let Some((prefix, tail)) = typed.split_once("<image name=\"")
+                && tail.ends_with("</image>")
+            {
+                typed = prefix.trim();
+            }
+            return Some((typed.to_owned(), names));
+        }
+    }
+    Some((source.trim().to_owned(), names))
+}
+fn millis(value: &V) -> Option<u64> {
+    value
+        .as_u64()
+        .map(|v| if v < 10_000_000_000 { v * 1000 } else { v })
+        .or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(value.as_str()?)
+                .ok()?
+                .timestamp_millis()
+                .try_into()
+                .ok()
+        })
+}
+impl Reader {
+    pub(super) fn codex(&mut self, id: String, v: &V) {
+        let p = &v["payload"];
+        let source = text(&v["type"]);
+        let kind = text(&p["type"]);
+        if source == "session_meta" {
+            self.mark.paginated = p["history_mode"] == "paginated";
+            self.mark.segment = text(&p["id"]).into();
+            self.mark.native_turn = false;
+            self.mark.turn.clear();
+            self.mark.journal = Journal::default();
+            return;
+        }
+        // Orca isCodexVisibleHistoryRecord: completed items own paginated prose.
+        if self.mark.paginated {
+            if source == "response_item"
+                && matches!(kind, "message" | "reasoning" | "image_generation_call")
+            {
+                if kind == "message" && p["role"] == "user" {
+                    self.mark.journal.image_source = v["ordinal"].as_u64().and_then(|n| {
+                        let images: Vec<_> = items(&p["content"])
+                            .iter()
+                            .filter_map(|b| b["image_url"].as_str())
+                            .filter(|s| s.starts_with("data:image/") && s.len() <= 8 * 1024 * 1024)
+                            .map(str::to_owned)
+                            .collect();
+                        (!images.is_empty()).then_some((n, images))
+                    });
+                }
+                return;
+            }
+            if source == "event_msg" && matches!(kind, "user_message" | "agent_message") {
+                return;
+            }
+        }
+        let turn = p["turn_id"].as_str().or(p["turnId"].as_str());
+        if let Some(turn) = turn.filter(|s| !s.is_empty()) {
+            if self.mark.turn != turn {
+                self.mark.started = None;
+                self.mark.journal = Journal::default();
+            }
+            self.mark.turn = turn.into();
+            self.mark.native_turn = true;
+        }
+        if source == "turn_context" {
+            return;
+        }
+        if source == "event_msg" && kind == "task_started" {
+            self.mark.journal = Journal::default();
+            self.mark.started = millis(&p["started_at"]).or_else(|| millis(&v["timestamp"]));
+            return;
+        }
+        if source == "event_msg" && matches!(kind, "task_complete" | "turn_aborted" | "task_failed")
+        {
+            let status = match kind {
+                "turn_aborted" => "interrupted",
+                "task_failed" => "failed",
+                _ => "completed",
+            };
+            let elapsed = p["duration_ms"].as_u64().or_else(|| {
+                millis(&p["completed_at"])
+                    .or_else(|| millis(&v["timestamp"]))?
+                    .checked_sub(self.mark.started?)
+            });
+            if !self.mark.turn.is_empty() {
+                for row in self
+                    .rows
+                    .iter_mut()
+                    .rev()
+                    .take_while(|r| r["turn"]["id"] == self.mark.turn)
+                {
+                    row["turn"]["status"] = json!(status);
+                    row["turn"]["durationMs"] = json!(elapsed);
+                }
+            }
+            self.mark.native_turn = false;
+            self.mark.started = None;
+            self.mark.journal = Journal::default();
+            return;
+        }
+        let typed = source == "event_msg" && kind == "item_completed";
+        let it = if typed { &p["item"] } else { p };
+        let role = match (source, text(&it["type"])) {
+            ("event_msg", "UserMessage" | "userMessage" | "user_message") => "user",
+            ("event_msg", "AgentMessage" | "agentMessage" | "agent_message") => "assistant",
+            ("response_item", "message") => text(&it["role"]),
+            _ => "",
+        };
+        if matches!(role, "user" | "assistant") {
+            let raw = it["text"]
+                .as_str()
+                .or(it["message"].as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| content(&it["content"]));
+            let (body, names) = if role == "user" {
+                if let Some(event) = notification(&raw) {
+                    if self.mark.native_turn {
+                        let agent = event["agent_path"]
+                            .as_str()
+                            .unwrap_or(text(&event["agent_id"]));
+                        let key = format!("helper:{agent}");
+                        let state = &event["status"];
+                        let (status, result) = if let Some(output) = state["completed"].as_str() {
+                            ("completed", output)
+                        } else if let Some(error) =
+                            state["failed"].as_str().or(state["errored"].as_str())
+                        {
+                            ("failed", error)
+                        } else {
+                            ("running", text(state))
+                        };
+                        let label = event["agent_nickname"].as_str().unwrap_or(agent);
+                        self.tool(&key, "subagent", label.into(), status);
+                        self.result(&key, result.into());
+                    }
+                    return;
+                }
+                let Some(pair) = request(&raw) else { return };
+                pair
+            } else {
+                (raw, vec![])
+            };
+            let origin = if typed { "typed" } else { source };
+            let native_id = it["id"].as_str().filter(|s| !s.is_empty());
+            let item_id = native_id.unwrap_or(&id);
+            let client = it["client_id"].as_str().or(it["clientId"].as_str());
+            let row_id = client.unwrap_or(&id);
+            let phase = it["phase"].as_str().or(p["phase"].as_str());
+            if !self.mark.native_turn
+                && role == "user"
+                && self
+                    .mark
+                    .journal
+                    .pending
+                    .last()
+                    .is_some_and(|r| r.role != role || r.sources.iter().any(|s| s == origin))
+            {
+                self.mark.journal = Journal::default();
+            }
+            let scoped = native_id.filter(|_| self.mark.native_turn);
+            let observed = if self.mark.paginated {
+                let key = format!("{role}:{item_id}");
+                self.mark.journal.ids.insert(key, row_id.to_owned())
+            } else {
+                self.mark
+                    .journal
+                    .observe(role, &body, origin, scoped, row_id)
+            };
+            if let Some(saved) = observed {
+                if let Some(row) = self.rows.iter_mut().rev().find(|r| r["id"] == saved) {
+                    if let Some(phase) = phase {
+                        row["turn"]["phase"] = json!(phase);
+                    }
+                    if typed {
+                        row["turn"]["itemId"] = json!(item_id);
+                    }
+                }
+                return;
+            }
+            let before = self.rows.len();
+            if role == "user" {
+                self.user(id.clone(), client, &body);
+                let mut count = 0;
+                let inline = self
+                    .mark
+                    .journal
+                    .image_source
+                    .take()
+                    .filter(|(n, _)| n.checked_add(1) == v["ordinal"].as_u64())
+                    .map(|(_, images)| images)
+                    .unwrap_or_default();
+                for block in items(&it["content"]).iter().chain(items(&it["images"])) {
+                    let src = block
+                        .as_str()
+                        .or(block["image_url"].as_str())
+                        .or(block["url"].as_str())
+                        .or_else(|| {
+                            if matches!(text(&block["type"]), "local_image" | "LocalImage") {
+                                inline.get(count).map(String::as_str)
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(data) =
+                        src.filter(|s| s.starts_with("data:image/") && s.len() <= 8 * 1024 * 1024)
+                    {
+                        self.push(json!({"id":format!("{id}:image:{count}"),"kind":"image","text":"","image":data}));
+                        count += 1;
+                    }
+                }
+                for (i, name) in names.iter().enumerate().skip(count) {
+                    self.say(
+                        format!("{id}:file:{i}"),
+                        "attachment",
+                        format!("{name} · 附件不可用"),
+                    );
+                }
+            } else {
+                self.say(id.clone(), role, body);
+            }
+            if let Some(row) = self.rows.get_mut(before) {
+                if !self.mark.turn.is_empty() {
+                    row["turn"]["itemId"] = json!(item_id);
+                    if let Some(phase) = phase {
+                        row["turn"]["phase"] = json!(phase);
+                    }
+                }
+            }
+            return;
+        }
+        if typed {
+            self.item(id, it);
+            return;
+        }
+        if source != "response_item" {
+            return;
+        }
+        let call = p["call_id"].as_str().or(p["id"].as_str()).unwrap_or(&id);
+        match kind {
+            "function_call" | "custom_tool_call" => {
+                let args = p["arguments"]
+                    .as_str()
+                    .and_then(|v| serde_json::from_str::<V>(v).ok())
+                    .unwrap_or_else(|| p["arguments"].clone());
+                let command = args["cmd"]
+                    .as_str()
+                    .or(args["command"].as_str())
+                    .or(p["input"].as_str())
+                    .or(p["arguments"].as_str())
+                    .unwrap_or_default();
+                self.tool(call, text(&p["name"]), command.into(), "completed");
+            }
+            "function_call_output" | "custom_tool_call_output" => {
+                self.result(call, content(&p["output"]))
+            }
+            "reasoning" => self.say(id, "thinking", content(&p["summary"])),
+            _ => {}
+        }
+    }
+}
+#[test]
+fn paginated_steer_mirrors_across_reads() -> Result<()> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("rollout.jsonl");
+    let mut out = fs::File::create(&path)?;
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"session_meta","payload":{"history_mode":"paginated","id":"thread"}})
+    )?;
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}})
+    )?;
+    let mut mark = None;
+    let mut rows = Vec::new();
+    for (n, body) in [(34697, "菜单"), (34951, "快捷键")] {
+        let mut raw = vec![json!({"type":"input_text","text":body})];
+        let mut blocks = vec![json!({"type":"text","text":body})];
+        if n == 34951 {
+            raw.extend([json!({"type":"input_text","text":"<image name=[Image #1] path=\"tmp/example.png\">"}),json!({"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}),json!({"type":"input_text","text":"</image>"})]);
+            blocks.push(json!({"type":"local_image","path":"tmp/example.png"}));
+        }
+        for record in [
+            json!({"ordinal":n,"type":"response_item","payload":{"id":format!("msg_{n}"),"type":"message","role":"user","content":raw}}),
+            json!({"ordinal":n+1,"type":"event_msg","payload":{"turn_id":"turn","type":"item_completed","item":{"type":"UserMessage","id":format!("item{n}"),"client_id":format!("client{n}"),"content":blocks}}}),
+        ] {
+            writeln!(out, "{record}")?;
+            let next = read(&path, "codex", mark)?;
+            rows.extend(next.rows);
+            mark = serde_json::from_value(json!(next.mark))?;
+        }
+    }
+    assert_eq!(rows, read(&path, "codex", None)?.rows);
+    assert_eq!(
+        rows.iter().map(|r| text(&r["kind"])).collect::<Vec<_>>(),
+        ["user", "user", "image"]
+    );
+    assert_eq!(rows[1]["text"], "快捷键");
+    assert!(!json!(rows).to_string().contains("tmp/"));
+    Ok(())
+}
+#[test]
+fn incremental_replay_preserves_distinct_prompts() -> Result<()> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history.jsonl");
+    let mut out = fs::File::create(&path)?;
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"turn_context","payload":{"turn_id":"t"}})
+    )?;
+    let user = |id| json!({"type":"response_item","payload":{"type":"message","role":"user","id":id,"content":[{"text":"继续"}]}});
+    writeln!(out, "{}", user("u1"))?;
+    let first = read(&path, "codex", None)?;
+    let mark = serde_json::from_value(json!(first.mark))?;
+    writeln!(out, "{}", user("u1"))?;
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"event_msg","payload":{"type":"user_message","message":"继续"}})
+    )?;
+    writeln!(out, "{}", user("u2"))?;
+    let next = read(&path, "codex", Some(mark))?;
+    assert_eq!(next.rows.len(), 1);
+    assert_eq!(
+        [first.rows, next.rows].concat(),
+        read(&path, "codex", None)?.rows
+    );
+    Ok(())
+}
+#[test]
+fn helper_notifications_and_replayed_items_do_not_open_turns() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.jsonl");
+    let notification = r#"<subagent_notification>{"agent_path":"a","status":{"completed":"ok"}}</subagent_notification>"#;
+    assert!(request(&format!("解释 {notification}")).is_some());
+    let message = |role, id, body| json!({"type":"response_item","payload":{"type":"message","id":id,"role":role,"content":[{"text":body}]}});
+    let records = [
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}),
+        message("user", "u", "问题"),
+        message("assistant", "a", "检查"),
+        message("user", "n", notification),
+        message("assistant", "b", "完成"),
+        message("assistant", "a", "检查"),
+        message("user", "v", "问题"),
+    ];
+    fs::write(
+        &path,
+        records.iter().map(|v| format!("{v}\n")).collect::<String>(),
+    )?;
+    let rows = read(&path, "codex", None)?.rows;
+    assert_eq!(
+        rows.iter().map(|r| text(&r["text"])).collect::<Vec<_>>(),
+        ["问题", "检查", "a", "ok", "完成", "问题"]
+    );
+    assert_eq!(rows[2]["name"], "subagent");
+    assert_eq!(rows[3]["callId"], rows[2]["callId"]);
+    Ok(())
+}
+#[test]
+fn wrappers_preserve_real_markdown_and_ignore_context() {
+    let text = "# Files mentioned by the user:\r\n## a.png: C:/Temp/a.png\r\nImage attachment: true\r\n## My request:\r\nquoted\r\n## My request:\r\n这是我刚进去的画面";
+    assert_eq!(
+        request(text),
+        Some(("这是我刚进去的画面".into(), vec!["a.png".into()]))
+    );
+    for text in ["# 正文", "<xml>内容</xml>", "# 示例\n## My request:\n保留"] {
+        assert_eq!(request(text).unwrap().0, text);
+    }
+    assert!(request("<environment_context>hidden</environment_context>").is_none());
+}
+#[test]
+fn mixed_codex_items_keep_phase_and_real_timing() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("history.jsonl");
+    let records = [
+        json!({"timestamp":"2026-01-02T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"abc"}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"text":"# Files mentioned by the user:\n## pic.png: C:/tmp/pic.png\nImage attachment: true\n## My request:\n请核对"},{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"text":"检查中"}]}}),
+        json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"call","arguments":"{\"cmd\":\"pwd\"}"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call","output":"x"}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","phase":"final_answer","text":"完成"}}}),
+        json!({"timestamp":"2026-01-02T10:01:26Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"abc"}}),
+    ];
+    fs::write(
+        &path,
+        records.iter().map(|r| format!("{r}\n")).collect::<String>(),
+    )?;
+    let rows = read(&path, "codex", None)?.rows;
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0]["text"], "请核对");
+    assert_eq!(rows[1]["kind"], "image");
+    assert_eq!(rows[2]["turn"]["phase"], "commentary");
+    assert_eq!(rows[5]["turn"]["phase"], "final_answer");
+    assert!(rows.iter().all(|r| r["turn"]["durationMs"] == 86000));
+    Ok(())
+}

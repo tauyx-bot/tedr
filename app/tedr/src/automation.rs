@@ -142,6 +142,21 @@ fn execute(
     let size = w.viewport_size();
     let scale = w.scale_factor();
     match cmd {
+        #[cfg(windows)]
+        "restore-size" => {
+            let h=crate::placement::handle(w).ok_or("missing window")?;
+            let [width,height]=a else{return Err("expected width and height")};
+            let width=width.parse::<i32>().map_err(|_|"width")?;
+            let height=height.parse::<i32>().map_err(|_|"height")?;
+            if !matches!((width,height),(1800,1170)|(1920,1182)|(2560,1334)){return Err("unexpected resolution");}
+            use windows_sys::Win32::{Foundation::RECT,UI::WindowsAndMessaging::{GetWindowRect,GetClientRect}};
+            let (mut outer,mut client)=(RECT::default(),RECT::default());
+            if unsafe{GetWindowRect(h,&mut outer)}==0 || unsafe{GetClientRect(h,&mut client)}==0{return Err("missing bounds");}
+            let width=width+outer.right-outer.left-client.right;
+            let height=height+outer.bottom-outer.top-client.bottom;
+            if !crate::placement::schedule(h,[0,0,width,height,0]){return Err("could not schedule placement");}
+            return Ok(json!({}));
+        }
         "copy-selection" => {
             COPIED.take();
             let key = Keystroke::parse_with_os("ctrl-c", cx.platform_info().os)
@@ -241,8 +256,8 @@ fn execute(
                 w.dispatch_keystroke(key, cx);
             }
         }
-        "click" | "hover" | "drag" | "scroll" => {
-            let button = MouseButton::Left;
+        "click" | "right-click" | "double-click" | "hover" | "drag" | "scroll" => {
+            let button = if cmd == "right-click" {MouseButton::Right} else {MouseButton::Left};
             let modifiers = Modifiers::default();
             let (from, to) = match (cmd, a.len()) {
                 ("drag", 2) | ("scroll", 2 | 3) => a.split_at(1),
@@ -286,7 +301,7 @@ fn execute(
                         position: position0,
                         button,
                         modifiers,
-                        click_count: 1,
+                        click_count: if cmd == "double-click" { 2 } else { 1 },
                         first_mouse: false,
                     }),
                     cx,
@@ -299,7 +314,7 @@ fn execute(
                         position: end,
                         button,
                         modifiers,
-                        click_count: 1,
+                        click_count: if cmd == "double-click" { 2 } else { 1 },
                     }),
                     cx,
                 );
@@ -330,7 +345,7 @@ pub async fn run(handle: AnyWindowHandle, cx: &mut AsyncApp) {
         }
     });
     // Original desktop captures: 1920x1230 at 150%, including 48px of Windows chrome.
-    let target = size(px(1280.), px(788.));
+    let target = if std::env::var_os("TEDR_TEST_DEFAULT_WINDOW").is_some(){size(px(1200.),px(780.))}else{size(px(1280.), px(788.))};
     let mut requested = target;
     for attempt in 0..4 {
         if handle

@@ -168,6 +168,8 @@ impl Desk {
         let target = key(row);
         let holder = div()
             .flex()
+            .w_full()
+            .justify_end()
             .items_start()
             .min_h(px(32.))
             .text_color(rgb(self.p.muted));

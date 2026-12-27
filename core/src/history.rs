@@ -1,71 +1,680 @@
-use crate::providers::{items,text};
-use serde_json::{json,Value as V};
-use std::{path::{Path,PathBuf},fs,io::{BufRead,BufReader,Read},time::UNIX_EPOCH};
+//! Reads the records Agents keep themselves. Never writes to them.
+use crate::providers::{items, text};
 use anyhow::Result;
+mod orca_codex;
+mod pi_branch;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as V, json};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
 
-fn files(dir:&Path,depth:usize,output:&mut Vec<PathBuf>){
-    let Ok(entries)=fs::read_dir(dir) else{return};
-    for f in entries.flatten(){let Ok(ty)=f.file_type() else{continue};
-        if ty.is_dir()&&depth>0{files(&f.path(),depth-1,output)}else if ty.is_file(){output.push(f.path());}
-    }
-}
-pub fn content(v:&V)->String{
-    if let Some(s)=v.as_str(){return s.to_owned()}
-    items(v).iter().filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("\n")
-}
-pub fn discover(home:&Path)->Vec<V>{
-    let mut out=vec![];
-    let codex=std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(||home.join(".codex"));
-    if let Ok(c)=rusqlite::Connection::open_with_flags(codex.join("state_5.sqlite"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY){
-        if let Ok(mut q)=c.prepare("SELECT id,cwd,title,updated_at*1000,rollout_path FROM threads WHERE archived=0 ORDER BY updated_at DESC"){
-            if let Ok(rows)=q.query_map([],|r|Ok(json!({"agent":"codex","native":r.get::<_,String>(0)?,"cwd":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"updatedAt":r.get::<_,i64>(3)?,"path":r.get::<_,String>(4)?}))){out.extend(rows.flatten());}
+/// Longest tool output kept from a record; the timeline page has to fit in one frame.
+const OUTPUT: usize = 32 * 1024;
+
+fn files(dir: &Path, depth: usize, output: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for f in entries.flatten() {
+        let Ok(ty) = f.file_type() else { continue };
+        if ty.is_dir() && depth > 0 {
+            files(&f.path(), depth - 1, output)
+        } else if ty.is_file() {
+            output.push(f.path());
         }
     }
-    let pi=std::env::var_os("PI_CODING_AGENT_DIR").map(PathBuf::from).unwrap_or_else(||home.join(".pi/agent"));
-    let mut list=vec![];files(&pi.join("sessions"),3,&mut list);
-    for path in list.into_iter().filter(|p|p.extension().is_some_and(|x|x=="jsonl")){
-        let Ok(f)=fs::File::open(&path) else{continue};let mut cwd=String::new();let mut title=String::new();
-        for line in BufReader::new(f.take(131072)).lines().map_while(Result::ok){
-            let Ok(v)=serde_json::from_str::<V>(&line)else{continue};
-            match text(&v["type"]){"session"=>cwd=text(&v["cwd"]).into(),"session_info"=>title=text(&v["name"]).into(),"message" if v["message"]["role"]=="user"&&title.is_empty()=>title=content(&v["message"]["content"]),_=>{}}
-        }
-        if !cwd.is_empty(){out.push(json!({"agent":"pi","native":path,"path":path,"title":title.chars().take(100).collect::<String>(),"cwd":cwd,"updatedAt":mtime(&path)}));}
+}
+pub fn content(v: &V) -> String {
+    if let Some(s) = v.as_str() {
+        return s.to_owned();
     }
-    for dir in ["acp-sessions","chats"]{
-        let mut files_found=vec![];files(&home.join(".cursor").join(dir),4,&mut files_found);
-        for p in files_found.into_iter().filter(|p|p.file_name().is_some_and(|v|v=="meta.json")){
-            let Some(v)=fs::read(&p).ok().and_then(|b|serde_json::from_slice::<V>(&b).ok()) else{continue};
-            if v["hasConversation"]==false{continue;}
-            let parent=p.parent().unwrap();let id=parent.file_name().unwrap().to_string_lossy();
-            out.push(json!({"agent":"cursor","native":id,"cwd":text(&v["cwd"]),"title":text(&v["title"]),"cli":dir=="chats","path":parent.join("store.db"),"updatedAt":v["updatedAtMs"].as_u64().unwrap_or_else(||mtime(&p))}));
+    items(v)
+        .iter()
+        .filter_map(|b| b["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+fn mtime(path: &Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|v| v.modified())
+        .ok()
+        .and_then(|v| v.duration_since(UNIX_EPOCH).ok())
+        .map(|v| v.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Lists sessions. `seen` holds file times from the last pass, so unchanged files are not reopened.
+pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>) -> Vec<V> {
+    let mut out = vec![];
+    let mut fresh = |path: &Path| {
+        let time = mtime(path);
+        seen.insert(path.to_owned(), time) != Some(time)
+    };
+    let codex = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"));
+    if let Ok(c) = rusqlite::Connection::open_with_flags(
+        codex.join("state_5.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) && let Ok(mut q) = c.prepare("SELECT id,cwd,title,updated_at*1000,rollout_path FROM threads WHERE archived=0 ORDER BY updated_at DESC")
+        && let Ok(rows) = q.query_map([], |r| {
+            Ok(json!({"agent":"codex","native":r.get::<_,String>(0)?,"cwd":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"updatedAt":r.get::<_,i64>(3)?,"path":r.get::<_,String>(4)?}))
+        })
+    {
+        out.extend(rows.flatten());
+    }
+    // Joined part by part: Pi reports its own paths with the platform's separator.
+    let pi = std::env::var_os("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".pi").join("agent"));
+    let mut list = vec![];
+    files(&pi.join("sessions"), 3, &mut list);
+    for path in list
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+    {
+        if !fresh(&path) {
+            continue;
+        }
+        let Ok(f) = fs::File::open(&path) else {
+            continue;
+        };
+        let mut cwd = String::new();
+        let mut title = String::new();
+        for line in BufReader::new(f.take(131072)).lines().map_while(Result::ok) {
+            let Ok(v) = serde_json::from_str::<V>(&line) else {
+                continue;
+            };
+            match text(&v["type"]) {
+                "session" => cwd = text(&v["cwd"]).into(),
+                "session_info" => title = text(&v["name"]).into(),
+                "message" if v["message"]["role"] == "user" && title.is_empty() => {
+                    title = content(&v["message"]["content"])
+                }
+                _ => {}
+            }
+        }
+        if !cwd.is_empty() {
+            out.push(json!({"agent":"pi","native":path,"path":path,"title":title.chars().take(100).collect::<String>(),"cwd":cwd,"updatedAt":mtime(&path)}));
+        }
+    }
+    {
+        let mut found = vec![];
+        files(&home.join(".cursor").join("acp-sessions"), 4, &mut found);
+        for p in found
+            .into_iter()
+            .filter(|p| p.file_name().is_some_and(|v| v == "meta.json"))
+        {
+            if !fresh(&p) {
+                continue;
+            }
+            let Some(v) = fs::read(&p)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<V>(&b).ok())
+            else {
+                continue;
+            };
+            let Some(parent) = p.parent() else { continue };
+            if v["hasConversation"] == false {
+                continue;
+            }
+            let id = parent.file_name().unwrap_or_default().to_string_lossy();
+            out.push(json!({"agent":"cursor","native":id,"cwd":text(&v["cwd"]),"title":text(&v["title"]),"path":parent.join("store.db"),"updatedAt":v["updatedAtMs"].as_u64().unwrap_or_else(||mtime(&p))}));
         }
     }
     out
 }
-fn mtime(path:&Path)->u64{fs::metadata(path).and_then(|v|v.modified()).ok().and_then(|v|v.duration_since(UNIX_EPOCH).ok()).map(|v|v.as_millis() as u64).unwrap_or(0)}
-pub fn preview(path:&Path)->Result<Vec<V>>{
-    if path.extension().is_some_and(|x|x=="db"){return cursor_preview(path);}
-    let mut result=vec![];
-    for (i,line) in BufReader::new(fs::File::open(path)?).lines().enumerate(){
-        let Ok(v)=serde_json::from_str::<V>(&line?) else{continue};
-        let m=match text(&v["type"]){"message"=>&v["message"],"response_item" if v["payload"]["type"]=="message"=>&v["payload"],_=>continue};
-        let role=text(&m["role"]);if !matches!(role,"user"|"assistant"){continue;}
-        let body=content(&m["content"]);if body.is_empty(){continue;}
-        result.push(json!({"id":format!("native:{i}"),"kind":role,"text":body}));
-    }
-    Ok(result)
+
+/// Codex compresses records it has not used for a while, and unpacks them on resume.
+fn packed(path: &Path) -> Option<PathBuf> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".zst");
+    Some(PathBuf::from(name)).filter(|p| !path.exists() && p.exists())
 }
 
-fn cursor_preview(path:&Path)->Result<Vec<V>>{
-    let db=rusqlite::Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut q=db.prepare("SELECT rowid,cast(data as text) FROM blobs WHERE hex(substr(data,1,1))='7B' AND length(data)<=4194304 ORDER BY rowid")?;
-    let mut rows=q.query([])?;let mut out=vec![];
-    while let Some(row)=rows.next()?{
-        let Ok(raw)=row.get::<_,String>(1)else{continue};let Ok(v)=serde_json::from_str::<V>(&raw)else{continue};
-        let role=text(&v["role"]);if !matches!(role,"user"|"assistant"){continue;}
-        let mut body=content(&v["content"]);
-        if let Some((_,tail))=body.split_once("<user_query>")&&let Some((message,_))=tail.split_once("</user_query>"){body=message.trim().into();}
-        if body.is_empty()||body.starts_with("<user_info>"){continue;}
-        out.push(json!({"id":format!("cursor:{}",row.get::<_,i64>(0)?),"kind":role,"text":body}));
-    }Ok(out)
+/// Changes whenever the record may have grown.
+pub fn signature(path: &Path) -> Option<[u64; 4]> {
+    let packed = packed(path);
+    let path = packed.as_deref().unwrap_or(path);
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let wal = PathBuf::from(wal);
+    let size = |p: &Path| fs::metadata(p).map(|m| m.len());
+    Some([
+        size(path).ok()?,
+        mtime(path),
+        size(&wal).unwrap_or(0),
+        mtime(&wal),
+    ])
+}
+
+/// How far a record was read, and which of its turns tedr already shows from its own stream.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mark {
+    /// Next unread byte, or the last row read from a Cursor database.
+    offset: u64,
+    /// The turn being read was sent by tedr.
+    own: bool,
+    version:u32,
+    turn:String,
+    started:Option<u64>,
+    native_turn:bool,
+    pi_leaf: Option<String>,
+    pi_tree: bool,
+    pi_index: usize,
+    journal: orca_codex::Journal,
+    paginated: bool,
+    segment: String,
+    sent: Vec<Sent>,
+}
+#[derive(Serialize, Deserialize)]
+struct Sent {
+    id: String,
+    text: String,
+}
+impl Mark {
+    pub fn sent(&mut self, id: &str, text: &str) {
+        if self.offset==0{self.version=2;}
+        self.sent.push(Sent {
+            id: id.into(),
+            text: text.trim().into(),
+        });
+        if self.sent.len() > 256 {
+            self.sent.remove(0);
+        }
+    }
+    fn user(&mut self, client: Option<&str>, body: &str) {
+        let body = body.trim();
+        let found = self.sent.iter().position(|s| match client {
+            Some(id) => s.id == id,
+            // Image attachments may add their own text.
+            None => s.text == body || body.lines().next() == Some(s.text.as_str()),
+        });
+        self.own = found.is_some();
+        if let Some(i) = found {
+            self.sent.drain(..=i);
+        }
+    }
+}
+pub struct News {
+    pub rows: Vec<V>,
+    pub mark: Mark,
+    /// The rows are the whole record and take the place of what was stored.
+    pub replace: bool,
+}
+
+/// Reads what was added since `mark`, or everything when there is none.
+pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
+    let cursor = path.extension().is_some_and(|x| x == "db");
+    let packed = packed(path);
+    let end = if let Some(packed) = &packed {
+        // Its unpacked length is not stored; count it only when there is something to compare.
+        match &mark {
+            Some(_) => std::io::copy(&mut unpack(packed)?, &mut std::io::sink())?,
+            None => 0,
+        }
+    } else if cursor {
+        blobs(path)?.query_row("SELECT coalesce(max(rowid),0) FROM blobs", [], |r| {
+            r.get::<_, i64>(0)
+        })? as u64
+    } else {
+        fs::metadata(path)?.len()
+    };
+    let version = match agent { "codex" => 6, "pi" => 5, "cursor" => 5, _ => 3 };
+    let mark = mark.filter(|m| m.offset <= end && (m.offset == 0 || m.version == version));
+    let mut reader = Reader {
+        replace: mark.is_none(),
+        mark: mark.unwrap_or_default(),
+        rows: vec![],
+    };
+    if cursor {
+        reader.cursor(path)?;
+    } else if agent == "pi" && packed.is_none() {
+        reader.pi_file(path)?;
+    } else if let Some(packed) = &packed {
+        let mut file = BufReader::new(unpack(packed)?);
+        std::io::copy(
+            &mut file.by_ref().take(reader.mark.offset),
+            &mut std::io::sink(),
+        )?;
+        reader.lines(file, agent)?;
+    } else {
+        let mut file = BufReader::new(fs::File::open(path)?);
+        file.seek(SeekFrom::Start(reader.mark.offset))?;
+        reader.lines(file, agent)?;
+    }
+    reader.mark.version=version;
+    if reader.replace && reader.rows.is_empty() && reader.mark.offset>0 && cursor {anyhow::bail!("Cursor 记录中没有可识别的消息");}
+    Ok(News {
+        rows: reader.rows,
+        mark: reader.mark,
+        replace: reader.replace,
+    })
+}
+fn unpack(path: &Path) -> Result<impl Read> {
+    Ok(zstd::stream::read::Decoder::new(fs::File::open(path)?)?)
+}
+fn blobs(path: &Path) -> Result<rusqlite::Connection> {
+    Ok(rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?)
+}
+fn cut(mut s: String) -> String {
+    if s.len() > OUTPUT {
+        s.truncate(s.floor_char_boundary(OUTPUT));
+        s.push_str("\n…（输出过长，已截断）");
+    }
+    s
+}
+fn signed(sign: char, body: &str) -> String {
+    body.lines()
+        .map(|l| format!("{sign}{l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct Reader {
+    rows: Vec<V>,
+    mark: Mark,
+    replace: bool,
+}
+impl Reader {
+    fn push(&mut self, mut row: V) {
+        if !self.mark.own {
+            row["origin"]=json!("native");
+            if !self.mark.turn.is_empty(){
+                row["turn"]=json!({"id":self.mark.turn});
+                if row["callId"].is_string() {
+                    row["id"]=json!(tedr_protocol::timeline::tool_row_id(&self.mark.turn,text(&row["id"])));
+                }
+            }
+            self.rows.push(row);
+        }
+    }
+    fn say(&mut self, id: String, kind: &str, body: String) {
+        if !body.trim().is_empty() {
+            self.push(json!({"id":id,"kind":kind,"text":body}));
+        }
+    }
+    fn user(&mut self, id: String, client: Option<&str>, body: &str) {
+        if !self.mark.native_turn{self.mark.turn=client.unwrap_or(&id).to_owned();}
+        self.mark.user(client, body);
+        let body = if body.trim().is_empty() {
+            "（图片）"
+        } else {
+            body
+        };
+        self.say(
+            client.map_or(id, str::to_owned),
+            "user",
+            body.trim().to_owned(),
+        );
+    }
+    fn tool(&mut self, call: &str, name: &str, body: String, status: &str) {
+        self.push(json!({"id":call,"callId":call,"kind":"tool","name":name,"text":cut(body),"status":status}));
+    }
+    fn result(&mut self, call: &str, body: String) {
+        if !body.is_empty() {
+            self.push(json!({"id":format!("{call}:result"),"callId":call,"kind":"result","text":cut(body)}));
+        }
+    }
+    fn diff(&mut self, call: &str, n: usize, path: &str, body: String) {
+        self.push(json!({"id":format!("{call}:diff:{n}"),"callId":call,"kind":"diff","name":path,"text":cut(body)}));
+    }
+
+    fn lines(&mut self, mut file: impl BufRead, agent: &str) -> Result<()> {
+        let mut line = vec![];
+        loop {
+            line.clear();
+            let n = file.read_until(b'\n', &mut line)?;
+            // The writer may be in the middle of the last line.
+            if n == 0 || line.last() != Some(&b'\n') {
+                return Ok(());
+            }
+            let id = format!("native:{}", self.mark.offset);
+            self.mark.offset += n as u64;
+            if let Ok(v) = serde_json::from_slice::<V>(&line) {
+                if agent == "codex" {
+                    self.codex(id, &v);
+                } else {
+                    self.pi(id, &v);
+                }
+            }
+        }
+    }
+    fn item(&mut self, id: String, it: &V) {
+        let call = it["id"].as_str().unwrap_or(&id).to_owned();
+        let status = it["status"].as_str().unwrap_or("completed");
+        let lines = |v: &V| {
+            items(v)
+                .iter()
+                .filter_map(V::as_str)
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
+        match text(&it["type"]) {
+            "UserMessage" => self.user(id, it["client_id"].as_str(), &content(&it["content"])),
+            "AgentMessage" => self.say(id, "assistant", content(&it["content"])),
+            "Reasoning" => {
+                let summary = lines(&it["summary_text"]);
+                let body = if summary.is_empty() {
+                    lines(&it["raw_content"])
+                } else {
+                    summary
+                };
+                self.say(id, "thinking", body);
+            }
+            "Plan" | "plan" => self.say(format!("{}:plan:{call}", self.mark.turn), "plan", text(&it["text"]).into()),
+            "CommandExecution" => {
+                let args = items(&it["command"]);
+                let command = match args {
+                    // [shell, flags.., script]
+                    [_, .., script] if args.len() > 2 => text(script).to_owned(),
+                    _ => args
+                        .iter()
+                        .filter_map(V::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                };
+                self.tool(&call, "commandExecution", command, status);
+                self.result(&call, text(&it["aggregated_output"]).into());
+            }
+            "FileChange" => {
+                self.tool(&call, "fileChange", "fileChange".into(), status);
+                for (n, (path, change)) in it["changes"].as_object().into_iter().flatten().enumerate()
+                {
+                    let body = match text(&change["type"]) {
+                        "add" => signed('+', text(&change["content"])),
+                        "delete" => signed('-', text(&change["content"])),
+                        _ => text(&change["unified_diff"]).to_owned(),
+                    };
+                    self.diff(&call, n, path, body);
+                }
+            }
+            "McpToolCall" => {
+                self.tool(
+                    &call,
+                    text(&it["tool"]),
+                    it["arguments"].to_string(),
+                    status,
+                );
+                self.result(&call, content(&it["result"]["content"]));
+            }
+            "ImageView" => self.tool(&call, "imageView", text(&it["path"]).into(), status),
+            "CollabAgentToolCall" => {
+                self.tool(&call, text(&it["tool"]), text(&it["prompt"]).into(), status)
+            }
+            _ => {}
+        }
+    }
+    fn pi(&mut self, id: String, v: &V) {
+        if matches!(text(&v["type"]),"compaction"|"branch_summary") {
+            self.say(id,"notice",text(&v["summary"]).into());
+            return;
+        }
+        if v["type"] != "message" {
+            return;
+        }
+        let m = &v["message"];
+        match text(&m["role"]) {
+            "user" => self.user(id, None, &content(&m["content"])),
+            "assistant" if m["content"].is_string() => {
+                self.say(id, "assistant", content(&m["content"]))
+            }
+            "assistant" => {
+                for (n, b) in items(&m["content"]).iter().enumerate() {
+                    let id = format!("{id}:{n}");
+                    match text(&b["type"]) {
+                        "text" => self.say(id, "assistant", text(&b["text"]).into()),
+                        "thinking" => self.say(id, "thinking", text(&b["thinking"]).into()),
+                        "toolCall" => self.call(text(&b["id"]), text(&b["name"]), &b["arguments"]),
+                        _ => {}
+                    }
+                }
+            }
+            "toolResult" => {
+                let call = text(&m["toolCallId"]);
+                if m["isError"] == true {
+                    self.failed(call);
+                }
+                self.result(call, content(&m["content"]));
+                if let Some(diff) = m["details"]["diff"].as_str() {
+                    self.diff(call, 0, text(&m["details"]["path"]), diff.into());
+                }
+            }
+            _ => {}
+        }
+    }
+    fn call(&mut self, call: &str, name: &str, args: &V) {
+        let body = ["command", "path", "file_path", "pattern", "query"]
+            .iter()
+            .find_map(|k| args[*k].as_str())
+            .map_or_else(|| args.to_string(), str::to_owned);
+        self.tool(call, name, body, "completed");
+    }
+    fn failed(&mut self, call: &str) {
+        if let Some(row) = self.rows.iter_mut().rev().find(|r| r["kind"] == "tool" && r["callId"] == call && r["turn"]["id"] == self.mark.turn) {
+            row["status"] = json!("failed");
+        }
+    }
+    fn cursor(&mut self, path: &Path) -> Result<()> {
+        let db = blobs(path)?;
+        let mut q=db.prepare("SELECT rowid,cast(data as blob) FROM blobs WHERE rowid>? AND length(data)<=4194304 ORDER BY rowid")?;
+        let mut rows = q.query([self.mark.offset as i64])?;
+        while let Some(row) = rows.next()? {
+            let n = row.get::<_, i64>(0)?;
+            self.mark.offset = n as u64;
+            let Ok(mut raw) = row.get::<_, Vec<u8>>(1) else {
+                continue;
+            };
+            if raw.starts_with(&[0x28,0xb5,0x2f,0xfd]){
+                let Ok(decoder)=zstd::stream::read::Decoder::new(raw.as_slice()) else{continue};
+                let mut decoded=Vec::new();
+                if decoder.take(4194305).read_to_end(&mut decoded).is_err() || decoded.len()>4194304{continue;}
+                raw=decoded;
+            }
+            let Ok(v) = serde_json::from_slice::<V>(&raw) else {
+                continue;
+            };
+            let id = format!("cursor:{n}");
+            match text(&v["role"]) {
+                "user" => {
+                    let body = content(&v["content"]);
+                    let body = body.trim();
+                    // A compacted prompt may quote earlier user_query blocks inside its summary.
+                    let body = body.strip_prefix("<summary>")
+                        .and_then(|s| s.rsplit_once("</summary>"))
+                        .map(|(_,tail)|tail.trim_start())
+                        .filter(|s|s.starts_with("<transcript_location>") && s.contains("</transcript_location>"))
+                        .unwrap_or(body);
+                    let body = if let Some((context, tail)) = body.strip_prefix("<transcript_location>").and_then(|s|s.split_once("</transcript_location>"))
+                        && !context.is_empty() { tail.trim() } else {body};
+                    let query = body
+                        .split_once("<user_query>")
+                        .and_then(|(_, tail)| tail.split_once("</user_query>"))
+                        .map(|(message, _)| message.trim());
+                    match query {
+                        Some(message) => self.user(id, None, message),
+                        None if body.trim_start().starts_with("<user_info>") || body.is_empty() => {}
+                        None => self.user(id, None, body),
+                    }
+                }
+                "assistant" if v["content"].is_string() => {
+                    self.say(id, "assistant", content(&v["content"]))
+                }
+                "assistant" | "tool" => {
+                    for (i, b) in items(&v["content"]).iter().enumerate() {
+                        let id = format!("{id}:{i}");
+                        let call = text(&b["toolCallId"]);
+                        match text(&b["type"]) {
+                            "text" => self.say(id, "assistant", text(&b["text"]).into()),
+                            "reasoning" => self.say(id, "thinking", text(&b["text"]).into()),
+                            "tool-call" => self.call(call, text(&b["toolName"]), &b["args"]),
+                            "tool-result" => self.result(call, content(&b["result"])),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    fn show(rows: &[V]) -> Vec<String> {
+        rows.iter()
+            .map(|r| format!("{}:{}", text(&r["kind"]), text(&r["text"])))
+            .collect()
+    }
+    fn item(it: V) -> String {
+        format!(
+            "{}\n",
+            json!({"type":"event_msg","payload":{"type":"item_completed","item":it}})
+        )
+    }
+    #[test]
+    fn codex_record_keeps_tools_and_skips_own_turns_and_added_context() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("rollout.jsonl");
+        let raw = |role: &str, body: &str| {
+            format!(
+                "{}\n",
+                json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"text":body}]}})
+            )
+        };
+        let user = |id: &str, body: &str| item(json!({"type":"UserMessage","id":"u","client_id":id,"content":[{"text":body}]}));
+        fs::write(
+            &path,
+            [
+                raw("user", "<environment_context>x</environment_context>"),
+                raw("user", "外部提问"),
+                user("ext", "外部提问"),
+                item(json!({"type":"CommandExecution","id":"c1","command":["pwsh","-Command","rg foo"],"aggregated_output":"hit","status":"failed"})),
+                item(json!({"type":"FileChange","id":"f1","status":"completed","changes":{"a.rs":{"type":"update","unified_diff":"@@ -1 +1 @@\n-a\n+b"}}})),
+                raw("assistant", "好了"),
+                item(json!({"type":"AgentMessage","id":"m","content":[{"text":"好了"}]})),
+            ]
+            .concat(),
+        )?;
+        let first = read(&path, "codex", None)?;
+        assert!(first.replace);
+        assert_eq!(
+            show(&first.rows),
+            [
+                "user:外部提问",
+                "tool:rg foo",
+                "result:hit",
+                "tool:fileChange",
+                "diff:@@ -1 +1 @@\n-a\n+b",
+                "assistant:好了"
+            ]
+        );
+        assert_eq!(first.rows[1]["status"], "failed");
+
+        let mut mark = first.mark;
+        mark.sent("mine", "同样的话");
+        let mut f = fs::File::options().append(true).open(&path)?;
+        let answer = |t: &str| item(json!({"type":"AgentMessage","id":"m","content":[{"text":t}]}));
+        write!(f, "{}{}", user("mine", "同样的话"), answer("tedr 已显示"))?;
+        let own = read(&path, "codex", Some(mark))?;
+        assert!(own.rows.is_empty() && !own.replace);
+        // The rest of our turn may be flushed later, then another client continues.
+        write!(f, "{}{}{}{{\"half", answer("迟到的一条"), user("other", "同样的话"), answer("外部回答"))?;
+        let next = read(&path, "codex", Some(own.mark))?;
+        assert_eq!(show(&next.rows), ["user:同样的话", "assistant:外部回答"]);
+        let last = read(&path, "codex", Some(next.mark))?;
+        assert!(last.rows.is_empty());
+        // Codex packs idle records: the same content, still found and not read twice.
+        let zst = dir.path().join("rollout.jsonl.zst");
+        fs::write(&zst, zstd::encode_all(fs::File::open(&path)?, 0)?)?;
+        drop(f);
+        fs::remove_file(&path)?;
+        assert!(signature(&path).is_some());
+        assert_eq!(read(&path, "codex", None)?.rows.len(), 11);
+        let idle = read(&path, "codex", Some(last.mark))?;
+        assert!(idle.rows.is_empty() && !idle.replace);
+        // A rewritten record is read again from the start.
+        fs::write(&path, user("ext", "新文件"))?;
+        let mark = Mark {
+            offset: 1 << 20,
+            ..Default::default()
+        };
+        assert!(read(&path, "codex", Some(mark))?.replace);
+        Ok(())
+    }
+    #[test]
+    fn old_codex_records_fall_back_to_messages() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("old.jsonl");
+        let line = |role: &str, body: &str| {
+            format!(
+                "{}\n",
+                json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"text":body}]}})
+            )
+        };
+        fs::write(
+            &path,
+            line("user", "# AGENTS.md instructions for x") + &line("user", "问") + &line("assistant", "答"),
+        )?;
+        assert_eq!(show(&read(&path, "codex", None)?.rows), ["user:问", "assistant:答"]);
+        Ok(())
+    }
+    #[test]
+    fn pi_record_keeps_order_thinking_and_failed_tools() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("pi.jsonl");
+        let line = |m: V| format!("{}\n", json!({"type":"message","message":m}));
+        fs::write(
+            &path,
+            line(json!({"role":"user","content":[{"type":"text","text":"问"}]}))
+                + &line(json!({"role":"assistant","content":[{"type":"thinking","thinking":"想"},{"type":"text","text":"先看"},{"type":"toolCall","id":"t","name":"bash","arguments":{"command":"ls"}}]}))
+                + &line(json!({"role":"toolResult","toolCallId":"t","isError":true,"content":[{"type":"text","text":"无"}]})),
+        )?;
+        let news = read(&path, "pi", None)?;
+        assert_eq!(
+            show(&news.rows),
+            ["user:问", "thinking:想", "assistant:先看", "tool:ls", "result:无"]
+        );
+        assert_eq!(news.rows[3]["status"], "failed");
+        Ok(())
+    }
+    #[test]
+    fn cursor_record_reads_only_new_rows() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("store.db");
+        let db = rusqlite::Connection::open(&path)?;
+        db.execute_batch("CREATE TABLE blobs(id TEXT PRIMARY KEY,data BLOB)")?;
+        let add = |v: V| {
+            db.execute(
+                "INSERT INTO blobs VALUES(?,?)",
+                rusqlite::params![v.to_string(), v.to_string().into_bytes()],
+            )
+        };
+        add(json!({"role":"user","content":[{"type":"text","text":"<user_info>x</user_info>"}]}))?;
+        add(json!({"role":"user","content":"<transcript_location>internal transcript path</transcript_location>"}))?;
+        add(json!({"role":"user","content":"<summary><user_query>old</user_query></summary>\n<transcript_location>internal</transcript_location>"}))?;
+        add(json!({"role":"user","content":[{"type":"text","text":"<user_query>\n问\n</user_query>"}]}))?;
+        add(json!({"role":"assistant","content":[{"type":"tool-call","toolCallId":"t","toolName":"Shell","args":{"command":"ls"}}]}))?;
+        add(json!({"role":"tool","content":[{"type":"tool-result","toolCallId":"t","result":"a.txt"}]}))?;
+        let news = read(&path, "cursor", None)?;
+        assert_eq!(show(&news.rows), ["user:问", "tool:ls", "result:a.txt"]);
+        let mut mark = news.mark;
+        mark.sent("r", "继续");
+        add(json!({"role":"user","content":"<user_query>继续\nC:/a.png</user_query>"}))?;
+        add(json!({"role":"assistant","content":[{"type":"text","text":"自己的"}]}))?;
+        assert!(read(&path, "cursor", Some(mark))?.rows.is_empty());
+        Ok(())
+    }
 }

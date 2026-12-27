@@ -15,13 +15,14 @@ impl Submission {
         Ok(Self { id, text, images })
     }
 }
-use crate::process::Pipe;
+use crate::providers::interactions::Interaction;
 use crate::{
+    error::AgentError,
     history,
     providers::Agent,
     runtime::{AGENTS, Core, Record, now},
 };
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Error, Result, anyhow, bail, ensure};
 use serde_json::{Value as V, json};
 use std::{
     collections::{HashSet, VecDeque},
@@ -29,9 +30,42 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, MutexGuard, Notify, TryLockError, mpsc};
 use uuid::Uuid;
 mod events;
+mod stream;
+
+/// A session and what has to be reachable while its lock is held.
+pub struct Slot {
+    live: Mutex<Live>,
+    tail: stream::Tail,
+    stop: Arc<Notify>,
+}
+impl Slot {
+    pub fn new(row: Record) -> Self {
+        let live = Live::new(row);
+        Self {
+            tail: live.stream.tail.clone(),
+            stop: live.stop.clone(),
+            live: Mutex::new(live),
+        }
+    }
+    pub async fn lock(&self) -> MutexGuard<'_, Live> {
+        self.live.lock().await
+    }
+    pub fn try_lock(&self) -> Result<MutexGuard<'_, Live>, TryLockError> {
+        self.live.try_lock()
+    }
+    /// A message waiting for its first answer holds the lock; end that wait instead of joining it.
+    async fn interrupt(&self) -> MutexGuard<'_, Live> {
+        loop {
+            self.stop.notify_waiters();
+            if let Ok(live) = tokio::time::timeout(Duration::from_millis(100), self.lock()).await {
+                return live;
+            }
+        }
+    }
+}
 
 pub struct Live {
     row: Record,
@@ -41,12 +75,13 @@ pub struct Live {
     queue: VecDeque<Submission>,
     sent: HashSet<String>,
     recent: VecDeque<String>,
-    partial: Vec<tedr_protocol::timeline::Entry>,
-    ask: Option<crate::providers::interactions::Interaction>,
+    stream: stream::Stream,
+    seen: Option<[u64; 4]>,
+    ask: Option<Interaction>,
+    waiting: VecDeque<Interaction>,
+    stop: Arc<Notify>,
     turn: String,
     stopped: bool,
-    cli: Option<Pipe>,
-    streamed: bool,
 }
 impl Live {
     pub fn new(row: Record) -> Self {
@@ -58,19 +93,30 @@ impl Live {
             queue: VecDeque::new(),
             sent: HashSet::new(),
             recent: VecDeque::new(),
-            partial: Vec::new(),
+            stream: Default::default(),
+            seen: None,
             ask: None,
+            waiting: VecDeque::new(),
+            stop: Default::default(),
             turn: String::new(),
             stopped: false,
-            cli: None,
-            streamed: false,
         }
     }
     fn id(&self) -> &str {
         &self.row.view.id
     }
-    pub fn tail(&self) -> Vec<V> {
-        self.partial.iter().map(|row| json!(row)).collect()
+    /// Takes over what the Agent's own index says about a session that is open here.
+    pub(crate) fn learn(&mut self, found: &Record) -> Option<Record> {
+        let newer = self.turn.is_empty() && found.view.updated_at > self.row.view.updated_at;
+        if !newer && (self.row.path.is_some() || found.path.is_none()) {
+            return None;
+        }
+        self.row.path = self.row.path.take().or(found.path.clone());
+        if newer {
+            self.row.view.updated_at = found.view.updated_at;
+            self.row.view.title.clone_from(&found.view.title);
+        }
+        Some(self.row.clone())
     }
     fn kind(&self) -> &str {
         &self.row.view.agent
@@ -87,10 +133,7 @@ impl Live {
             if self.ask.is_some() {
                 caps.push("choose");
             } else {
-                caps.extend(["send", "put"]);
-                if self.row.cli != Some(true) {
-                    caps.push("setting");
-                }
+                caps.extend(["send", "put", "setting"]);
             }
             if self.row.view.status == SessionStatus::Working {
                 caps.push("interrupt");
@@ -113,12 +156,27 @@ impl Live {
         core.patch(&self.row);
     }
     fn delivery(&self, core: &Core, r: &Submission, state: DeliveryState) {
-        core.publish(json!({"type":"delivery","machineId":"local","sessionId":self.id(),"requestId":r.id,"delivery":state,"preview":r.text.chars().take(96).collect::<String>()}));
+        self.notify(core, r, state, None);
+    }
+    /// Reports a queued message that was not sent and hands its text back to the composer.
+    fn give_back(&self, core: &Core, r: &Submission, error: &Error) {
+        let state = match AgentError::of(error) {
+            Some(AgentError::Unconfirmed) => DeliveryState::Unconfirmed,
+            _ => DeliveryState::Failed,
+        };
+        self.notify(core, r, state, Some(error.to_string()));
+    }
+    fn notify(&self, core: &Core, r: &Submission, state: DeliveryState, error: Option<String>) {
+        let restore = error.is_some().then_some(&r.text);
+        core.publish(json!({"type":"delivery","machineId":"local","sessionId":self.id(),"requestId":r.id,"delivery":state,"preview":r.text.chars().take(96).collect::<String>(),"restore":restore,"error":error}));
     }
     fn timeline(&self, core: &Core, entries: Vec<V>, own: Option<&str>) {
         core.publish(json!({"type":"entry","sessionId":self.id(),"data":{"reset":false,"entries":entries,"ownTurn":own,"stale":false}}));
     }
-    async fn record(&self, core: &Core, e: V, own: Option<&str>) -> Result<()> {
+    async fn record(&self, core: &Core, mut e: V, own: Option<&str>) -> Result<()> {
+        if !self.turn.is_empty() && e.get("turn").is_none() {
+            e["turn"] = json!({"id":self.stream.turn_id});
+        }
         core.db.upsert(self.id(), vec![e.clone()]).await?;
         self.timeline(core, vec![e], own);
         Ok(())
@@ -126,35 +184,24 @@ impl Live {
     async fn save(&self, core: &Core) -> Result<()> {
         core.db.put("sessions", self.id(), &json!(self.row)).await
     }
-    fn fail(&mut self, core: &Core, reason: &str) {
-        let lower = reason.to_lowercase();
-        let occupied = lower.contains("active writer") || lower.contains("live local writer");
-        self.row.view.write_state = if occupied {
-            WriteState::Occupied
-        } else {
-            WriteState::Unavailable
+    async fn fail(&mut self, core: &Core, error: &Error) {
+        self.row.view.write_state = match AgentError::of(error) {
+            Some(AgentError::Occupied) => WriteState::Occupied,
+            _ => WriteState::Unavailable,
         };
-        self.row.view.write_reason = if occupied {
-            "此会话正在其他客户端中使用".to_owned()
-        } else if [
-            "unauthorized",
-            "login required",
-            "sign in",
-            "401",
-            "refresh token",
-        ]
-        .iter()
-        .any(|v| lower.contains(v))
-        {
-            "请先登录 Agent，再重新检查".into()
-        } else {
-            reason.chars().take(160).collect()
-        };
-        self.cli = None;
+        self.row.view.write_reason = error.to_string().chars().take(160).collect();
         self.row.view.status = SessionStatus::Error;
         self.agent = None;
         self.generation += 1;
+        self.waiting.clear();
         self.clear_ask();
+        if let Err(e) = self.settle(core).await {
+            eprintln!("会话 {} 的回复未能保存: {e}", self.id());
+        }
+        let _ = self
+            .close_turn(core, tedr_protocol::timeline::TurnStatus::Failed)
+            .await;
+        self.turn.clear();
         self.publish(core);
     }
     pub(crate) fn touch(&mut self) {
@@ -164,31 +211,31 @@ impl Live {
         self.generation += 1;
     }
     pub(crate) fn can_expire(&self, now: Instant) -> bool {
-        self.cli.is_none()
-            && !matches!(
-                self.row.view.status,
-                SessionStatus::Working | SessionStatus::Blocked
-            )
-            && self.ask.is_none()
+        !matches!(
+            self.row.view.status,
+            SessionStatus::Working | SessionStatus::Blocked
+        ) && self.ask.is_none()
             && self.queue.is_empty()
             && now.saturating_duration_since(self.last) >= Duration::from_secs(900)
     }
     fn listen(
         &mut self,
         core: &Arc<Core>,
-        slot: &Arc<Mutex<Live>>,
+        slot: &Arc<Slot>,
         mut rx: mpsc::Receiver<V>,
-        mut initial: Option<V>,
     ) {
         self.generation += 1;
         let gen_id = self.generation;
         let core = Arc::downgrade(core);
         let slot = Arc::downgrade(slot);
         tokio::spawn(async move {
+            let mut due: Option<Instant> = None;
             loop {
-                let msg = match initial.take() {
-                    Some(v) => Some(v),
-                    None => rx.recv().await,
+                // The outer None is a due write, the inner one the end of the Agent.
+                let msg = tokio::select! {
+                            biased;
+                            _ = tokio::time::sleep_until(due.unwrap_or_else(Instant::now).into()), if due.is_some() => None,
+                            v = rx.recv() => Some(v),
                 };
                 let (Some(core), Some(slot)) = (core.upgrade(), slot.upgrade()) else {
                     break;
@@ -197,14 +244,16 @@ impl Live {
                 if s.generation != gen_id {
                     break;
                 }
-                let Some(msg) = msg else {
-                    s.fail(&core, "Agent 连接已断开");
-                    break;
+                let result = match msg {
+                    None => s.tick(&core).await,
+                    Some(Some(msg)) => s.event(&core, msg).await,
+                    Some(None) => Err(AgentError::Disconnected.into()),
                 };
-                if let Err(err) = s.event(&core, msg).await {
-                    s.fail(&core, &err.to_string());
+                if let Err(err) = result {
+                    s.fail(&core, &err).await;
                     break;
                 }
+                due = s.stream.due();
             }
         });
     }
@@ -215,27 +264,17 @@ impl Live {
         if s.agent.is_some() {
             return Ok(());
         }
+        if let Err(e) = s.sync(core).await {
+            eprintln!("读取 {id} 的原生记录失败: {e}");
+        }
         s.row.view.write_state = WriteState::Checking;
         s.row.view.write_reason.clear();
         s.publish(core);
         let cwd = PathBuf::from(&s.row.view.cwd);
         let kind = s.kind().to_owned();
         let native = s.row.native.clone();
-        if s.row.cli == Some(true) {
-            if !cwd.is_dir() || Uuid::parse_str(&native).is_err() {
-                s.fail(core, "Cursor CLI 历史标识无效");
-                bail!("Cursor CLI 历史标识无效");
-            }
-            s.row.view.write_state = WriteState::Writable;
-            s.row.view.status = if s.cli.is_some() {
-                SessionStatus::Working
-            } else {
-                SessionStatus::Idle
-            };
-            s.publish(core);
-            return Ok(());
-        }
-        let result = tokio::time::timeout(Duration::from_secs(10), async {
+        let timeout = if kind == "cursor" { 50 } else { 10 };
+        let result = tokio::time::timeout(Duration::from_secs(timeout), async {
             ensure!(cwd.is_dir(), "原工作目录不可用");
             let (mut a, events) = Agent::start(&kind, &cwd).await?;
             a.open(&cwd, Some(&native)).await?;
@@ -247,10 +286,11 @@ impl Live {
         match result {
             Ok((a, events)) => {
                 s.row.view.settings = a.settings.clone();
+                s.row.path = s.row.path.take().or_else(|| a.path.clone());
                 s.agent = Some(a);
                 s.row.view.write_state = WriteState::Writable;
                 s.row.view.status = SessionStatus::Idle;
-                s.listen(core, &slot, events, None);
+                s.listen(core, &slot, events);
                 s.publish(core);
                 s.save(core).await?;
                 core.probe(
@@ -261,22 +301,10 @@ impl Live {
                 Ok(())
             }
             Err(e) => {
-                s.fail(core, &e.to_string());
+                s.fail(core, &e).await;
                 Err(e)
             }
         }
-    }
-    pub async fn preview(core: &Core, id: &str) -> Result<()> {
-        let slot = core.slot(id)?;
-        let path = slot.lock().await.row.path.clone();
-        if let Some(path) = path
-            && path.extension().is_some_and(|x| x == "jsonl" || x == "db")
-            && core.db.page(id, i64::MAX).await?.0.is_empty()
-        {
-            let entries = tokio::task::spawn_blocking(move || history::preview(&path)).await??;
-            core.db.upsert(id, entries).await?;
-        }
-        Ok(())
     }
     pub async fn create(
         core: &Arc<Core>,
@@ -293,10 +321,6 @@ impl Live {
         }
         .to_string();
         ensure!(AGENTS.contains(&kind.as_str()));
-        ensure!(
-            kind != "cursor" || cfg!(feature = "automation"),
-            "Cursor 新建需要真实验证"
-        );
         let cwd = PathBuf::from(cwd);
         ensure!(cwd.is_absolute() && cwd.is_dir(), "项目目录不可用");
         let message = args.last().unwrap().clone();
@@ -322,14 +346,14 @@ impl Live {
             a.set("set_permission_mode", "plan").await?;
         }
         let mut row = Record::from_history(
-            &json!({"native":a.native,"agent":kind,"cwd":cwd,"title":message.chars().take(80).collect::<String>(),"updatedAt":now(),"settings":a.settings}),
+            &json!({"native":a.native,"agent":kind,"cwd":cwd,"title":message.chars().take(80).collect::<String>(),"updatedAt":now(),"settings":a.settings,"path":a.path}),
         );
         let id = row.view.id.clone();
         row.view.write_state = WriteState::Writable;
         let slot = core.reserve(row)?;
         let mut s = slot.lock().await;
         s.agent = Some(a);
-        s.listen(core, &slot, events, None);
+        s.listen(core, &slot, events);
         if let Err(e) = s.submit(core, r).await {
             if s.turn.is_empty() {
                 s.invalidate();
@@ -349,42 +373,35 @@ impl Live {
         }
         let message = r.text.as_str();
         ensure!(!message.trim().is_empty() || !paths.is_empty());
-        let result = if self.row.cli == Some(true) {
-            let (pipe, mut events) = Pipe::cli(
-                std::path::Path::new(&self.row.view.cwd),
-                &self.row.native,
-                self.row.view.settings.model.as_deref().unwrap_or_default(),
-            )?;
-            pipe.finish_input(&format!("{}\n{}\n", message, paths.join("\n")))
-                .await?;
-            match crate::providers::cursor::cli_confirmation(&mut events).await {
-                Ok(first) => {
-                    self.cli = Some(pipe);
-                    self.streamed = false;
-                    self.listen(core, &core.slot(self.id())?, events, Some(first));
-                    Ok(())
-                }
-                Err(e) => Err(e),
-            }
-        } else {
-            self.agent
-                .as_mut()
-                .ok_or_else(|| anyhow!("连接不可用"))?
-                .prompt(message, &paths, id)
-                .await
-        };
+        // What others wrote belongs above this message.
+        if let Err(e) = self.sync(core).await {
+            eprintln!("读取 {} 的原生记录失败: {e}", self.id());
+        }
+        let stop = self.stop.clone();
+        let result = self.agent.as_mut().ok_or_else(||anyhow!("连接不可用"))?
+            .prompt(message, &paths, id, &stop).await;
         if let Err(e) = result {
-            let reason = e.to_string();
-            if reason.contains("writer") || reason.contains("超时") || reason.contains("断开") {
-                self.fail(core, &reason);
-            }
-            if reason.contains("超时") || reason.contains("断开") {
-                bail!("unconfirmed");
-            }
-            return Err(e);
+            return Err(match AgentError::of(&e) {
+                Some(AgentError::Timeout | AgentError::Disconnected) => {
+                    self.fail(core, &e).await;
+                    AgentError::Unconfirmed.into()
+                }
+                Some(AgentError::Occupied) => {
+                    self.fail(core, &e).await;
+                    e
+                }
+                _ => e,
+            });
         }
         self.last = Instant::now();
         self.turn = id.to_string();
+        self.stream.started = Instant::now();
+        self.stream.turn_id = self
+            .agent
+            .as_ref()
+            .map(|a| a.turn.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| id.to_owned());
         self.sent.insert(id.to_string());
         self.stopped = false;
         self.recent.push_back(id.to_owned());
@@ -397,12 +414,10 @@ impl Live {
         self.row.view.actions.clear();
         self.row.view.updated_at = now() as i64;
         self.publish(core);
-        self.record(
-            core,
-            json!({"kind":"user","id":id,"text":message}),
-            Some(id),
-        )
-        .await?;
+        self.claim(core, &r).await?;
+        let opener = json!({"kind":"user","id":id,"text":message,"turn":{"id":self.stream.turn_id,"status":"running"}});
+        self.stream.opener = Some(opener.clone());
+        self.record(core, opener, Some(id)).await?;
         self.save(core).await
     }
     pub async fn dispatch(
@@ -416,9 +431,12 @@ impl Live {
             return Ok(json!({"ok":true,"type":"check"}));
         }
         let slot = core.slot(&id.0)?;
-        let mut s = slot.lock().await;
+        let mut s = match action {
+            Action::Interrupt { .. } => slot.interrupt().await,
+            _ => slot.lock().await,
+        };
         ensure!(
-            (s.agent.is_some() || s.row.cli == Some(true))
+            s.agent.is_some()
                 && s.row.view.write_state == WriteState::Writable,
             "会话不可写"
         );
@@ -441,15 +459,7 @@ impl Live {
             }
             Action::Interrupt { .. } => {
                 s.stopped = true;
-                if s.cli.is_some() {
-                    s.finish(core, "").await?;
-                } else {
-                    s.agent
-                        .as_ref()
-                        .ok_or_else(|| anyhow!("没有正在执行的任务"))?
-                        .interrupt()
-                        .await?;
-                }
+                s.agent.as_ref().ok_or_else(||anyhow!("没有正在执行的任务"))?.interrupt().await?;
                 "interrupt"
             }
             Action::Setting { op, value } => {
@@ -525,8 +535,10 @@ impl Live {
             match self.submit(core, r.clone()).await {
                 Ok(()) => self.delivery(core, &r, DeliveryState::Submitted),
                 Err(e) => {
-                    self.delivery(core, &r, DeliveryState::Failed);
-                    return Err(e);
+                    // The rest of the queue waits for the user.
+                    self.stopped = true;
+                    self.give_back(core, &r, &e);
+                    self.publish(core);
                 }
             }
         }

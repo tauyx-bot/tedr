@@ -41,9 +41,6 @@ impl Desk {
         self.nav.filter = None;
         if let Some((mid, id)) = key {
             self.nav.from_tree = false;
-            if let Some(tree) = &self.nav.tree {
-                tree.update(cx, |t, cx| t.set_selected_index(None, cx));
-            }
             self.nav.home = false;
             self.nav.pending = None;
             self.state.choose(&mid, Some(&id), None);

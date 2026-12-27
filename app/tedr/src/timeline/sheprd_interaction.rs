@@ -7,13 +7,13 @@ impl Chat {
     pub(crate) fn sync_reading(&mut self, rich: &Cache) {
         self.reading.sync(self.data.rows.iter().map(|r| {
             let kind = r.kind.as_ref();
-            let hidden = !r.expanded && matches!(kind, "thinking" | "tool" | "result" | "diff");
+            let hidden = !r.expanded && ((kind == "user" && !r.title.is_empty()) || matches!(kind, "plan" | "thinking" | "tool" | "result" | "diff"));
             let text = if hidden || kind == "image" {
                 ""
             } else {
                 r.body.as_ref()
             };
-            let document = if matches!(kind, "user" | "assistant") {
+            let document = if !hidden && matches!(kind, "user" | "assistant" | "plan") {
                 rich.get(&r.body, kind == "user")
             } else {
                 None

@@ -99,7 +99,7 @@ impl Controls {
         self.form = None;
         self.agent = match machine.and_then(|m| self.agents.get(m)).map(String::as_str) {
             Some("pi") => Agent::Pi,
-            Some("cursor") if cfg!(feature = "automation") => Agent::Cursor,
+            Some("cursor") => Agent::Cursor,
             _ => Agent::Codex,
         };
     }

@@ -130,7 +130,10 @@ impl Desk {
                 tedr_protocol::DeliveryState::Queued => "已排队",
                 tedr_protocol::DeliveryState::Submitted
                 | tedr_protocol::DeliveryState::Confirmed => return None,
-                tedr_protocol::DeliveryState::Failed => "发送失败",
+                tedr_protocol::DeliveryState::Failed => match &d.error {
+                    Some(error) => return self.status_line(&format!("发送失败，内容已退回输入框：{error}")),
+                    None => "发送失败",
+                },
                 _ => "未确认",
             }
             .to_owned()
@@ -140,14 +143,17 @@ impl Desk {
         if matches!(text.as_str(), "已提交" | "已确认") {
             return None;
         }
+        self.status_line(&text)
+    }
+    fn status_line(&self, text: &str) -> Option<Div> {
         let line = div()
             .px_3()
             .pb_1()
             .text_size(px(12.))
             .text_color(rgb(self.p.muted))
             .truncate()
-            .child(text.clone());
-        Some(self.composer_node(line, "action-status", "status", &text, false))
+            .child(text.to_owned());
+        Some(self.composer_node(line, "action-status", "status", text, false))
     }
     pub(crate) fn composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
@@ -185,7 +191,7 @@ impl Desk {
                 line = line.child(
                     Button::new("stop-disabled")
                         .label("停止任务")
-                        .on_click(cx.listener(|d, _, _, cx| d.interrupt(true, cx))),
+                        .on_click(cx.listener(|d, _, w, cx| d.interrupt(false, w, cx))),
                 );
             }
             return root.child(

@@ -51,6 +51,72 @@ impl Store {
             tx.commit()?;Ok(())
         }).await
     }
+    pub async fn any(&self,key:&str)->Result<bool>{
+        let key=key.to_owned();
+        self.query(move|c|Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE session=?)",[key],|r|r.get(0))?)).await
+    }
+    /// Stores rows read from an Agent's own record together with how far it was read.
+    pub async fn import(&self,key:&str,mut entries:Vec<V>,mark:V,replace:bool)->Result<()>{
+        let key=key.to_owned();
+        self.query(move|c|{
+            let tx=c.transaction()?;
+            if replace&&!entries.is_empty(){
+                // Old tool IDs need their new sequence too. Keep local-only rows by
+                // anchoring each to its preceding surviving item, in original order.
+                let mut positions=std::collections::HashMap::new();
+                let identity = |row:&V| -> Option<(String,String,String)> {
+                    let turn=row["turn"]["id"].as_str().filter(|s|!s.is_empty())?;
+                    let item=row["turn"]["itemId"].as_str().filter(|s|!s.is_empty())?;
+                    let kind=row["kind"].as_str()?;
+                    matches!(kind,"assistant"|"thinking"|"plan"|"user").then(||(turn.into(),kind.into(),item.into()))
+                };
+                let mut native_items=std::collections::HashMap::new();
+                for (i,row) in entries.iter().enumerate() {
+                    if let Some(key)=identity(row) {
+                        native_items.entry(key).and_modify(|pos|*pos=None).or_insert(Some(i));
+                    }
+                }
+                for (i,row) in entries.iter().enumerate(){positions.insert(row["id"].as_str().ok_or_else(||anyhow::anyhow!("missing history id"))?.to_owned(),i);}
+                let mut local=Vec::new();
+                {
+                    let mut stmt=tx.prepare("SELECT id,body FROM messages WHERE session=? ORDER BY seq")?;
+                    let mut rows=stmt.query([&key])?;let mut after=None;
+                    while let Some(old)=rows.next()?{
+                        let id:String=old.get(0)?;
+                        if let Some(i)=positions.get(&id){after=Some(*i);continue;}
+                        let value:V=serde_json::from_str(&old.get::<_,String>(1)?)?;
+                        if value["origin"]!="native" && let Some(i)=identity(&value).and_then(|key|native_items.remove(&key)).flatten() {
+                            entries[i]["id"]=json!(id);
+                            after=Some(i);
+                            continue;
+                        }
+                        if value["origin"]!="native"&&!id.starts_with("native:")&&!id.starts_with("cursor:"){local.push((after,value));}
+                    }
+                }
+                if !local.is_empty(){
+                    let mut buckets=std::collections::BTreeMap::<usize,Vec<V>>::new();
+                    for (after,row) in local {buckets.entry(after.map_or(entries.len(),|i|i+1)).or_default().push(row);}
+                    let mut merged=Vec::new();
+                    for (i,row) in entries.into_iter().enumerate(){merged.push(row);if let Some(saved)=buckets.remove(&(i+1)){merged.extend(saved);}}
+                    entries=merged;
+                }
+                tx.execute("DELETE FROM messages WHERE session=?",[&key])?;
+            }
+            {let mut stmt=tx.prepare_cached("INSERT INTO messages(session,id,body) VALUES(?,?,?) ON CONFLICT(session,id) DO UPDATE SET body=excluded.body")?;
+            for e in entries {let id=e["id"].as_str().ok_or_else(||anyhow::anyhow!("missing id"))?;stmt.execute(params![key,id,e.to_string()])?;}}
+            tx.execute("INSERT INTO kv VALUES ('native',?,?) ON CONFLICT(bucket,k) DO UPDATE SET v=excluded.v",params![key,mark.to_string()])?;
+            tx.commit()?;Ok(())
+        }).await
+    }
+    pub async fn forget(&self,key:&str)->Result<()>{
+        let key=key.to_owned();
+        self.query(move|c|{
+            let tx=c.transaction()?;
+            tx.execute("DELETE FROM messages WHERE session=?",[&key])?;
+            tx.execute("DELETE FROM kv WHERE bucket IN ('sessions','native') AND k=?",[&key])?;
+            tx.commit()?;Ok(())
+        }).await
+    }
     pub async fn page(&self,key:&str,before:i64)->Result<(Vec<V>,i64,bool)>{
         let key=key.to_owned();
         self.query(move|c|{
@@ -68,6 +134,26 @@ impl Store {
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[tokio::test]
+    async fn rebuild_joins_exact_native_item_without_crossing_turns()->Result<()>{
+        let dir=tempfile::tempdir()?;
+        let db=Store::open(dir.path())?;
+        let row=|id,turn,body| json!({"id":id,"turn":{"id":turn,"itemId":"a"},"kind":"assistant","text":body});
+        db.upsert("local:codex:test",vec![row("live","one","partial"),row("other","two","distinct")]).await?;
+        db.import("local:codex:test",vec![row("native:4","one","corrected")],json!({}),true).await?;
+        let rows=db.page("local:codex:test",i64::MAX).await?.0;
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0]["text"],"corrected");
+        assert_eq!(rows[1]["text"],"distinct");
+        Ok(())
+    }
+    #[tokio::test]async fn rebuild_orders_native_tools_and_keeps_local_only_records()->Result<()>{
+        let dir=tempfile::tempdir()?;let db=Store::open(dir.path())?;
+        db.upsert("x",vec![json!({"id":"native:1"}),json!({"id":"tool1"}),json!({"id":"native:2"}),json!({"id":"local-only"})]).await?;
+        db.import("x",vec![json!({"id":"native:1"}),json!({"id":"tool1"}),json!({"id":"native:2"})],json!({"version":2}),true).await?;
+        let rows=db.page("x",i64::MAX).await?.0;
+        assert_eq!(rows.iter().map(|r|r["id"].as_str().unwrap()).collect::<Vec<_>>(),["native:1","tool1","native:2","local-only"]);Ok(())
+    }
     #[tokio::test]async fn pages_are_stable_across_edits_and_appends()->Result<()>{
         let dir=tempfile::tempdir()?;let db=Store::open(dir.path())?;
         db.upsert("a",(0..205).map(|i|json!({"id":i.to_string()})).collect()).await?;

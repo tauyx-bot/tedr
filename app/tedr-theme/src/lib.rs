@@ -1,4 +1,4 @@
-pub const SIDEBAR: f32 = 280.;
+pub const SIDEBAR: f32 = 260.;
 pub const BODY: f32 = 15.;
 pub const CONTENT_MAX: f32 = 720.;
 pub const INSET: f32 = 16.;

@@ -1,19 +1,169 @@
 use super::{events::Event, *};
+
+// Orca rpc-messages.ts: stamp, key and the per-message block set.
+#[derive(Default)]
+pub(crate) struct Messages {
+    seen: std::collections::HashMap<u64, usize>,
+    ordinal: usize,
+    active: Option<String>,
+    open: std::collections::BTreeSet<String>,
+}
+
+impl Messages {
+    pub fn start(&mut self, timestamp: Option<u64>, generation: u64) {
+        self.ordinal += 1;
+        self.open.clear();
+        self.active = Some(
+            if let Some(ts) =
+                timestamp.filter(|ts| self.seen.len() < 256 || self.seen.contains_key(ts))
+            {
+                let count = self.seen.entry(ts).or_default();
+                let stamp = if *count == 0 {
+                    format!("ts:{ts}")
+                } else {
+                    format!("ts:{ts}:{count}")
+                };
+                *count += 1;
+                stamp
+            } else {
+                format!("{generation}:{}", self.ordinal)
+            },
+        );
+    }
+    pub fn key(&mut self, generation: u64, index: usize, kind: &str) -> String {
+        if self.active.is_none() {
+            self.start(None, generation);
+        }
+        let channel = if kind == "thinking" {
+            "reasoning"
+        } else {
+            kind
+        };
+        let id = format!(
+            "message:{}:{index}:{channel}",
+            self.active.as_deref().unwrap()
+        );
+        self.open.insert(id.clone());
+        id
+    }
+    pub fn end(&mut self) -> std::collections::BTreeSet<String> {
+        self.active = None;
+        std::mem::take(&mut self.open)
+    }
+}
+
+#[test]
+fn concurrent_blocks_and_repeated_stamps() {
+    let mut m = Messages::default();
+    m.start(None, 1);
+    for i in 0..160 {
+        assert_eq!(
+            m.key(1, i, "assistant"),
+            format!("message:1:1:{i}:assistant")
+        );
+    }
+    assert_eq!(m.key(1, 0, "assistant"), "message:1:1:0:assistant");
+    assert_eq!(m.end().len(), 160);
+    let ts = 1791281821988;
+    for suffix in ["", ":1"] {
+        m.start(Some(ts), 1);
+        assert_eq!(
+            m.key(1, 0, "assistant"),
+            format!("message:ts:{ts}{suffix}:0:assistant")
+        );
+        m.end();
+    }
+    for i in 1..=260 {
+        m.start(Some(ts + i), 1);
+    }
+    m.start(Some(ts), 1);
+    assert_eq!(
+        m.key(1, 0, "assistant"),
+        format!("message:ts:{ts}:2:0:assistant")
+    );
+}
 pub(super) fn event(v: &V) -> Event {
     let method = text(&v["type"]);
     match method {
         "extension_ui_request" => Event::interaction(method, &v["id"], v),
-        "agent_end" if v["willRetry"] != true => Event::completed(text(&v["error"])),
+        "agent_end" | "agent_settled" if v["willRetry"] != true => {
+            Event::Settling(text(&v["error"]).into())
+        }
+        "agent_start"
+        | "turn_start"
+        | "auto_retry_start"
+        | "auto_compaction_start"
+        | "compaction_start" => Event::RunResumed,
+        "auto_compaction_end" | "compaction_end" => Event::CompactionDone,
         "message_update" => {
             let x = &v["assistantMessageEvent"];
-            Event::delta(x["type"] == "thinking_delta", text(&x["delta"]), "")
+            let kind = match text(&x["type"]) {
+                "thinking_delta" | "thinking_end" => "thinking",
+                "text_delta" | "text_end" => "assistant",
+                _ => return Event::Ignore,
+            };
+            if text(&x["type"]).ends_with("_end") {
+                Event::BlockEnd {
+                    index: x["contentIndex"].as_u64().unwrap_or_default() as usize,
+                    kind,
+                    body: text(&x["content"]).into(),
+                }
+            } else if x["contentIndex"].is_number() || v["message"]["role"] == "assistant" {
+                Event::BlockDelta {
+                    index: x["contentIndex"].as_u64().unwrap_or_default() as usize,
+                    kind,
+                    text: text(&x["delta"]).into(),
+                }
+            } else {
+                Event::delta(kind == "thinking", text(&x["delta"]), "")
+            }
         }
-        "tool_execution_start" | "tool_execution_end" => Event::tool(method, v),
+        "message_start" if v["message"]["role"] == "assistant" || v["message"].is_null() => {
+            Event::MessageStart(v["message"]["timestamp"].as_u64())
+        }
+        "message_end"
+            if v["message"]["role"] == "assistant" && v["message"]["content"].is_string() =>
+        {
+            Event::MessageEnd(vec![(
+                0,
+                "assistant",
+                text(&v["message"]["content"]).into(),
+            )])
+        }
+        "message_end" if v["message"]["role"] == "assistant" => Event::MessageEnd(
+            items(&v["message"]["content"])
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| match text(&b["type"]) {
+                    "text" => Some((i, "assistant", b["text"].as_str()?.into())),
+                    "thinking" => Some((i, "thinking", b["thinking"].as_str()?.into())),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        "message_start" | "message_end" | "turn_end" => Event::Boundary,
+        "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => {
+            Event::tool(method, v)
+        }
         _ => Event::Ignore,
     }
 }
 
 impl Agent {
+    pub(crate) async fn pi_idle(pipe: &Pipe) -> Result<bool> {
+        for attempt in 0..3 {
+            match pipe.call("pi:get_state", json!({})).await {
+                Ok(state) => {
+                    return Ok(state["isStreaming"] != true
+                        && state["isCompacting"] != true
+                        && state["pendingMessageCount"].as_u64().unwrap_or(0) == 0);
+                }
+                Err(e) if attempt == 2 => return Err(e),
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+        unreachable!()
+    }
     pub(super) async fn open_pi(&mut self, native: Option<&str>) -> Result<()> {
         let result = if let Some(id) = native {
             self.pipe
@@ -34,6 +184,7 @@ impl Agent {
             "Pi 会话已改变"
         );
         self.native = path.into();
+        self.path = Some(path.into());
         let model = &v["model"];
         self.settings.model = model["id"]
             .as_str()

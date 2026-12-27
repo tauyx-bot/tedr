@@ -20,15 +20,17 @@ impl Desk {
                 div()
                     .max_w(px(if id == "model-trigger" { 220. } else { 96. }))
                     .text_size(px(tedr_theme::SECONDARY))
-                    .text_color(rgb(if id == "effort-trigger" {
-                        self.p.muted
-                    } else {
-                        self.p.text
-                    }))
+                    .text_color(rgb(self.p.text))
                     .truncate()
                     .child(label.clone()),
             )
-            .dropdown_caret(id != "model-trigger" || self.levels().is_empty());
+            .dropdown_caret(id != "model-trigger");
+        if id == "model-trigger" && !self.levels().is_empty() {
+            let effort = self.selected_effort().unwrap_or("思考");
+            let text = div().text_color(rgb(self.p.muted)).text_size(px(tedr_theme::SECONDARY))
+                .child(menus::effort_label(effort).to_owned());
+            item = item.child(self.composer_node(text, "effort-trigger", "label", effort, false));
+        }
         if let Some(icon) = icon {
             item = item.icon(if id == "agent-trigger" {
                 Icon::default().path(crate::agent_icon(
@@ -63,7 +65,7 @@ impl Desk {
             .disabled(!enabled);
         if id == "attach-trigger" {
             return self.composer_node(
-                self.controls_popover(id, Menu::Tools, button.ghost().bg(rgb(self.p.sidebar)), cx),
+                self.controls_popover(id, Menu::Tools, button.ghost(), cx),
                 id,
                 "button",
                 label,
@@ -71,6 +73,7 @@ impl Desk {
             );
         }
         let item = match id {
+            "send" | "run-submit" if enabled => button.primary().bg(rgb(tedr_theme::BLUE)).text_color(rgb(0xffffff)),
             "send" | "run-submit" | "writer-checking" => button.custom(
                 gpui_component::button::ButtonCustomVariant::new(cx)
                     .color(rgb(tedr_theme::BLUE).into())
@@ -81,13 +84,13 @@ impl Desk {
             "interrupt" => button.danger(),
             _ => button.ghost(),
         }
-        .on_click(cx.listener(move |desk, _, _, cx| {
+        .on_click(cx.listener(move |desk, _, w, cx| {
             if !enabled {
                 return;
             }
             match id {
                 "put" => desk.attach(cx),
-                "interrupt" => desk.interrupt(false, cx),
+                "interrupt" => desk.interrupt(false, w, cx),
                 _ => desk.send_draft(cx),
             }
         }));
@@ -175,7 +178,7 @@ impl Desk {
                     }),
             );
         }
-        if checking {
+        if checking || (!home && !capable("setting")) {
             if let Some(model) = self.selected_model() {
                 send = send.child(
                     div()
@@ -194,21 +197,23 @@ impl Desk {
                         .child(effort.to_owned()),
                 );
             }
-            send = send.child(self.circle(
-                "writer-checking",
-                "正在连接，暂不能发送",
-                Glyph::ArrowUp,
-                false,
-                cx,
-            ));
-            return (row, send);
+            if checking {
+                send = send.child(self.circle(
+                    "writer-checking",
+                    "正在连接，暂不能发送",
+                    Glyph::ArrowUp,
+                    false,
+                    cx,
+                ));
+                return (row, send);
+            }
         } else if self.controls.confirm.is_none() && (home || capable("setting")) {
             let label = self.selected_model().unwrap_or("选择模型");
-            let mut group = div()
+            let group = div()
                 .flex()
                 .items_center()
                 .min_w_0()
-                .rounded_md()
+                .rounded_full().bg(rgb(tedr_theme::SIDE))
                 .hover(|s| s.bg(rgb(tedr_theme::SIDE)))
                 .child(self.chip(
                     "model-trigger",
@@ -217,16 +222,6 @@ impl Desk {
                     Menu::Model,
                     cx,
                 ));
-            if !self.levels().is_empty() {
-                let effort = self.selected_effort();
-                group = group.child(self.chip(
-                    "effort-trigger",
-                    effort.unwrap_or("思考").to_owned(),
-                    None,
-                    Menu::Effort,
-                    cx,
-                ));
-            }
             send = send.child(group);
         }
         if self.controls.confirm.as_ref() == Some(key) {

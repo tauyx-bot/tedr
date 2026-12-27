@@ -1,9 +1,43 @@
 use super::*;
 use crate::sidebar::{Edit, Menu};
 use gpui_component::alert::Alert;
-use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_component::menu::ContextMenuExt;
+
+fn risk_confirmed(answer: Option<usize>) -> bool {
+    answer == Some(1)
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::risk_confirmed;
+
+    #[test]
+    fn only_explicit_confirmation_runs_a_risky_action() {
+        assert!(!risk_confirmed(None));
+        assert!(!risk_confirmed(Some(0)));
+        assert!(!risk_confirmed(Some(2)));
+        assert!(risk_confirmed(Some(1)));
+    }
+}
 
 impl Desk {
+    pub(crate) fn confirm_risk(
+        title: &str,
+        detail: &str,
+        action: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let answer = w.prompt(PromptLevel::Warning, title, Some(detail),
+            &[PromptButton::cancel("取消"), PromptButton::new(action)], cx);
+        cx.spawn_in(w, async move |desk, cx| {
+            if risk_confirmed(answer.await.ok()) {
+                let _ = desk.update_in(cx, run);
+            }
+        }).detach();
+    }
+
     pub(crate) fn is_home(&self) -> bool {
         self.nav.home || self.state.current.is_none()
     }
@@ -86,9 +120,7 @@ impl Desk {
         let title = self.display_title(s);
         let id = s.id.clone();
         let edit = id.clone();
-        let copy = title.clone();
-        let weak = cx.weak_entity();
-        self.tracked(div(), "header", "heading", title.clone(), false)
+        let header = self.tracked(div(), "header", "heading", title.clone(), false)
             .flex()
             .flex_none()
             .h(px(48.))
@@ -99,14 +131,17 @@ impl Desk {
                 self.nav
                     .collapsed
                     .then(|| self.nav_icon("sidebar-toggle", "panel-left", "切换侧栏", cx)),
-            )
-            .child(
+            );
+        if matches!(&self.nav.edit, Some((Edit::Session(target), _)) if target == &s.id) {
+            return header.child(self.rename_editor(cx));
+        }
+        header.child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(15.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(title)
                     .id("session-title")
                     .on_click(cx.listener(move |d, e: &ClickEvent, w, cx| {
@@ -114,18 +149,7 @@ impl Desk {
                             d.edit_nav(Edit::Session(edit.clone()), w, cx);
                         }
                     }))
-                    .context_menu(move |menu, _, _| {
-                        let copy = copy.clone();
-                        let id = id.clone();
-                        let weak = weak.clone();
-                        menu.item(PopupMenuItem::new("重命名会话").on_click(move |_, w, cx| {
-                            let _ = weak
-                                .update(cx, |d, cx| d.edit_nav(Edit::Session(id.clone()), w, cx));
-                        }))
-                        .item(PopupMenuItem::new("复制标题").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                        }))
-                    }),
+                    .context_menu(self.topic_menu(s,false,cx)),
             )
     }
 }
@@ -138,6 +162,11 @@ impl Render for Desk {
         }
         let p = self.p;
         let home = self.is_home();
+        if let Some((Edit::Session(target), _)) = &self.nav.edit
+            && (home || self.state.current.as_ref().is_none_or(|s| &s.id != target))
+        {
+            self.nav.edit = None;
+        }
         if self.settings.open {
             return self.settings_page(cx);
         }
@@ -192,11 +221,7 @@ impl Render for Desk {
                     cx,
                 )));
             }
-            let title = if self.nav.pending.is_some() || self.state.link == Link::Waiting {
-                "正在连接…"
-            } else {
-                "tedr"
-            };
+            let title = "tedr";
             main = main.items_center().justify_center().pb(px(44.)).child(
                 div()
                     .flex()
@@ -206,6 +231,7 @@ impl Render for Desk {
                     .items_center()
                     .child(
                         self.tracked(div(), "welcome", "heading", title, false)
+                            .flex().items_center().gap_3().child(img("icons/tedr.svg").size(px(39.)))
                             .mb(px(24.))
                             .text_size(px(28.))
                             .line_height(px(36.))
