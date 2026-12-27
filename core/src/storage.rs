@@ -113,25 +113,30 @@ impl Store {
         self.query(move|c|{
             let tx=c.transaction()?;
             // Never append an unanchored replay over a native SQLite or local journal.
-            let latest:Option<(String,String)>=tx.query_row("SELECT id,body FROM messages WHERE session=? ORDER BY seq DESC LIMIT 1",[&key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            let latest:Option<String>=tx.query_row("SELECT id FROM messages WHERE session=? ORDER BY seq DESC LIMIT 1",[&key],|r|r.get(0)).optional()?;
             let start=match latest {
                 None=>0,
-                Some((anchor,old))=>match entries.iter().position(|e|e.id==anchor){
-                    Some(i)=>{
-                        let prior:V=serde_json::from_str(&old)?;
-                        if anchor.starts_with("cursor:replay:") && prior["origin"]=="native" && entries[i].text.starts_with(prior["text"].as_str().unwrap_or_default()) && prior["text"]!=entries[i].text {i} else {i+1}
-                    },None=>return Ok(false)
-                },
+                Some(anchor)=>entries.iter().position(|e|e.id==anchor).map_or(entries.len(),|i|i+1),
             };
-            if start==entries.len(){return Ok(false);}
+            let mut changed=0;
             {
-                let mut stmt=tx.prepare_cached("INSERT INTO messages(session,id,body) VALUES(?,?,?) ON CONFLICT(session,id) DO UPDATE SET body=excluded.body WHERE json_extract(messages.body,'$.origin')='native'")?;
+                // Late chunks can extend an earlier stream even when a local row follows it.
+                let mut extend=tx.prepare_cached("UPDATE messages SET body=json_set(body,'$.text',?1)
+                    WHERE session=?2 AND id=?3 AND body->>'origin'='native' AND body->>'kind'=?4
+                    AND body->>'$.turn.id'=?5 AND body->>'$.turn.itemId'=?6
+                    AND instr(?1,body->>'text')=1 AND ?1!=body->>'text'")?;
+                for row in &entries[..start] {
+                    if matches!(row.kind.as_str(),"assistant"|"thinking") && !row.turn.id.is_empty() {
+                        changed+=extend.execute(params![row.text,key,row.id,row.kind,row.turn.id,row.turn.item_id])?;
+                    }
+                }
+                let mut stmt=tx.prepare_cached("INSERT INTO messages(session,id,body) VALUES(?,?,?) ON CONFLICT(session,id) DO NOTHING")?;
                 for batch in entries[start..].chunks(256){
-                    for row in batch {let mut v=json!(row);v["origin"]=json!("native");stmt.execute(params![key,row.id,v.to_string()])?;}
+                    for row in batch {let mut v=json!(row);v["origin"]=json!("native");changed+=stmt.execute(params![key,row.id,v.to_string()])?;}
                 }
             }
             tx.commit()?;
-            Ok(true)
+            Ok(changed>0)
         }).await
     }
     pub async fn forget(&self,key:&str)->Result<()>{
@@ -160,6 +165,23 @@ impl Store {
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[tokio::test]
+    async fn late_replay_extends_native_stream_without_replacing_local_tail()->Result<()>{
+        let dir=tempfile::tempdir()?;
+        let db=Store::open(dir.path())?;
+        let mut row=tedr_protocol::timeline::Entry{id:"m".into(),kind:"assistant".into(),text:"part".into(),..Default::default()};
+        row.turn.id="t".into();row.turn.item_id=Some("item".into());
+        assert!(db.catch_up("s",vec![row.clone()]).await?);
+        db.upsert("s",vec![json!({"id":"local","text":"keep"})]).await?;
+        row.text="partial".into();
+        assert!(db.catch_up("s",vec![row.clone()]).await?);
+        assert!(!db.catch_up("s",vec![row.clone()]).await?);
+        row.turn.id="other".into();row.text.push('!');
+        assert!(!db.catch_up("s",vec![row]).await?);
+        let rows=db.page("s",i64::MAX).await?.0;
+        assert_eq!(rows.len(),2);assert_eq!(rows[0]["text"],"partial");assert_eq!(rows[1]["text"],"keep");
+        Ok(())
+    }
     #[tokio::test]
     async fn rebuild_joins_exact_native_item_without_crossing_turns()->Result<()>{
         let dir=tempfile::tempdir()?;
