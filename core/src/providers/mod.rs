@@ -3,6 +3,7 @@ use crate::process::Pipe;
 use serde_json::{json,Value as V};
 use std::{path::Path,time::Duration};
 mod models;
+pub(crate) mod cursor;
 use tokio::sync::mpsc;
 use base64::Engine;
 
@@ -119,12 +120,8 @@ impl Agent{
                 let v=self.pipe.call("turn/start",json!({"threadId":self.native,"clientUserMessageId":id,"input":input})).await?;
                 self.turn=text(&v["turn"]["id"]).into();
             },
-            "pi"=>self.pipe.write(json!({"type":"prompt","id":id,"message":message,"images":images})).await?,
-            _=>{
-                let params=json!({"sessionId":self.native,"prompt":input});
-                let _:agent_client_protocol::v1::schema::PromptRequest=serde_json::from_value(params.clone())?;
-                self.pipe.write(json!({"jsonrpc":"2.0","method":"session/prompt","id":id,"params":params})).await?;
-            }
+            "pi"=>{self.pipe.call("pi:prompt",json!({"message":message,"images":images})).await?;},
+            _=>self.pipe.acceptance.prompt(&self.pipe,&self.native,id,input).await?,
         }
         Ok(())
     }

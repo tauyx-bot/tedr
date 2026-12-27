@@ -67,11 +67,11 @@ impl Live{
         self.cli.is_none() && self.row["status"]!="working" && self.ask.is_none()
             && self.queue.is_empty() && now.saturating_duration_since(self.last)>=Duration::from_secs(900)
     }
-    fn listen(&mut self,core:&Arc<Core>,slot:&Arc<Mutex<Live>>,mut rx:mpsc::Receiver<V>){
+    fn listen(&mut self,core:&Arc<Core>,slot:&Arc<Mutex<Live>>,mut rx:mpsc::Receiver<V>,mut initial:Option<V>){
         self.generation+=1;let gen_id=self.generation;
         let core=Arc::downgrade(core);let slot=Arc::downgrade(slot);
         tokio::spawn(async move{loop{
-            let msg=rx.recv().await;
+            let msg=match initial.take(){Some(v)=>Some(v),None=>rx.recv().await};
             let (Some(core),Some(slot))=(core.upgrade(),slot.upgrade())else{break};
             let mut s=slot.lock().await;if s.generation!=gen_id{break;}
             let Some(msg)=msg else{s.fail(&core,"Agent 连接已断开");break;};
@@ -94,7 +94,7 @@ impl Live{
         match result{
             Ok((a,events))=>{
                 s.row["settings"]=a.settings.clone();s.agent=Some(a);s.row["writeState"]=json!("writable");s.row["status"]=json!("idle");
-                s.listen(core,&slot,events);s.publish(core);s.save(core).await?;
+                s.listen(core,&slot,events,None);s.publish(core);s.save(core).await?;
                 core.probe(&kind,&cwd.to_string_lossy(),s.agent.as_ref().map(|a|a.pipe.clone()));Ok(())
             },
             Err(e)=>{s.fail(core,&e.to_string());Err(e)}
@@ -123,7 +123,7 @@ impl Live{
         let id=text(&row["id"]).to_string();row["writeState"]=json!("writable");
         core.patch(&row);let slot=core.slot(&id)?;let mut s=slot.lock().await;
         ensure!(s.agent.is_none(),"Agent 返回了正在使用的会话");
-        s.row=row;s.agent=Some(a);s.listen(core,&slot,events);let r=Submission::new(request,message,images)?;
+        s.row=row;s.agent=Some(a);s.listen(core,&slot,events,None);let r=Submission::new(request,message,images)?;
         s.submit(core,r).await?;
         Ok(json!({"ok":true,"type":"run","sessionId":id}))
     }
@@ -133,9 +133,12 @@ impl Live{
         for (_,p) in &r.images{ensure!(PathBuf::from(p).is_file(),"附件不可用");paths.push(p.to_string());}
         let message=r.text.as_str();ensure!(!message.trim().is_empty()||!paths.is_empty());
         let result=if self.row["cli"]==true{
-            let (pipe,events)=Pipe::cli(std::path::Path::new(text(&self.row["cwd"])),text(&self.row["native"]),text(&self.row["settings"]["model"]))?;
+            let (pipe,mut events)=Pipe::cli(std::path::Path::new(text(&self.row["cwd"])),text(&self.row["native"]),text(&self.row["settings"]["model"]))?;
             pipe.finish_input(&format!("{}\n{}\n",message,paths.join("\n"))).await?;
-            self.cli=Some(pipe);self.streamed=false;self.listen(core,&core.slot(self.id())?,events);Ok(())
+            match crate::providers::cursor::cli_confirmation(&mut events).await{
+                Ok(first)=>{self.cli=Some(pipe);self.streamed=false;self.listen(core,&core.slot(self.id())?,events,Some(first));Ok(())},
+                Err(e)=>Err(e),
+            }
         }else{self.agent.as_mut().ok_or_else(||anyhow!("连接不可用"))?.prompt(message,&paths,id).await};
         if let Err(e)=result{
             let reason=e.to_string();if reason.contains("writer")||reason.contains("超时")||reason.contains("断开"){self.fail(core,&reason);}

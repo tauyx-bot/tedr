@@ -6,6 +6,7 @@ use tokio::{io::AsyncWriteExt,process::{ChildStdin,ChildStdout},sync::{mpsc,ones
 
 type Pending=Arc<Mutex<HashMap<String,oneshot::Sender<V>>>>;
 pub struct Pipe{
+    pub(crate) acceptance:crate::providers::cursor::Acceptance,
     input:tokio::sync::Mutex<Option<ChildStdin>>,
     group:ExecGroup,
     pending:Pending,
@@ -56,19 +57,22 @@ impl Pipe{
         let input=ChildStdin::from_std(stdin)?;
         let output=ChildStdout::from_std(stdout)?;
         let pending:Pending=Default::default();let replies=pending.clone();
+        let acceptance=crate::providers::cursor::Acceptance::default();
+        let observer=acceptance.clone();
         let (tx,events)=mpsc::channel(256);
         tokio::spawn(async move{
             let mut records=pi_rpc::codec::JsonlReader::new(output,16<<20);
             while let Ok(Some((v,_)))=records.next().await{
+                observer.observe(&v);
                 if v.get("method").is_none() && (v.get("result").is_some()||v.get("error").is_some()||v["type"]=="response"){
                     let key=v["id"].as_str().map(str::to_owned).unwrap_or_else(||v["id"].to_string());
                     if let Some(sender)=replies.lock().unwrap().remove(&key){let _=sender.send(v);continue;}
                 }
                 if tx.send(v).await.is_err(){break;}
             }
-            replies.lock().unwrap().clear();
+            replies.lock().unwrap().clear();observer.close();
         });
-        Ok((Self{input:Some(input).into(),group,pending,seq:AtomicU64::new(1),spawn_us:[created,job_us,attached.saturating_sub(job_us)]},events))
+        Ok((Self{acceptance,input:Some(input).into(),group,pending,seq:AtomicU64::new(1),spawn_us:[created,job_us,attached.saturating_sub(job_us)]},events))
     }
     pub async fn write(&self,v:V)->Result<()>{
         let mut bytes=serde_json::to_vec(&v)?;ensure!(bytes.len()<=24<<20,"请求过大");bytes.push(b'\n');

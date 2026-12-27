@@ -9,6 +9,7 @@ pub fn run()->Result<()>{
         anyhow::ensure!(args.get(3).map(String::as_str) == Some("--resume"));
         let native = uuid::Uuid::parse_str(&args[4])?;
         let input = io::read_to_string(io::stdin().lock())?;
+        if input.trim()=="reject"{emit(json!({"type":"result","is_error":true,"result":"rejected"}));return Ok(());}
         emit(json!({"type":"result","result":format!("{native}:{}",input.trim())}));
         return Ok(());
     }

@@ -63,6 +63,8 @@ async fn cursor_cli_resume_and_codex_writer_conflict() -> Result<()> {
     assert_eq!(b.request("drafts",V::Null).await?[0][2],"未发送");
     b.watch(&cursor,2).await?;
     b.call(json!({"type":"check","sessionId":cursor})).await?;
+    ensure!(b.call(json!({"type":"send","sessionId":cursor,"text":"reject"})).await.is_err());
+    ensure!(!has(&b.watch(&cursor,3).await?,3,"reject"));
     for msg in ["第一轮", "第二轮"] {
         b.call(json!({"type":"send","sessionId":cursor,"text":msg})).await?;
         b.wait(|v|has(v,2,&format!("{native}:{msg}"))).await?;
@@ -159,6 +161,9 @@ async fn lan()->Result<()>{
         let id=reply["sessionId"].as_str().unwrap().to_owned();eprintln!("{agent} created {:?}",start.elapsed());
         let first=b.watch(&id,sub).await?;
         if !has(&first,sub,"模拟回复"){b.wait(|v|has(v,sub,"模拟回复")).await?;}
+        let refused=b.request("control",json!({"type":"send","machineId":"local","sessionId":id,"requestId":"rejected-message","text":"reject"})).await?;
+        ensure!(refused["ok"]==false && refused["error"]=="rejected","{agent} rejection: {refused}");
+        ensure!(!has(&b.watch(&id,sub+100).await?,sub+100,"reject"));
         if agent!="cursor"{b.call(json!({"type":"setting","op":"set_thinking","value":"high","sessionId":id})).await?;}
         for n in 0..3{let msg=format!("中文对话 {n}");b.call(json!({"type":"send","text":msg,"sessionId":id})).await?;
             b.wait(|v|has(v,sub,&format!("模拟回复 42：{msg}"))).await?;}
