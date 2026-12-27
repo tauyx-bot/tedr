@@ -24,7 +24,7 @@ impl Reader {
                 }
                 let at = offset;
                 offset += n as u64;
-                let Ok(v) = serde_json::from_slice::<V>(&line) else {
+                let Some(v) = record_line(&line,at)? else {
                     continue;
                 };
                 let file_index = self.mark.pi_index;

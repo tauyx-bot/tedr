@@ -217,21 +217,18 @@ pub struct News {
     pub replace: bool,
 }
 
-/// Validate the file header and the boundary before reusing a JSONL offset.
+/// Check the consumed prefix, including edits away from either boundary.
 fn checkpoint(path:&Path,offset:u64)->Result<[u8;32]> {
     use sha2::{Digest,Sha256};
-    let mut file=fs::File::open(path)?;
     let mut digest=Sha256::new();
-    let mut buf=[0;4096];
-    let len=offset.min(buf.len() as u64) as usize;
-    file.read_exact(&mut buf[..len])?;
-    digest.update(&buf[..len]);
-    if offset>len as u64 {
-        file.seek(SeekFrom::Start(offset-len as u64))?;
-        file.read_exact(&mut buf[..len])?;
-        digest.update(&buf[..len]);
-    }
+    let n=std::io::copy(&mut fs::File::open(path)?.take(offset), &mut digest)?;
+    anyhow::ensure!(n==offset,"历史读取期间文件已截断");
     Ok(digest.finalize().into())
+}
+
+fn record_line(line:&[u8],offset:u64)->Result<Option<V>> {
+    if line.iter().all(u8::is_ascii_whitespace) {return Ok(None);}
+    serde_json::from_slice(line).map(Some).map_err(|_|anyhow::anyhow!("历史记录损坏，字节位置 {offset}"))
 }
 
 #[test]
@@ -295,7 +292,7 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     } else {
         fs::metadata(path)?.len()
     };
-    let version = match agent { "codex" => 8, "pi" => 6, "cursor" => 5, _ => 3 };
+    let version = match agent { "codex" => 9, "pi" => 7, "cursor" => 5, _ => 3 };
     let plain=!cursor && packed.is_none();
     let valid=match mark.as_ref() {
         Some(m) if m.offset==0=>true,
@@ -416,14 +413,17 @@ impl Reader {
         let mut line = vec![];
         loop {
             line.clear();
-            let n = file.read_until(b'\n', &mut line)?;
+            let n = if agent == "codex" {
+                orca_lineage::rollout_line(&mut file,&mut line,orca_lineage::LINE_LIMIT)?
+            } else {file.read_until(b'\n', &mut line)?};
             // The writer may be in the middle of the last line.
             if n == 0 || line.last() != Some(&b'\n') {
                 return Ok(());
             }
             let id = format!("native:{}", self.mark.offset);
+            let record=record_line(&line,self.mark.offset)?;
             self.mark.offset += n as u64;
-            if let Ok(v) = serde_json::from_slice::<V>(&line) {
+            if let Some(v) = record {
                 if agent == "codex" {
                     self.codex(id, &v);
                 } else {
@@ -774,21 +774,38 @@ mod tests {
         let root=tempfile::tempdir()?;
         for agent in ["codex","pi"] {
             let path=root.path().join(format!("{agent}.jsonl"));
-            let line=|body|{
+            let line=|body:&str|{
                 let record=if agent=="pi" {json!({"type":"message","message":{"role":"user","content":body}})} else {json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":body}]}})};
                 format!("{record}\n")
             };
-            fs::write(&path,line("one"))?;
+            let pad=line(&"x".repeat(5000));
+            let record=|body|format!("{pad}{}{pad}",line(body));
+            fs::write(&path,record("one"))?;
             let old=read(&path,agent,None)?;
-            fs::write(&path,line("two"))?;
+            fs::write(&path,record("two"))?;
             let changed=read(&path,agent,Some(old.mark))?;
             assert!(changed.replace,"{agent}");
-            assert_eq!(changed.rows[0]["text"],"two");
-            fs::write(&path,line("two")+&line("three"))?;
+            assert_eq!(changed.rows[1]["text"],"two");
+            fs::write(&path,record("two")+&line("three"))?;
             let next=read(&path,agent,Some(changed.mark))?;
             assert!(!next.replace);
             assert_eq!(next.rows.len(),1);
             assert_eq!(next.rows[0]["text"],"three");
+        }
+        Ok(())
+    }
+    #[test]
+    fn partial_line_waits_and_corrupt_line_rejects_the_batch()->Result<()> {
+        let root=tempfile::tempdir()?;
+        for agent in ["codex","pi"] {
+            let path=root.path().join(format!("{agent}.jsonl"));
+            let record=if agent=="pi" {json!({"type":"message","message":{"role":"user","content":"ok"}})} else {json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"ok"}]}})};
+            let prefix=format!("{record}\n");
+            fs::write(&path,format!("{prefix}{{"))?;
+            let first=read(&path,agent,None)?;
+            assert_eq!(first.mark.offset,prefix.len() as u64);
+            fs::write(&path,format!("{prefix}{{broken\n{record}\n"))?;
+            assert!(read(&path,agent,Some(first.mark)).is_err(),"{agent}");
         }
         Ok(())
     }

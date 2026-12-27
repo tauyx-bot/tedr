@@ -2,6 +2,8 @@
 
 ## Orca 轮次规则
 
+`history/orca_lineage.rs` 的 `rollout_line` 局部适配 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/native-chat/transcript-history/codex/codex-local-history.ts` 和 `src/main/native-chat/transcript-streaming/transcript-stream-lines.ts`。使用 Rust `BufRead` 计数并跳过 16 MiB 以上的标准 compacted 检查点；活动文件半行等后续追加，父段要求完整边界。
+
 `providers/orca_acp_replay.rs` 局部适配 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/acp/history/acp-history-replay.ts` 的标记输入边界及 `src/main/acp/timeline/acp-turn-messages.ts` 的具名通道归属。限定于单次有界重放，未引入跨连接 owner 缓存或其他 Agent 的正文匹配策略。测试为本地组合样例。
 
 同一固定提交的新增适配（Lovecast Inc., MIT）：

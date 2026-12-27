@@ -5,6 +5,80 @@ use anyhow::{Context, ensure};
 use std::collections::HashSet;
 use uuid::Uuid;
 
+pub(super) const LINE_LIMIT: usize = 16 * 1024 * 1024;
+
+// Orca transcript-stream-lines.ts: retain the physical byte count and only the
+// outer fields of an oversized, non-visible Codex compaction checkpoint.
+pub(super) fn rollout_line(
+    input: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    limit: usize,
+) -> Result<usize> {
+    let mut n = input
+        .by_ref()
+        .take(limit as u64 + 1)
+        .read_until(b'\n', line)?;
+    if n <= limit || line.last() == Some(&b'\n') {
+        return Ok(n);
+    }
+    const PAYLOAD: &[u8] = b",\"payload\":{";
+    let head = line
+        .windows(PAYLOAD.len())
+        .position(|w| w == PAYLOAD)
+        .context("Codex 历史消息超过大小限制")?;
+    let meta = std::str::from_utf8(&line[..head])?;
+    let fields = meta
+        .strip_prefix("{\"timestamp\":\"")
+        .and_then(|s| s.split_once("\","));
+    let valid = fields.is_some_and(|(stamp, rest)| {
+        let rest = rest
+            .strip_prefix("\"ordinal\":")
+            .and_then(|s| s.split_once(','))
+            .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(rest, |(_, tail)| tail);
+        !stamp.contains(['"', '\\']) && rest == "\"type\":\"compacted\""
+    });
+    ensure!(valid, "Codex 历史消息超过大小限制");
+    line.truncate(head + PAYLOAD.len());
+    loop {
+        let buf = input.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(n);
+        }
+        let newline = buf.iter().position(|b| *b == b'\n');
+        let used = newline.map_or(buf.len(), |i| i + 1);
+        input.consume(used);
+        n += used;
+        if newline.is_some() {
+            line.extend_from_slice(b"}}\n");
+            return Ok(n);
+        }
+    }
+}
+
+#[test]
+fn oversized_checkpoint_keeps_ordinal_and_physical_boundary() -> Result<()> {
+    let full = format!("{}\n", json!({"padding":"x".repeat(512)}));
+    let start = r#"{"timestamp":"t","ordinal":17,"type":"compacted","payload":{"#;
+    let record = format!("{start}{}}}\n", &full[1..full.len() - 1]);
+    let mut line = Vec::new();
+    let data = format!("{record}next\n");
+    let mut input = BufReader::with_capacity(9, data.as_bytes());
+    assert_eq!(rollout_line(&mut input, &mut line, 96)?, record.len());
+    let result: V = serde_json::from_slice(&line)?;
+    assert_eq!(result["ordinal"], 17);
+    assert_eq!(result["payload"], json!({}));
+    line.clear();
+    input.read_until(b'\n', &mut line)?;
+    assert_eq!(line, b"next\n");
+    line.clear();
+    rollout_line(&mut record.trim_end().as_bytes(), &mut line, 96)?;
+    assert_ne!(line.last(), Some(&b'\n'));
+    line.clear();
+    assert!(rollout_line(&mut full.as_bytes(), &mut line, 96).is_err());
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct Position {
     #[serde(deserialize_with = "parse_id")]
@@ -150,18 +224,10 @@ impl Reader {
             };
             loop {
                 line.clear();
-                if input
-                    .by_ref()
-                    .take(16 * 1024 * 1024 + 1)
-                    .read_until(b'\n', &mut line)?
-                    == 0
-                {
+                if rollout_line(&mut input, &mut line, LINE_LIMIT)? == 0 {
                     break;
                 }
-                ensure!(
-                    line.last() == Some(&b'\n') && line.len() <= 16 * 1024 * 1024,
-                    "Codex 父记录行边界无效"
-                );
+                ensure!(line.last() == Some(&b'\n'), "Codex 父记录行边界无效");
                 if line.iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }

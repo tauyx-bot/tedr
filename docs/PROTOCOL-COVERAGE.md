@@ -1,6 +1,6 @@
 # 消息协议覆盖清单
 
-本轮增量（模块状态仍为未完成）：ACP 重放按 prompt、通道及 messageId 归属具名文本；有 promptIndex 的主输入之后，未标记输入作为追加。隐藏上下文不切换当前轮次。只有已知末行锚点或空库允许追加；没有锚点时只允许会话、记录、轮次、消息及类型都匹配的原生正文前缀增长。缺少可信输入身份时拒绝整批，不按正文推断。尚未解决无锚点外部新增、全量撤销重放及过期写入者隔离。
+ACP 重放按 prompt、通道及 messageId 归属具名文本；追加输入按 eventId 分组，保留同一事件下的多帧文字和附件。恢复与原生刷新共用导入锁和会话代次检查，握手超时不取消已开始的重放事务。可越过本地通知定位已知记录；正式结束的快照可缩短已存文本，计划撤销后旧内容不能将其恢复。无法确定新增范围时保留本地历史并提示。尚缺无可信锚点外部补入、完整跨来源映射和所有过期任务竞争用例。
 
 原生缓存重建保留首条匹配消息之前的本地记录；已关联本地 ID 用 SQLite 消息 JSON 内部标记 `linked` 在再次重建时沿用。实时完整快照关闭对应流式块，忽略其后迟到的增量，允许后续完整快照校正。
 
@@ -8,7 +8,7 @@ Orca `bab3c9a4af65e9963174912a6e5bc40e41728bee`，源路径相对 `src/`，许�
 
 | 上游文件及关键依赖 | 上游测试 | Rust 对应及已验证范围 | 状态及差异 |
 | --- | --- | --- | --- |
-| main/native-chat/transcript-history/codex/codex-local-history.ts → codex-rollout-history-source.ts | journal-codex-history.test.ts | history/orca_lineage.rs：三层 history_base、活动/归档/zstd、严格字节与 ordinal 边界、头部复核、循环和截断 | 未完成：超大压缩检查点的跳过策略及文件变动全矩阵 |
+| main/native-chat/transcript-history/codex/codex-local-history.ts → codex-rollout-history-source.ts、transcript-streaming/transcript-stream-lines.ts | journal-codex-history.test.ts、oversized_checkpoint_keeps_ordinal_and_physical_boundary | history/orca_lineage.rs：三层 history_base、活动/归档/zstd、严格字节与 ordinal 边界、超限 compacted 仅保留头部，按物理长度计数 | 未完成：文件变动全矩阵 |
 | main/codex/history/rollouts/codex-rollout-item-projection.ts → structured/items/codex-image-item-translation.ts | transcript-line-decoders-codex.test.ts | orca_codex_image.rs：内嵌图、超限和无效编码、单次生成；intervening_usage_does_not_detach_local_image | 未完成：不直接打开 savedPath；远端文件读取须另有受信资源通道 |
 | main/native-chat/agent-session-journal/history-import/journal-codex-history.ts → journal-codex-history-placement.ts | journal-codex-history.test.ts | history/orca_codex.rs：split_lifecycle_replaces_started_and_keeps_terminal，开始、完成、迟到、跨批次耗时 | 未完成：多轮交错时的完整所有权和位置协调 |
 | main/codex/history/journal-views/codex-history-import-plan.ts → codex-history-observations.ts、codex-history-item-keys.ts、codex-history-helper-import.ts | journal-codex-history.test.ts | helper_notifications_and_replayed_items_do_not_open_turns | 未完成：完整 helper、saved constraints 与历史覆盖关系 |
