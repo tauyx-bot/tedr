@@ -313,22 +313,28 @@ impl Live {
         let result = tokio::time::timeout(Duration::from_secs(timeout), async {
             let (mut a, events) = started?;
             a.open(&cwd, Some(&native)).await?;
-            let replay = a.pipe.take_replay();
-            let entries = replay.project()?;
-            let _importing=slot.importing.lock().await;
-            ensure!(slot.lock().await.generation==generation,"会话已变化");
-            if !entries.is_empty() && core.db.catch_up(id, entries).await? {
-                core.publish(json!({"type":"reload","sessionId":id}));
-            }
-            Ok::<_, anyhow::Error>((a, events))
+            let entries = a.pipe.take_replay().project()?;
+            Ok::<_, anyhow::Error>((a, events, entries))
         })
         .await
         .map_err(|_| anyhow!("会话连接超时，请重新检查"))
         .and_then(|x| x);
+        // Use refresh's lock order. A connection timeout must not detach an SQLite write.
+        let _importing = slot.importing.lock().await;
         let mut s=slot.lock().await;
         ensure!(s.generation==generation && s.row.native==native,"会话已变化");
         match result {
-            Ok((a, events)) => {
+            Ok((a, events, entries)) => {
+                if !entries.is_empty() {
+                    match core.db.catch_up(id, entries).await {
+                        Ok(true) => core.publish(json!({"type":"reload","sessionId":id})),
+                        Ok(false) => {}
+                        Err(e) => {
+                            s.fail(core, &e).await;
+                            return Err(e);
+                        }
+                    }
+                }
                 s.row.view.settings = a.settings.clone();
                 s.row.path = s.row.path.take().or_else(|| a.path.clone());
                 s.agent = Some(a);

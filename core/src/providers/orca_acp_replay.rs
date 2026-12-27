@@ -49,9 +49,9 @@ impl Replay {
         let mut rows: Vec<Entry> = Vec::new();
         let mut turn = String::new();
         let mut marked = false;
+        let mut last_group = String::new();
         let mut prompts = std::collections::HashMap::<String, String>::new();
         let mut owners = std::collections::HashMap::<(String, &str, String), usize>::new();
-        let mut events = std::collections::HashSet::new();
         let mut positions = std::collections::HashMap::<String, usize>::new();
         let mut occurrences = std::collections::HashMap::<String, usize>::new();
         let mut identity = |turn: &str, kind: &str, message: &str| {
@@ -68,11 +68,6 @@ impl Replay {
         for p in self.frames {
             let u = &p["update"];
             if u["_meta"]["hideFromScrollback"] == true {
-                continue;
-            }
-            if let Some(id) = p["_meta"]["eventId"].as_str().filter(|s| !s.is_empty())
-                && !events.insert(id.to_owned())
-            {
                 continue;
             }
             if !turn.is_empty()
@@ -122,11 +117,19 @@ impl Replay {
             let message = text(&u["messageId"]);
             let prompt = text(&p["_meta"]["promptId"]);
             let index = u["_meta"]["promptIndex"].as_u64();
-            let mut followup = false;
+            let mut group = message;
+            let mut continuation = true;
             if kind == "user" {
                 marked |= index.is_some();
-                followup = u["_meta"]["interjection"] == true || (marked && index.is_none());
-                if !followup {
+                let followup = u["_meta"]["interjection"] == true || (marked && index.is_none());
+                if followup {
+                    // One interjection event can contain several text and media frames.
+                    if let Some(id) = p["_meta"]["eventId"].as_str().filter(|s| !s.is_empty()) {
+                        group = id;
+                    } else {
+                        continuation = false;
+                    }
+                } else {
                     turn = if !prompt.is_empty() {
                         prompt.into()
                     } else if let Some(i) = index {
@@ -148,7 +151,7 @@ impl Replay {
                 if kind == "user" && entry.output_image() {
                     entry.blocks.clear();
                 }
-                entry.id = identity(&turn, &entry.kind, message);
+                entry.id = identity(&turn, &entry.kind, group);
                 entry.turn.id.clone_from(&turn);
                 entry.turn.item_id = Some(message.into());
                 rows.push(entry);
@@ -179,11 +182,12 @@ impl Replay {
                 }
                 ensure!(scope == &turn, "Cursor 历史回答归属不明确，已保留本地记录");
                 owners.insert(key, rows.len());
-            } else if !followup
+            } else if continuation
                 && let Some(last) = rows.last_mut()
                 && last.turn.id == turn
                 && last.kind == kind
                 && last.turn.item_id.as_deref() == Some(message)
+                && (kind != "user" || last_group == group)
             {
                 last.text.push_str(body);
                 continue;
@@ -195,7 +199,10 @@ impl Replay {
             };
             entry.turn.id = turn.clone();
             entry.turn.item_id = Some(message.into());
-            entry.id = identity(&turn, kind, message);
+            entry.id = identity(&turn, kind, group);
+            if kind == "user" {
+                group.clone_into(&mut last_group);
+            }
             rows.push(entry);
         }
         Ok(rows)
@@ -290,6 +297,33 @@ fn replay_scopes_named_channels_and_marked_followups() {
             ("b", "two")
         ]
     );
+}
+
+#[test]
+fn one_interjection_can_span_multiple_blocks() {
+    let mut r = Replay::default();
+    for (event, content) in [
+        ("initial", json!({"type":"text","text":"same"})),
+        ("first", json!({"type":"text","text":"sa"})),
+        ("first", json!({"type":"text","text":"me"})),
+        (
+            "first",
+            json!({"type":"resource_link","name":"doc","uri":"https://example.org/doc"}),
+        ),
+        ("second", json!({"type":"text","text":"same"})),
+    ] {
+        r.frames
+            .push(json!({"_meta":{"eventId":event,"promptId":"p"},"update":{
+                "sessionUpdate":"user_message_chunk","content":content,
+                "_meta":{"interjection":event!="initial"}
+            }}));
+    }
+    let rows = r.project().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|e| e.turn.id == "p"));
+    assert_eq!(rows[2].kind, "resource");
+    assert_eq!(rows[1].text, "same");
+    assert_ne!(rows[1].id, rows[3].id);
 }
 
 #[test]
