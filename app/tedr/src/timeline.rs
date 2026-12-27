@@ -3,7 +3,6 @@ mod cards;
 mod model;
 mod zeron_groups;
 mod zeron_viewport;
-use zeron_viewport::ViewportAnchor;
 mod sheprd_interaction;
 mod sheprd_pictures;
 mod sheprd_view;
@@ -24,7 +23,6 @@ struct Display {
 
 pub(crate) struct Bookmark {
     key: (String, String),
-    anchor: Option<ViewportAnchor>,
     groups: HashSet<String>,
     expanded: HashSet<String>,
     display: Display,
@@ -110,22 +108,7 @@ impl Desk {
             }
         }
     }
-    fn checkpoint(&mut self){
-        let Some(chat)=self.chat.as_ref().filter(|c|c.data.loaded&&c.restore.is_none())else{return};
-        let offset=chat.data.feed.list.logical_scroll_top();
-        let Some(row)=chat.data.rows.get(offset.item_ix)else{return};
-        let index=self.reading_positions.iter().position(|p|p.machine==chat.key.0&&p.session==chat.key.1);
-        if chat.data.feed.following(){
-            if let Some(i)=index{self.reading_positions.remove(i);self.save_preferences();}
-            return;
-        }
-        if index.is_some_and(|i|{let p=&self.reading_positions[i];p.block==row.key.0&&(p.offset-f32::from(offset.offset_in_item)).abs()<0.5}){return;}
-        let pos=tedr_protocol::drafts::ReadingPosition{machine:chat.key.0.clone(),session:chat.key.1.clone(),block:row.key.0,message:row.id.to_string(),index:offset.item_ix,offset:offset.offset_in_item.into(),groups:chat.data.groups.iter().cloned().collect(),expanded:chat.data.expanded.iter().cloned().collect()};
-        if let Some(i)=index{self.reading_positions.remove(i);}
-        self.reading_positions.insert(0,pos);self.reading_positions.truncate(32);self.save_preferences();
-    }
     pub(crate) fn remember_chat(&mut self, cx: &mut Context<Self>) {
-        self.checkpoint();
         let Some(mut chat) = self.chat.take() else {
             return;
         };
@@ -133,16 +116,12 @@ impl Desk {
         if chat.phase != Phase::Active || !chat.data.loaded {
             return;
         }
-        let top = chat.data.feed.list.logical_scroll_top();
-        let anchor =
-            ViewportAnchor::capture(&chat.data.rows, top).filter(|_| !chat.data.feed.following());
         chat.display.menu = None;
         chat.display.copied = None;
         let cache = &mut self.rich.bookmarks;
         cache.retain(|b| b.key != chat.key);
         cache.push_back(Bookmark {
             key: chat.key,
-            anchor,
             groups: chat.data.groups,
             expanded: chat.data.expanded,
             display: chat.display,
@@ -211,7 +190,7 @@ impl Desk {
             chat.restore = cache
                 .iter()
                 .position(|b| b.key == key)
-                .and_then(|i| cache.remove(i)).or_else(||self.reading_positions.iter().find(|p|p.machine==key.0&&p.session==key.1).map(|p|Bookmark{key:key.clone(),anchor:Some(ViewportAnchor::from_saved(p)),groups:p.groups.iter().cloned().collect(),expanded:p.expanded.iter().cloned().collect(),display:Default::default()}));
+                .and_then(|i| cache.remove(i));
             chat
         });
         if chat.active && chat.mode==mode {
@@ -223,7 +202,6 @@ impl Desk {
         let stream = Timeline::open(&key.0, &key.1,mode);
         chat.poll = Some(cx.spawn(async move |this, cx| {
             let mut loading_history = false;
-            let mut saved=std::time::Instant::now();
             loop {
                 #[cfg(all(windows,not(feature="automation")))]
                 if crate::tray::hidden(){
@@ -273,28 +251,9 @@ impl Desk {
                                 chat.data.feed.on_own_send(row.key);
                             }
                             if chat.data.loaded
-                                && let Some(mut mark) = chat.restore.take()
+                                && let Some(mark) = chat.restore.take()
                             {
-                                chat.display = std::mem::take(&mut mark.display);
-                                if let Some(anchor) = &mark.anchor {
-                                    if let Some(top) =
-                                        anchor.resolve_exact(&chat.data.rows).or_else(|| {
-                                            (!chat.data.has_more)
-                                                .then(|| anchor.resolve(&chat.data.rows))
-                                                .flatten()
-                                        })
-                                    {
-                                        chat.data.feed.hold();
-                                        chat.data.feed.list.scroll_to(top);
-                                    } else if chat.data.has_more
-                                        && chat.data.stale.is_none()
-                                        && stream.history()
-                                    {
-                                        loading_history = true;
-                                        mark.display = std::mem::take(&mut chat.display);
-                                        chat.restore = Some(mark);
-                                    }
-                                }
+                                chat.display = mark.display;
                             }
                             chat.sync_reading(&desk.rich);
                             chat.pictures.retain(&chat.data, cx);
@@ -314,7 +273,6 @@ impl Desk {
                             loading_history = stream.history();
                         }
                         chat.load_picture(cx);
-                        if saved.elapsed()>=Duration::from_millis(350){desk.checkpoint();saved=std::time::Instant::now();}
                         true
                     }),
                     Ok(true)

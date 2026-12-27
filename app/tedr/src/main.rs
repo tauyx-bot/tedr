@@ -206,7 +206,6 @@ fn main() {
 
 struct Desk {
     settings: settings::SettingsPage,
-    reading_positions: Vec<tedr_protocol::drafts::ReadingPosition>,
     nav: sidebar::Navigation,
     preferences: Option<Drafts>,
     preference_error: bool,

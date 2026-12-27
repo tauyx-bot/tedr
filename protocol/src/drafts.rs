@@ -15,7 +15,6 @@ pub struct Project {
 #[serde(default)]
 pub struct Preferences {
     pub desktop: DesktopOptions,
-    pub reading: Vec<ReadingPosition>,
     pub agents: std::collections::HashMap<String, String>,
     pub home: bool,
     pub project: Option<String>,
@@ -58,18 +57,6 @@ impl DesktopOptions {
             .get(machine)
             .is_some_and(|v| v.iter().any(|a| a == agent))
     }
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
-pub struct ReadingPosition {
-    pub machine: String,
-    pub session: String,
-    pub block: u64,
-    pub message: String,
-    pub index: usize,
-    pub offset: f32,
-    pub groups: Vec<String>,
-    pub expanded: Vec<String>,
 }
 
 pub struct Drafts {

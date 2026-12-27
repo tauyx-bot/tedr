@@ -89,7 +89,6 @@ impl Desk {
         }
         let mut desk = Self {
             settings: Default::default(),
-            reading_positions: Vec::new(),
             nav: Default::default(),
             preferences: drafts::backend(demo, Drafts::preferences),
             preference_error: false,
@@ -146,7 +145,6 @@ impl Desk {
                 crate::tray::refresh(&self.state.data.sessions, &self.settings.options);
                 if !self.state.touched {
                     self.nav.home = prefs.home || prefs.recent.is_empty();
-                    self.reading_positions = prefs.reading.clone();
                     self.nav.collapsed = prefs.collapsed;
                     self.nav.titles = prefs.titles.clone();
                     self.controls.agents = prefs.agents.clone();
@@ -187,7 +185,6 @@ impl Desk {
         if let Some(store) = &self.preferences {
             store.save_preferences(&tedr_protocol::drafts::Preferences {
                 desktop: self.settings.options.clone(),
-                reading: self.reading_positions.clone(),
                 agents: self.controls.agents.clone(),
                 titles: self.nav.titles.clone(),
                 collapsed: self.nav.collapsed,

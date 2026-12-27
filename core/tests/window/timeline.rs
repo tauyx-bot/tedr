@@ -522,6 +522,11 @@ fn reading_and_questions() -> Result<()> {
 fn history_and_follow() -> Result<()> {
     run(|w, root| {
         open(w, "paged", 300)?;
+        w.call("scroll", &["timeline", "1200"])?;
+        w.wait(|t| node(t, "assistant:row-300").is_none())?;
+        w.click("new-session")?;
+        open(w, "paged", 300)?;
+        ensure!(node(&w.call("tree", &[])?, "assistant:row-300").is_some());
         let mut last = top(w)?;
         let mut pages = 0;
         for _ in 0..45 {
@@ -533,10 +538,6 @@ fn history_and_follow() -> Result<()> {
             ensure!(cur.0 < last.0, "upward scroll {last:?} -> {cur:?}");
             if cur.2 > last.2 {
                 pages += 1;
-                same(w, cur)?;
-                w.click("new-session")?;
-                w.click("session:local:local:codex:paged")?;
-                w.wait(|t| node(t, &format!("assistant:row-{}", cur.0)).is_some())?;
                 same(w, cur)?;
             }
             last = cur;

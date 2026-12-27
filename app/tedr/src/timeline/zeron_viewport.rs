@@ -113,9 +113,6 @@ pub(super) struct ViewportAnchor {
 }
 
 impl ViewportAnchor {
-    pub(super) fn from_saved(p:&tedr_protocol::drafts::ReadingPosition)->Self{
-        Self{row_id:EntryId(p.block),entry_id:p.message.clone().into(),fallback_ix:p.index,offset_in_row:px(p.offset)}
-    }
     pub(super) fn capture(rows: &[Row], scroll_top: ListOffset) -> Option<Self> {
         let fallback_ix = scroll_top.item_ix.min(rows.len().checked_sub(1)?);
         let row = &rows[fallback_ix];
