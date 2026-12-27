@@ -28,7 +28,7 @@ async function watch({machineId,sessionId,signal,emit,history}) {
                     ...(['tool','result','diff'].includes(r.kind)?{callId:r.callId??'fixture-call',name:r.name??(r.kind==='diff'?'src/orders/Orders.tsx':'Shell')}:{})});
             }
         }
-        let first=model.fixture==='paged-chat' ? Math.max(0,entries.length-100) : 0;
+        let first=model.fixture.startsWith('paged-') ? Math.max(0,entries.length-100) : 0;
         history(()=>{
             const end=first;
             first=Math.max(0,first-100);
@@ -42,14 +42,35 @@ async function watch({machineId,sessionId,signal,emit,history}) {
 let serial = 0;
 async function simulate(request) {
     if (!request || !delivered.machines.some(m=>m.id===request.machineId && m.online)) return {ok:false,error:'offline'};
-    if (request.type==='models' && request.provider==='cursor') return {ok:true,type:'models',models:['auto','cursor-test']};
+    if(request.type==='project'){
+        const projects=model.snapshot.projects??=[];
+        const {machineId:machine,cwd:path,op}=request;
+        const p=projects.find(v=>v.machine===machine&&v.path===path);
+        if(op==='browse')return {ok:true,type:'directories',paths:['/home','/srv']};
+        if(op==='add'&&!p)projects.push({machine,path,name:request.name||path.split(/[\\/]/).at(-1),favorite:false,collapsed:false});
+        if(op==='remove'&&p)projects.splice(projects.indexOf(p),1);
+        if(op==='update'&&p){p.name=request.name||p.name;p.favorite=request.pinned??p.favorite;p.collapsed=request.collapsed??p.collapsed;}
+        update();return {ok:true,type:'project',path};
+    }
+    if(request.type==='models'){
+        const {machineId:machine,provider:agent}=request;
+        const catalogs=model.snapshot.catalogs??=[];
+        let catalog=catalogs.find(c=>c.machine===machine&&c.agent===agent);
+        if(!catalog){
+            const models=agent==='cursor'?['auto','cursor-test']:['fixture','fixture-pro'];
+            catalog={machine,agent,models:models.map(id=>({id,name:id,reasoning:['low','medium','high']}))};
+            catalogs.push(catalog);
+        }
+        if(request.model){catalog.model=request.model;catalog.thinking=request.thinking;}
+        update();return {ok:true,type:'models'};
+    }
     if (request.type==='run') {
         if(['codex','pi','cursor-agent'].includes(request.argv?.[0]) && request.argv.length>1){
             const title=request.argv.at(-1);
             const id=`fixture-${++serial}`;
             const machineId=request.machineId;
             const agent=request.argv[0].replace('-agent','');
-            model.snapshot.sessions.unshift({id,machineId,title,cwd:request.cwd??'',time:'刚刚',agent,
+            model.snapshot.sessions.unshift({id,machineId,title,cwd:request.cwd??'',time:'刚刚',updatedAt:Date.now(),agent,
                 status:'idle',capabilities:['timeline','send','put','interrupt']});
             const add=(kind,text,extra={})=>model.backendOnly.push({kind,text,machineId,sessionId:id,time:'18:39',...extra});
             add('user',title);
@@ -69,6 +90,12 @@ async function simulate(request) {
         return {ok:true,type:'run',sessionId:id};
     }
     const s=model.snapshot.sessions.find(s=>s.machineId===request.machineId && s.id===request.sessionId);
+    if(s&&request.type==='check'){s.writeState='writable';s.writeReason='';update();return {ok:true,type:'check'};}
+    if(s&&request.type==='setting'){
+        s.settings??={model:'fixture',reasoning:['low','medium','high'],thinking:'medium',permission:'read-only'};
+        s.settings[{set_model:'model',set_thinking:'thinking',set_permission_mode:'permission'}[request.op]]=request.value;
+        update();return {ok:true,type:'setting'};
+    }
     if(s?.questionnaire&&request.type==='answer'&&request.askId===s.questionnaire.id){
         const a=request.answers;
         if(a.target?.[0]!=='测试环境'||a.checks?.join(',')!=='类型检查,单元测试'||a.note?.[0]!=='仅使用模拟数据')return {ok:false,error:'wrong_answers'};
@@ -76,8 +103,13 @@ async function simulate(request) {
     }
     if (!s || !s.capabilities.includes(request.type) || s.status==='blocked') return {ok:false,error:'blocked'};
     if(request.type==='send') {
+        if(request.text==='test:occupied'){s.writeState='occupied';s.writeReason='此会话正在其他客户端中使用';update();return {ok:false,error:s.writeReason};}
         if(request.text==='test:failure') return {ok:false,error:'rejected'};
         if(request.text==='test:uncertain') return {ok:false,error:'unconfirmed'};
+        if(model.fixture==='own-turn'){
+            const entry={id:'own-prompt',kind:'user',text:request.text};
+            for(const sub of subscriptions)if(sub.match({machineId:s.machineId,sessionId:s.id}))await sub.emit({type:'timeline',entries:[entry],reset:false,stale:false,ownTurn:entry.id});
+        }
         s.status='working';
         update();
         return {ok:true,type:'send',delivery:'submitted',turn:1,started:true};
@@ -102,9 +134,11 @@ let delay = 0;
 let duplicate = false;
 let reorder = false;
 let delivered = view();
+publish(delivered);
 
 function view() {
     const copy = structuredClone(model.snapshot);
+    for(const s of copy.sessions){s.writeState??='writable';s.settings??={model:'fixture',reasoning:['low','medium','high'],thinking:'medium',permission:'read-only',usage:{used:2000,limit:128000}};if(s.writeState==='writable'&&!s.capabilities.includes('setting'))s.capabilities.push('setting');}
     for (const m of copy.machines) {
         if (!offline.has(m.id)) continue;
         m.online = false;
@@ -184,6 +218,12 @@ function fault([kind, value]) {
 }
 
 function inject([kind, ...args]) {
+    if(kind==='writer'){
+        const s=model.snapshot.sessions[0];
+        s.writeState=args[0];
+        s.capabilities=args[0]==='checking'?['timeline']:['timeline','send','put','setting'];
+        return update();
+    }
     if (kind==='stream-size') {
         const n=Number(args[0]);
         if(!Number.isInteger(n)||n<1||n>102400) throw Error('Expected 1..102400 bytes');

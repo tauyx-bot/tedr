@@ -164,7 +164,17 @@ impl Desk {
                                 chat.data.groups.clone_from(&mark.groups);
                                 chat.data.expanded.clone_from(&mark.expanded);
                             }
+                            let own = batch.own_turn.clone();
                             chat.data.apply(batch);
+                            if let Some(id) = own
+                                && let Some(row) = chat
+                                    .data
+                                    .rows
+                                    .iter()
+                                    .find(|r| r.kind.as_ref() == "user" && r.id.as_ref() == id)
+                            {
+                                chat.data.feed.on_own_send(row.key);
+                            }
                             if chat.data.loaded
                                 && let Some(mut mark) = chat.restore.take()
                             {

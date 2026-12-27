@@ -11,7 +11,7 @@ export function parseCatalog(provider: ProviderId, data: any): AgentModel[] {
     return m ? [{ id: m[1]!, name: m[2]! }] : [];
   });
   if (provider === "pi") return Object.entries(data.providers ?? {}).flatMap(([provider, spec]: [string, any]) =>
-    (spec.models ?? []).filter((m: any) => typeof m.id === "string").map((m: any) => ({ id: m.id, name: m.name || m.id, provider })));
+    (spec.models ?? []).filter((m: any) => typeof m.id === "string").map((m: any) => ({ id: `${provider}/${m.id}`, name: m.name || m.id, provider })));
   return (data.models ?? []).filter((m: any) => m.slug && m.visibility !== "hide").map((m: any) => ({
     id: m.slug, name: m.display_name || m.slug, defaultReasoning: m.default_reasoning_level,
     reasoning: (m.supported_reasoning_levels ?? []).map((l: any) => l.effort ?? l).filter((l: unknown) => typeof l === "string"),
@@ -53,7 +53,7 @@ provider=sys.argv[1]
 for f in (['.pi/agent/models.json'] if provider=='pi' else ['.codex/model-catalog.json','.codex/models_cache.json']):
  try:
   data=json.load(open(os.path.expanduser('~/'+f)))
-  if provider=='pi': rows=[dict(id=m['id'],name=m.get('name') or m['id'],provider=p) for p,v in data['providers'].items() for m in v.get('models',[])]
+  if provider=='pi': rows=[dict(id=p+'/'+m['id'],name=m.get('name') or m['id'],provider=p) for p,v in data['providers'].items() for m in v.get('models',[])]
   else: rows=[dict(id=m['slug'],name=m.get('display_name') or m['slug'],reasoning=[x.get('effort') if isinstance(x,dict) else x for x in m.get('supported_reasoning_levels',[])]) for m in data['models'] if m.get('visibility')!='hide']
   if rows: print(json.dumps(rows));break
  except (OSError,ValueError,KeyError): pass

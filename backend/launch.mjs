@@ -82,7 +82,10 @@ export async function ensureBackend(session,base,env=process.env,release='dev') 
 
 async function main(){
     const root=join(import.meta.dirname,'..');
-    const candidates=['tedr.exe','app/target/release/tedr.exe','app/target/debug/tedr.exe'];
+    // Windows may still have the previous release mapped in the running desktop.
+    const releases=['app/target/release/tedr.exe','app/target/stage/release/tedr.exe'];
+    const [normal,staged]=await Promise.all(releases.map(name=>stat(join(root,name)).then(s=>s.mtimeMs,()=>0)));
+    const candidates=['tedr.exe',staged>normal?releases[1]:releases[0],'app/target/debug/tedr.exe'];
     let binary;
     for(const name of candidates){
         const path=join(root,name);

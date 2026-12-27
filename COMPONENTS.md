@@ -52,3 +52,14 @@
 | 附件 | `controls/zeron_chips.rs` 移植 `composer.rs` 的字素截断、重名消歧及测试 | 预览、删除和传输是本地组件组合，未引入原编辑器内联提及系统 |
 | 多题表单 | `controls/zeron_wizard.rs` 移植 `composer.rs` 的 Wizard 状态及测试；Sheprd 的 `view/entries/questions.rs` 仅用于已回答历史 | `questions.rs` 绑定 Radio、Checkbox、独立输入和显式提交。后端核验请求及选项，不自动提交 |
 | 队列和消息栏 | 现有 SessionManager 队列、标准按钮和菜单组合 | 队列排序、撤回和继续绑定本地协议；Sheprd `view/panels.rs` 的 steer 与当前协议不同。消息编辑、重发和复制未移植完整上游操作栏 |
+
+### Agent 图标
+Agent 品牌资源：`app/tedr/sheprd_codex.svg`、`app/tedr/sheprd_pi.svg` 原样取自 Sheprd `c0c291e3be4d9d6949743f0d832c0537f51be43d` 的 `assets/icons/providers/{codex,pi}.svg`（Apache-2.0，沿用 Sheprd 许可声明）。组件库只有通用符号，故通过 GPUI AssetSource 注册品牌图形，供侧栏和输入区共用。
+
+### Orca 后端模块
+
+固定 `stablyai/orca@bab3c9a4af65e9963174912a6e5bc40e41728bee`，MIT。[移植边界](backend/src/orca/UPSTREAM.md)和[逐文件对照](backend/src/orca/SOURCES.md)。
+
+- 模块移植：Cursor dialect、无会话目录、ACP 生成协议（Apache-2.0）、Pi RPC 选项读写、目录有效期、并发请求共享。Zod 4.6.7 直接依赖。
+- 局部移植：Codex 恢复和目录分页、Cursor CLI 参数、目录失败退避、模型偏好和快照规则。没有复制 Orca 的进程宿主、账号或工作区系统。
+- tedr 适配：现有 SessionManager、Herdr 传输、SQLite 保存、TCP 事件及 GPUI 展示。运行时不读取外部研究仓库。

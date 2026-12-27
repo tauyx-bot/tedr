@@ -1,4 +1,6 @@
 import { RpcError } from "./jsonrpc.ts";
+import {readPiRpcModelOptions,type PiRpcRequester} from '../orca/pi/rpc-model-options.ts';
+import {applyPiRpcSessionOption,PiRpcOptionObservations} from '../orca/pi/rpc-options.ts';
 import type {
   AgentAdapter,
   AgentAnswer,
@@ -31,7 +33,20 @@ export class PiAdapter implements AgentAdapter {
   private readonly pending = new Map<string, Pending>();
   private nextId = 1;
   private sessionFile: string | null = null;
-  private readonly modelProviders = new Map<string, string>();
+  private readonly proof={current:new Map<string,string>(),writes:new Map()};
+  private readonly selected=new Map<string,string>();
+  private readonly observations=new PiRpcOptionObservations(this.proof,()=>!this.closed);
+  private current:{model?:string;thinking?:string}={};
+  private readonly optionsRpc:PiRpcRequester={request:(cmd,params,opts)=>this.request(cmd,params??{},opts?.timeoutMs??30_000)};
+  settings(){return {...this.current};}
+  private async readOptions(){
+    const observe=this.observations.prepareState(current=>{
+      this.current={model:current.model||undefined,thinking:current.effort};
+    });
+    const state:any=await this.request('get_state',{},15_000);
+    observe(state);
+    return state;
+  }
   private closed = false;
   private aborting = false;
   private run = 0;
@@ -54,10 +69,8 @@ export class PiAdapter implements AgentAdapter {
   }
 
   static async start(options: PiOptions): Promise<PiAdapter> {
-    const adapter = new PiAdapter(options);
-    const state: any = await adapter.request("get_state", {}, 30_000);
-    adapter.sessionFile = typeof state?.sessionFile === "string" ? state.sessionFile : null;
-    return adapter;
+    // Only the state after switch_session/new_session identifies the requested conversation.
+    return new PiAdapter(options);
   }
 
   capabilities(): Capabilities {
@@ -224,7 +237,7 @@ export class PiAdapter implements AgentAdapter {
       ? await this.request("switch_session", { sessionPath: sessionId }, 30_000)
       : await this.request("new_session", {}, 30_000);
     if (result?.cancelled) throw new Error("Pi cancelled the session change");
-    const state: any = await this.request("get_state", {}, 15_000);
+    const state = await this.readOptions();
     this.sessionFile =
       typeof state?.sessionFile === "string"
         ? state.sessionFile
@@ -262,36 +275,17 @@ export class PiAdapter implements AgentAdapter {
   }
 
   async listModels(): Promise<AgentModel[]> {
-    const result: any = await this.request("get_available_models", {}, 30_000);
-    const rows: any[] = Array.isArray(result) ? result : Array.isArray(result?.models) ? result.models : [];
-    return rows
-      .filter((row) => row && typeof row.id === "string")
-      .map((row) => {
-        const provider = typeof row.provider === "string" ? row.provider : typeof row.id === "string" && row.id.includes("/") ? row.id.split("/")[0]! : "";
-        if (provider) this.modelProviders.set(row.id, provider);
-        return {
-          id: row.id,
-          name: String(row.name ?? row.id),
-          provider,
-          reasoning: Array.isArray(row.thinkingLevels) ? row.thinkingLevels.map(String) : [],
-        };
-      });
+    return (await readPiRpcModelOptions(this.optionsRpc)).map(row=>({
+      id:row.id,name:row.label,provider:row.id.split('/')[0],reasoning:row.efforts.map(e=>e.value)
+    }));
   }
-
-  async setModel(modelId: string): Promise<void> {
-    // Pi wants the model's provider too; a new process only knows it once the models are listed.
-    if (!this.modelProviders.has(modelId)) await this.listModels().catch(() => {});
-    if (!this.modelProviders.has(modelId) && modelId.includes('/')) {
-      const short=modelId.slice(modelId.indexOf('/')+1);
-      if(this.modelProviders.get(short)===modelId.split('/')[0]) modelId=short;
-    }
-    const provider = this.modelProviders.get(modelId) ?? (modelId.includes("/") ? modelId.split("/")[0]! : "");
-    await this.request("set_model", { provider, modelId }, 30_000);
+  private async applyOption(key:'model'|'effort',value:string){
+    await applyPiRpcSessionOption(this.optionsRpc,this.selected,key,value,{},this.proof);
+    await this.readOptions();
+    if((key==='model'?this.current.model:this.current.thinking)!==value)throw Error('Pi 未确认所选模型或思考程度');
   }
-
-  async setThinking(level: string): Promise<void> {
-    await this.request("set_thinking_level", { level }, 15_000);
-  }
+  async setModel(value:string){await this.applyOption('model',value);}
+  async setThinking(value:string){await this.applyOption('effort',value);}
 
   private failAll(error: Error): void {
     for (const [id, pending] of this.pending) {

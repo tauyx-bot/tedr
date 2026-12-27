@@ -143,6 +143,7 @@ impl Desk {
                 if let Some(chat) = &mut d.chat {
                     let list = chat.data.feed.list.clone();
                     let top = list.logical_scroll_top();
+                    chat.data.feed.hold();
                     if summary {
                         chat.data.process(&target)
                     } else {

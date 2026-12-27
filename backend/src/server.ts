@@ -3,6 +3,8 @@ export type Subscription = (options: {machineId:string;sessionId:string;latest:(
     history:(onRequest:()=>void)=>void;signal:AbortSignal;emit:(event:unknown)=>Promise<void>})=>Promise<void>;
 
 export type Snapshot = {
+    catalogs?: ReturnType<import('./runtime/model-catalog.ts').ModelCatalog['view']>[];
+    projects?: {machine:string;path:string;name:string;favorite:boolean;collapsed:boolean}[];
     type: 'snapshot';
     machines: { id: string; name: string; online: boolean }[];
     sessions: { id: string; machineId: string; title: string; status: string; agent?:string; time?:string;

@@ -1,6 +1,7 @@
 use super::*;
-use crate::sidebar::Menu;
+use crate::sidebar::{Edit, Menu};
 use gpui_component::alert::Alert;
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 
 impl Desk {
     pub(crate) fn is_home(&self) -> bool {
@@ -10,10 +11,9 @@ impl Desk {
     pub(crate) fn body_width(&self, window: &Window) -> f32 {
         let available = f32::from(window.viewport_size().width)
             - if self.nav.collapsed { 0. } else { ui::SIDEBAR };
-        (available * 0.64)
-            .round()
+        (available * 0.68)
             .clamp(680., 880.)
-            .min((available - 64.).max(0.))
+            .min((available - 64.).max(280.))
     }
     pub(crate) fn show_session(&mut self, machine: &str, id: &str, cx: &mut Context<Self>) {
         if self.state.machine.as_deref() != Some(machine) {
@@ -31,12 +31,7 @@ impl Desk {
                 .as_ref()
                 .is_some_and(|m| self.controls.busy(&(m.clone(), "new:".into())))
         {
-            self.state.project = self
-                .state
-                .sessions
-                .first()
-                .map(|s| s.cwd.clone())
-                .filter(|s| !s.is_empty());
+            self.state.project = self.state.projects().into_iter().next();
         }
         if let Some((machine, id)) = &self.nav.pending
             && self
@@ -88,15 +83,11 @@ impl Desk {
         el
     }
     fn header(&self, s: &Session, cx: &mut Context<Self>) -> Div {
-        let p = self.p;
         let title = self.display_title(s);
-        let (status, color) = match s.status.as_str() {
-            "blocked" => ("等待处理", p.warning),
-            "working" => ("处理中", p.accent),
-            "error" => ("出错", p.warning),
-            "finished" => ("已结束", p.muted),
-            _ => ("", p.muted),
-        };
+        let id = s.id.clone();
+        let edit = id.clone();
+        let copy = title.clone();
+        let weak = cx.weak_entity();
         self.tracked(div(), "header", "heading", title.clone(), false)
             .flex()
             .flex_none()
@@ -104,9 +95,11 @@ impl Desk {
             .items_center()
             .gap_3()
             .px(px(22.))
-            .border_b_1()
-            .border_color(rgb(p.border))
-            .child(self.nav_icon("sidebar-toggle", "panel-left", "切换侧栏", cx))
+            .children(
+                self.nav
+                    .collapsed
+                    .then(|| self.nav_icon("sidebar-toggle", "panel-left", "切换侧栏", cx)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -114,28 +107,25 @@ impl Desk {
                     .truncate()
                     .text_size(px(15.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(title),
-            )
-            .child(
-                self.tracked(
-                    div().flex().items_center().gap_1().min_w(px(1.)).h(px(22.)),
-                    "session-status",
-                    "status",
-                    s.status.clone(),
-                    false,
-                )
-                .text_color(rgb(color))
-                .text_size(px(12.))
-                .children((s.status == "working").then(gpui_component::spinner::Spinner::new))
-                .child(status),
-            )
-            .child(
-                gpui_component::toolbar::Toolbar::new("session-tools").content(self.nav_icon(
-                    "session-more",
-                    "ellipsis",
-                    "会话选项",
-                    cx,
-                )),
+                    .child(title)
+                    .id("session-title")
+                    .on_click(cx.listener(move |d, e: &ClickEvent, w, cx| {
+                        if e.click_count() == 2 {
+                            d.edit_nav(Edit::Session(edit.clone()), w, cx);
+                        }
+                    }))
+                    .context_menu(move |menu, _, _| {
+                        let copy = copy.clone();
+                        let id = id.clone();
+                        let weak = weak.clone();
+                        menu.item(PopupMenuItem::new("重命名会话").on_click(move |_, w, cx| {
+                            let _ = weak
+                                .update(cx, |d, cx| d.edit_nav(Edit::Session(id.clone()), w, cx));
+                        }))
+                        .item(PopupMenuItem::new("复制标题").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                        }))
+                    }),
             )
     }
 }
@@ -148,7 +138,8 @@ impl Render for Desk {
         }
         let p = self.p;
         let home = self.is_home();
-        let dock = self.body_width(window) + 32.;
+        let dock = self.body_width(window).min(740.) + 32.;
+        self.sync_model_menu(window, cx);
         let mut main = self
             .tracked(div(), "main", "main", "", false)
             .relative()
@@ -156,7 +147,8 @@ impl Render for Desk {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .h_full();
+            .h_full()
+            .bg(rgb(0xf7f8fa));
         if home {
             if self.nav.collapsed {
                 main = main.child(div().absolute().top_3().left_4().child(self.nav_icon(
@@ -169,7 +161,7 @@ impl Render for Desk {
             let title = if self.nav.pending.is_some() || self.state.link == Link::Waiting {
                 "正在连接…"
             } else {
-                "今天想完成什么？"
+                "tedr"
             };
             main = main.items_center().justify_center().child(
                 div()
@@ -180,10 +172,10 @@ impl Render for Desk {
                     .items_center()
                     .child(
                         self.tracked(div(), "welcome", "heading", title, false)
-                            .mb(px(10.))
+                            .mb(px(18.))
                             .text_size(px(26.))
                             .line_height(px(36.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .child(title),
                     )
                     .child(self.composer(cx)),
@@ -234,7 +226,7 @@ impl Render for Desk {
                     .flex_none()
                     .justify_center()
                     .pt(px(8.))
-                    .pb(px(12.))
+                    .pb(px(20.))
                     .child(div().w(px(dock)).max_w_full().child(self.composer(cx))),
             );
         }
@@ -266,5 +258,22 @@ impl Render for Desk {
             root = root.child(self.sidebar(cx));
         }
         root.child(main)
+            .children(self.project_dialog(cx))
+            .capture_key_down(cx.listener(|d, e: &KeyDownEvent, w, cx| {
+                if d.model_keydown(e, w, cx) {
+                    return;
+                }
+                if e.keystroke.modifiers.control && e.keystroke.key == "k" {
+                    d.edit_nav(Edit::Search, w, cx);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                } else if matches!(d.nav.edit, Some((Edit::Add, _))) && e.keystroke.key == "escape"
+                {
+                    d.nav.edit = None;
+                    d.nav.error = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
     }
 }

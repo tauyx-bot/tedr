@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import {composeModelValue} from '../orca/acp/agent-session-option-catalog-gemini-cursor.ts';
 import { LocalPipeProcess, type CoreConnection } from "../core-client/index.ts";
 import { keepImage, withImagePaths } from "../history/inline-images.ts";
 import type { AgentAdapter, AgentEvent, AgentAttachment } from "./types.ts";
@@ -78,6 +79,8 @@ export class CursorCli implements AgentAdapter {
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   private proc?: CliProcess;
   private model = "";
+  private effort?:string;
+  settings(){return this.model?{model:this.model,thinking:this.effort}:{};}
   private closed = false;
   private readonly start: (options: LocalPipeOptions) => Promise<CliProcess>;
   private cwd:string; private id:string;
@@ -86,7 +89,7 @@ export class CursorCli implements AgentAdapter {
     this.start = start ?? ((options) => LocalPipeProcess.start(conn, options));
     if (!/^[\da-f-]{36}$/i.test(id)) throw new Error("无效的 Cursor CLI 会话 ID");
   }
-  capabilities() { return { models: true, thinking: false, plans: false, goals: false, asks: false, approvals: false, images: true, interrupt: true }; }
+  capabilities() { return { models: true, thinking: true, plans: false, goals: false, asks: false, approvals: false, images: true, interrupt: true }; }
   async listSessions() { return []; }
   async openSession() { return { sessionId: this.id }; }
   onEvent(listener: (event: AgentEvent) => void) {
@@ -97,6 +100,11 @@ export class CursorCli implements AgentAdapter {
   async setModel(id: string) {
     if (!/^[a-z0-9._:/-]+$/i.test(id)) throw new Error("不支持此 Cursor 模型标识");
     this.model = id;
+    this.effort=undefined;
+  }
+  async setThinking(level:string){
+    if(!this.model||!['none','minimal','low','medium','high','xhigh','extra-high','max'].includes(level))throw Error('Cursor CLI 不支持该推理程度');
+    this.effort=level;
   }
   async send(text: string, attachments: AgentAttachment[] = []) {
     if (this.closed || this.proc) throw new Error("Cursor CLI 正忙或已关闭");
@@ -113,7 +121,7 @@ export class CursorCli implements AgentAdapter {
   private launch(): Promise<CliProcess> {
     return this.start({
       cwd: this.cwd, labels: { "tedr.role": "agent", "tedr.provider": "cursor" },
-      commandLine: `cursor-agent --print --output-format stream-json --stream-partial-output --resume ${this.id}${this.model ? ` --model ${this.model}` : ""}`,
+      commandLine: `cursor-agent --print --output-format stream-json --stream-partial-output --resume ${this.id}${this.model ? ` --model ${composeModelValue(this.model,{effort:this.effort})}` : ""}`,
     });
   }
   private run(proc: CliProcess, text: string): void {

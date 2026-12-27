@@ -73,6 +73,14 @@ impl Desk {
             22.,
             cx,
             move |desk, w, cx| {
+                if desk
+                    .state
+                    .current
+                    .as_ref()
+                    .is_none_or(|s| s.write_state != "writable")
+                {
+                    return;
+                }
                 let Some(field) = &desk.input else { return };
                 if field.read(cx).is_composing() {
                     return;

@@ -25,7 +25,7 @@ mod zeron_wizard;
 use attachments::Attachment;
 use gpui_component::{Icon, Selectable};
 use gpui_kit_assets::IconName as Glyph;
-use launch::{Agent, Sandbox};
+use launch::Agent;
 use menus::Menu;
 
 type Field = Entity<MultilineInput>;
@@ -42,10 +42,12 @@ pub(super) struct Controls {
     confirm: Option<DraftKey>,
     rejected_interrupt: Option<(DraftKey, std::time::Instant)>,
     agent: Agent,
-    permission: Sandbox,
+    plan: bool,
+    model_cursor: usize,
+    menu_ids: Vec<String>,
+    model_scroll: ScrollHandle,
     menu: Option<Menu>,
     pub(crate) agents: HashMap<String, String>,
-    pub(crate) models: HashMap<String, String>,
     model_input: Option<Entity<gpui_component::input::InputState>>,
     choices: Option<gpui_component::searchable_list::SearchableVec<String>>,
     machine: Option<String>,
@@ -85,6 +87,7 @@ fn allowed(state: &State, key: &DraftKey, cap: &str) -> bool {
     online(state, &key.0)
         && state.current.as_ref().is_some_and(|s| {
             s.machine_id == key.0
+                && s.write_state == "writable"
                 && s.id == key.1
                 && (cap == "choose" || !s.status.eq_ignore_ascii_case("blocked"))
                 && s.capabilities.iter().any(|c| c == cap)
@@ -102,6 +105,7 @@ fn run_action(command: &str, cwd: &str) -> Option<Action> {
         return None;
     }
     Some(Action::Run {
+        thinking: None,
         images: vec![],
         argv,
         cwd: (!cwd.trim().is_empty()).then(|| cwd.trim().to_string()),
@@ -109,6 +113,7 @@ fn run_action(command: &str, cwd: &str) -> Option<Action> {
 }
 
 // Keep the exact pending draft until delivery is known. Never write into the newly selected field.
+#[cfg(test)]
 fn merge(existing: &str, sent: Option<&str>, reply: &Reply) -> Option<String> {
     if let Some(text) = sent {
         if matches!(reply, Reply::Submitted | Reply::Queued) || existing == text {
@@ -136,10 +141,7 @@ fn merge(existing: &str, sent: Option<&str>, reply: &Reply) -> Option<String> {
 impl Desk {
     fn composer_key(&self) -> Option<DraftKey> {
         if self.is_home() {
-            Some((
-                self.state.machine.clone()?,
-                format!("new:{}", self.state.project.as_deref().unwrap_or_default()),
-            ))
+            Some((self.state.machine.clone()?, "new:".into()))
         } else {
             current(&self.state)
         }
@@ -225,6 +227,8 @@ impl Desk {
         if !self.is_home()
             && !current(&self.state).is_some_and(|key| allowed(&self.state, &key, "send"))
         {
+            cx.stop_propagation();
+            w.prevent_default();
             return;
         }
         cx.stop_propagation();
@@ -252,7 +256,14 @@ impl Desk {
         }
     }
     pub(crate) fn resend(&mut self, text: String, cx: &mut Context<Self>) {
-        if self.is_home() || text.trim().is_empty() {
+        if self.is_home()
+            || text.trim().is_empty()
+            || self
+                .state
+                .current
+                .as_ref()
+                .is_none_or(|s| s.write_state != "writable")
+        {
             return;
         }
         if let Some(key) = current(&self.state) {
@@ -302,6 +313,7 @@ impl Desk {
     ) {
         let cap = match &action {
             Action::Choose { .. } | Action::Answer { .. } => "choose",
+            Action::Setting { .. } => "setting",
             Action::Send { .. } | Action::Queue { .. } => "send",
             Action::Put { .. } => "put",
             Action::Interrupt { .. } => "interrupt",
@@ -321,7 +333,6 @@ impl Desk {
                 return;
             }
             let original = field.read(cx).text().to_owned();
-            field.update(cx, |f, cx| f.clear(cx));
             Some(original)
         } else {
             None
@@ -357,13 +368,9 @@ impl Desk {
                     }
                     if consume && matches!(reply, Reply::Queued | Reply::Submitted) {
                         desk.controls.files.remove(&key);
-                    }
-                    if let Some(text) = merge(
-                        field.read(cx).text(),
-                        sent.as_deref().filter(|s| !s.is_empty()),
-                        &reply,
-                    ) {
-                        field.update(cx, |f, cx| f.rewrite(&text, text.len()..text.len(), cx));
+                        if sent.as_deref() == Some(field.read(cx).text()) {
+                            field.update(cx, |f, cx| f.clear(cx));
+                        }
                     }
                     desk.controls.pending.remove(&key);
                     if first_interrupt && matches!(reply, Reply::Failed(_)) {

@@ -23,6 +23,7 @@ export function layout(tree) {
   near(main.x, nav.width, 'content left');
   near(main.x + main.width, width, 'content right');
   for (const n of nodes) {
+    if(n.id.startsWith('session:')&&(n.clipped||!n.visible))continue; // Sidebar is a scrollport.
     assert(n.visible && !n.clipped && n.width > 0 && n.height > 0, `hidden or clipped: ${n.id}`);
     assert(n.x >= -1 && n.y >= -1 && n.x+n.width <= width+1 && n.y+n.height <= height+1, `outside: ${n.id}`);
   }
@@ -37,7 +38,7 @@ export function layout(tree) {
     near(card.x+card.width/2,main.x+main.width/2,'composer center');
     assert(box.x>=card.x-1 && box.x+box.width<=card.x+card.width+1,'editor outside composer');
     for(const b of nodes.filter(n=>['send','interrupt','run-submit'].includes(n.id))) {
-      assert(box.x+box.width<=b.x+1 && b.x+b.width<=card.x+card.width+1,'composer action overlap');
+      assert(box.y+box.height<=b.y+1 && b.x+b.width<=card.x+card.width+1,'composer action overlap');
     }
     if (nodes.some(n=>n.id==='welcome')) {
       assert.ok(box.y>height*.32 && box.y<height*.65,'home composer');
@@ -87,11 +88,13 @@ export async function run(driver, mode, log) {
       await shot('start');
       await click('workspace-picker');
       await shot('project');
+      await click('workspace:C:\\project\\管理后台');
+      await driver.wait(t=>!has('pick-project')(t)&&inspect(t,'workspace-picker').text==='管理后台');
       await click('agent-trigger');
       await click('agent-codex');
       await click('model-trigger');
       await shot('model');
-      await click('model-clear');
+      await driver.wait(has('model-option:0'));await click('model-option:0');
       const task='订单筛选后列表空白';
       await driver.call('type',['composer',task]);
       await driver.call('key',['Enter']);
@@ -100,6 +103,29 @@ export async function run(driver, mode, log) {
       assert(!has('interrupt')(answer));
       await driver.wait(t=>t.nodes.some(n=>n.visible&&n.id.startsWith('cw:row-6:')));
       await shot('answer');
+      assert(!has('session-status')(answer)&&!has('session-more')(answer));
+      await click('model-trigger');await driver.wait(has('model-option:1'));await shot('active-model');
+      await click('model-option:1');await driver.wait(t=>inspect(t,'model-trigger').text==='fixture-pro');
+      await click('effort-trigger');await driver.wait(has('effort:2'));await shot('active-effort');
+      await click('effort:2');await driver.wait(t=>inspect(t,'effort-trigger').text.includes('high'));
+      assert(!has('permission-trigger')(answer));
+      await click('attach-trigger');await driver.wait(has('plan-mode'));await shot('active-tools');
+      await click('plan-mode');await driver.wait(t=>!has('plan-mode')(t));
+      await driver.call('inject',['writer','checking']);
+      const checking=await driver.wait(has('writer-checking'));
+      assert(has('composer')(checking)&&!has('model-trigger')(checking)&&!has('send')(checking));
+      await driver.call('type',['composer','test:occupied']);await driver.call('key',['Enter']);
+      await shot('checking');
+      await driver.call('inject',['writer','writable']);
+      const restored=await driver.wait(has('send'));
+      assert.equal(inspect(restored,'composer').text.trim(),'test:occupied');
+      assert.equal(restored.nodes.filter(n=>n.id.startsWith('user:')).length,1);
+      await shot('restored');await click('send');
+      const mask=await driver.wait(has('writer-mask'));
+      assert(!has('composer')(mask)&&!has('model-trigger')(mask)&&!has('send')(mask));
+      assert.equal(mask.nodes.filter(n=>n.id.startsWith('user:')).length,1);
+      await shot('occupied');await click('writer-retry');
+      await driver.wait(t=>t.nodes.some(n=>n.id==='composer'&&n.text==='test:occupied'));
       await click('process:row-2');
       await click('toggle:row-4');
       await shot('diff');
@@ -277,19 +303,20 @@ export async function run(driver, mode, log) {
         await driver.call('click',[project]);
         await driver.wait(t=>!has('project-session:local:t3')(t));
         await driver.call('click',[project]);
+        await driver.wait(t=>t.nodes.some(n=>n.id==='project-session:local:t3'&&n.visible&&!n.clipped));
         await driver.call('click',['project-session:local:t3']);
-        await driver.call('click',['session-more']);
+        await driver.call('click',['settings']);
         const nextFont=String(Number(inspect(await driver.wait(has('font-size')),'font-size').text)+1);
         await driver.call('click',['font-up']);
         await driver.wait(t=>inspect(t,'font-size').text===nextFont);
         await capture(driver,'project');
         await driver.call('restart');
         await driver.wait(t=>t.nodes.some(n=>n.id==='session:local:t3' && n.selected));
-        await driver.call('click',['session-more']);
+        await driver.call('click',['settings']);
         const restored=await driver.wait(t=>t.nodes.some(n=>n.id==='font-size' && n.text===nextFont));
         assert.equal(inspect(restored,'header').text,'Client');
         await driver.call('click',['font-down']);
-        await driver.call('click',['session-more']);
+        await driver.call('click',['settings']);
       });
       await step('empty',async()=>{
         await driver.call('fixture',['empty']);
@@ -299,9 +326,16 @@ export async function run(driver, mode, log) {
       let session;
       await step('new session',async()=>{
         await driver.call('click',['new-session']);
+        await driver.call('click',['add-project']);
+        await driver.wait(has('nav-input'));
+        await capture(driver,'project-dialog');
+        await driver.call('type',['nav-input','C:\\project\\test']);
+        await driver.call('click',['edit-accept']);
+        await driver.wait(t=>!has('nav-input')(t)&&inspect(t,'workspace-picker').text==='test');
         await driver.call('click',['agent-trigger']);
         await driver.wait(has('agent-codex'));
         await driver.call('click',['agent-codex']);
+        await driver.call('click',['model-trigger']);await driver.wait(has('model-option:0'));await driver.call('click',['model-option:0']);
         await driver.call('type',['composer','Fixture']);
         await capture(driver,'new-session');
         await driver.call('key',['Enter']);
@@ -317,13 +351,13 @@ export async function run(driver, mode, log) {
         assert.equal(inspect(failed,'composer').text,'test:failure');
         await driver.call('type',['composer',' retry']);
         await driver.call('click',['send']);
-        const submitted=await driver.wait(notice('已提交'));
+        const submitted=await driver.wait(t=>inspect(t,'composer')?.text===''&&!notice('失败')(t));
         assert.equal(inspect(submitted,'composer').text,'');
         await capture(driver,'submitted');
       });
       await step('interrupt confirmation',async()=>{
         await driver.call('inject',['status','unknown']);
-        await driver.wait(t=>t.nodes.some(n=>n.id==='session-status' && n.text==='unknown') && inspect(t,'header').text===session);
+        await driver.wait(t=>t.status==='unknown' && inspect(t,'header').text===session);
         await driver.call('click',['interrupt']);
         await driver.wait(has('interrupt-confirm'));
         await capture(driver,'interrupt-confirm');
@@ -376,14 +410,16 @@ export async function run(driver, mode, log) {
       await step('earlier pages',async()=>{
         await driver.call('fixture',['empty']);
         await driver.wait(t=>!has('timeline')(t));
-        await driver.call('fixture',['paged-chat']);
+        await driver.call('fixture',['paged-isolated']);
+        await driver.wait(has('session:local:paging'));
+        await driver.call('click',['session:local:paging']);
         await driver.wait(has('assistant:row-300'));
         for(const id of [201,101,1]) {
           const target=`assistant:row-${id}`;
           let anchor;
           const deadline=Date.now()+8000;
           while(Date.now()<deadline) {
-            await driver.call('scroll',['timeline','1200']);
+            await driver.call('scroll',['timeline','240']);
             anchor=(await driver.call('tree')).nodes.find(n=>n.id===target && n.visible);
             if(anchor) break;
           }

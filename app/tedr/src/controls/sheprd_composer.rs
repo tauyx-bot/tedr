@@ -12,44 +12,39 @@ pub(super) struct ComposerParts {
 }
 impl ComposerParts {
     pub fn render(self, theme: Palette) -> Div {
-        let field = div()
-            .flex()
-            .flex_col()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.canvas))
-            .children(self.chips)
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap(px(8.))
-                    .pl(px(14.))
-                    .pr(px(8.))
-                    .py(px(8.))
-                    .child(self.draft.flex_1().min_w_0().py(px(2.)))
-                    .child(self.send),
-            );
         div()
             .relative()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .child(field)
+            .rounded(px(18.))
+            .shadow_sm()
+            .gap(px(12.))
+            .pt(px(8.))
+            .border_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.canvas))
+            .children(self.chips)
+            .child(self.draft.min_w_0().px(px(16.)).pt_1().min_h(px(48.)))
             .child(
-                div().flex().items_center().gap(px(6.)).px(px(4.)).child(
-                    div()
-                        .id("chat-settings-options")
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .map(chat_list::code_block::scroll_sideways)
-                        .items_center()
-                        .gap(px(6.))
-                        .child(Toolbar::new("composer-tools").content(self.settings)),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .pb(px(9.))
+                    .child(
+                        div()
+                            .id("chat-settings-options")
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .map(chat_list::code_block::scroll_sideways)
+                            .items_center()
+                            .gap(px(6.))
+                            .child(Toolbar::new("composer-tools").content(self.settings)),
+                    )
+                    .child(self.send),
             )
     }
 }

@@ -20,6 +20,7 @@ fn markdown_tail_preserves_fenced_code_and_previous_identity() {
 
 fn batch(text: &str) -> Batch {
     Batch {
+        own_turn: None,
         prepend: false,
         has_more: None,
         reset: false,
@@ -147,6 +148,7 @@ fn transient_stale_preserves_content_until_same_id_recovers() {
     data.apply(batch("first"));
     let key = data.rows[0].key;
     data.apply(Batch {
+        own_turn: None,
         prepend: false,
         has_more: None,
         reset: true,

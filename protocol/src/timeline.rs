@@ -24,6 +24,8 @@ pub struct Entry {
 
 #[derive(Debug, Deserialize)]
 pub struct Batch {
+    #[serde(rename="ownTurn")]
+    pub own_turn:Option<String>,
     #[serde(default)]
     pub prepend: bool,
     #[serde(rename = "hasMore")]
@@ -107,6 +109,7 @@ impl Timeline {
         thread::spawn(move || {
             if listen(machine, session, cancel, requests, &tx).is_err() {
                 let _ = tx.send(Batch {
+                    own_turn:None,
                     prepend: false,
                     has_more: None,
                     reset: false,

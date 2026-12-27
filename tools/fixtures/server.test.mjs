@@ -9,6 +9,12 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const demo = JSON.parse(await readFile(new URL('../../protocol/demo.json', import.meta.url)));
+for (const session of demo.sessions) {
+    session.capabilities.push('setting');
+    session.writeState = 'writable';
+    session.settings = { model: 'fixture', reasoning: ['low', 'medium', 'high'], thinking: 'medium',
+        permission: 'read-only', usage: { used: 2000, limit: 128000 } };
+}
 async function start(t, fixture = 'multi-machine') {
     const home = await mkdtempDisposable(join(import.meta.dirname, '.test-'));
     const token = crypto.randomUUID();

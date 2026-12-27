@@ -58,11 +58,16 @@ impl State {
             .filter(|s| Some(&s.machine_id) == self.machine.as_ref())
             .cloned()
             .collect();
-        self.sessions.sort_by_cached_key(|s| {
+        self.sessions.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let session = session.or_else(|| {
             self.recent
                 .iter()
-                .position(|(m, id)| m == &s.machine_id && id == &s.id)
-                .unwrap_or(usize::MAX)
+                .find(|(m, _)| Some(m) == self.machine.as_ref())
+                .map(|(_, id)| id.as_str())
         });
         let eligible = |s: &&Session| self.project.as_ref().is_none_or(|path| &s.cwd == path);
         self.current = self
@@ -79,22 +84,20 @@ impl State {
         self.select(Some(machine), session);
         if let Some(s) = &self.current {
             let key = (machine.to_string(), s.id.clone());
-            self.recent.retain(|v| v != &key);
+            self.recent.retain(|v| v.0 != machine);
             self.recent.insert(0, key);
             self.recent.truncate(64);
         }
     }
     pub fn projects(&self) -> Vec<String> {
-        let mut paths = Vec::new();
-        for s in &self.sessions {
-            if !s.cwd.is_empty() && !paths.contains(&s.cwd) {
-                paths.push(s.cwd.clone());
-            }
-            if paths.len() == 64 {
-                break;
-            }
-        }
-        paths
+        let mut items = self
+            .data
+            .projects
+            .iter()
+            .filter(|p| Some(&p.machine) == self.machine.as_ref())
+            .collect::<Vec<_>>();
+        items.sort_by_key(|p| !p.favorite);
+        items.into_iter().map(|p| p.path.clone()).collect()
     }
     pub fn restore(&mut self, prefs: tedr_protocol::drafts::Preferences) {
         if self.touched {
@@ -149,6 +152,8 @@ mod tests {
     use tedr_protocol::Machine;
     fn fixture() -> Snapshot {
         Snapshot {
+            catalogs: vec![],
+            projects: vec![],
             machines: ["a", "b"]
                 .map(|id| Machine {
                     id: id.into(),
@@ -158,9 +163,12 @@ mod tests {
                 .into(),
             sessions: [("a", "1"), ("a", "2"), ("b", "1")]
                 .map(|(machine, id)| Session {
+                    updated_at: 0,
                     questionnaire: None,
                     actions: vec![],
-                    summary: String::new(),
+                    settings: Default::default(),
+                    write_state: "writable".into(),
+                    write_reason: String::new(),
                     agent: "codex".into(),
                     time: String::new(),
                     machine_id: machine.into(),
@@ -183,9 +191,10 @@ mod tests {
         s.choose("a", None, Some("two".into()));
         assert_eq!(s.current.as_ref().unwrap().id, "2");
         s.choose("b", None, None);
-        assert_eq!(s.projects(), ["two"]);
+        assert!(s.projects().is_empty());
         s.choose("a", None, None);
         assert_eq!(s.current.as_ref().unwrap().id, "2");
+        assert_eq!(s.sessions[0].id, "1", "selection must not reorder history");
         s.restore(tedr_protocol::drafts::Preferences {
             machine: Some("b".into()),
             ..Default::default()
@@ -193,9 +202,44 @@ mod tests {
         assert_eq!(s.machine.as_deref(), Some("a"));
     }
     #[test]
+    fn recent_pages_keep_order_when_selecting_and_inserting() {
+        for count in [0, 19, 20, 21, 45] {
+            let mut data = fixture();
+            let sample = data.sessions[0].clone();
+            data.sessions = (0..count)
+                .rev()
+                .map(|n| Session {
+                    id: format!("s{n:02}"),
+                    updated_at: 100 - n / 2,
+                    ..sample.clone()
+                })
+                .collect();
+            let mut state = State::new(data, Link::Live);
+            let keys = |s: &State| s.sessions.iter().map(|v| v.id.clone()).collect::<Vec<_>>();
+            let before = keys(&state);
+            state.choose("a", Some("s12"), None);
+            assert_eq!(before, keys(&state));
+            let rows = state.sessions.iter().collect::<Vec<_>>();
+            let mut cursor = None;
+            for end in [20, 40, 60] {
+                assert_eq!(
+                    crate::sidebar::recent_limit(&rows, cursor.as_ref()),
+                    end.min(rows.len())
+                );
+                if end >= rows.len() {
+                    break;
+                }
+                let next = rows[(end + 20).min(rows.len()) - 1];
+                cursor = Some((next.updated_at, next.id.clone()));
+            }
+        }
+    }
+    #[test]
     fn restore_before_first_machine_snapshot() {
         let mut s = State::new(
             Snapshot {
+                catalogs: vec![],
+                projects: vec![],
                 machines: vec![],
                 sessions: vec![],
             },

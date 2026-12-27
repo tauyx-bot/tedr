@@ -1,5 +1,5 @@
 use super::{Action, Reply, merge, run_action};
-use super::{Agent, Sandbox, launch::launch};
+use super::{Agent, launch::launch};
 
 #[test]
 fn prompt_is_one_positional_argument_for_each_cli() {
@@ -9,19 +9,14 @@ fn prompt_is_one_positional_argument_for_each_cli() {
         (Agent::Pi, "pi"),
         (Agent::Cursor, "cursor-agent"),
     ] {
-        let Some(Action::Run { argv, cwd, .. }) = launch(
-            agent,
-            Sandbox::ReadOnly,
-            "configured",
-            "",
-            Some("/tmp/a b"),
-            prompt,
-        ) else {
+        let Some(Action::Run { argv, cwd, .. }) =
+            launch(agent, true, "configured", "", Some("/tmp/a b"), prompt)
+        else {
             panic!("expected run")
         };
         let mut expected = vec![bin, "--model", "configured"];
         if agent == Agent::Codex {
-            expected.extend(["--sandbox", "read-only"]);
+            expected.push("--plan");
         }
         expected.push(prompt);
         assert_eq!(argv, expected);
@@ -31,36 +26,20 @@ fn prompt_is_one_positional_argument_for_each_cli() {
 
 #[test]
 fn options_are_separate_from_task_and_custom_commands_preserve_quotes() {
-    let Some(Action::Run { argv, .. }) =
-        launch(Agent::Codex, Sandbox::Default, "", "", None, "--help")
+    let Some(Action::Run { argv, .. }) = launch(Agent::Codex, false, "chosen", "", None, "--help")
     else {
         panic!()
     };
-    assert_eq!(argv, ["codex", "--", "--help"]);
-    let Some(Action::Run { argv, .. }) = launch(
-        Agent::Custom,
-        Sandbox::Workspace,
-        "ignored",
-        "fixture 'a b'",
-        None,
-        "",
-    ) else {
+    assert_eq!(argv, ["codex", "--model", "chosen", "--", "--help"]);
+    let Some(Action::Run { argv, .. }) =
+        launch(Agent::Custom, false, "ignored", "fixture 'a b'", None, "")
+    else {
         panic!()
     };
     assert_eq!(argv, ["fixture", "a b"]);
-    assert!(launch(Agent::Pi, Sandbox::Default, "--other", "", None, "abc").is_none());
-    assert!(launch(Agent::Pi, Sandbox::Default, "", "", None, " ").is_none());
-    assert!(
-        launch(
-            Agent::Codex,
-            Sandbox::Default,
-            "",
-            "",
-            None,
-            &"a".repeat(8193)
-        )
-        .is_none()
-    );
+    assert!(launch(Agent::Pi, false, "--other", "", None, "abc").is_none());
+    assert!(launch(Agent::Pi, false, "", "", None, "abc").is_none());
+    assert!(launch(Agent::Codex, false, "", "", None, &"a".repeat(8193)).is_none());
 }
 
 #[test]
@@ -101,19 +80,6 @@ fn run_preserves_quoted_arguments_and_rejects_partial_commands() {
     for command in ["", "fixture 'unfinished", "a\nb", "a\0b"] {
         assert!(run_action(command, "").is_none());
     }
-}
-#[test]
-fn separate_machine_models() {
-    let mut c = super::Controls::default();
-    c.agents.insert("a".into(), "pi".into());
-    c.sync_machine(Some("a"));
-    assert!(c.agent == super::Agent::Pi);
-    c.models.insert(c.model_key(), "provider/deepseek".into());
-    c.sync_machine(Some("b"));
-    assert!(c.agent == super::Agent::Codex);
-    assert_eq!(c.model(), "");
-    c.sync_machine(Some("a"));
-    assert_eq!(c.model(), "provider/deepseek");
 }
 
 #[test]

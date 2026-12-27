@@ -141,7 +141,7 @@ fn execute(
     match cmd {
         "tree" => {
             return Ok(
-                json!({"width":f32::from(size.width),"height":f32::from(size.height),"scale":scale,"frame":frame,"theme":"light","link":format!("{:?}",desk.state.link).to_lowercase(),"nodes":nodes,"timelineRows":desk.timeline_rows(),"selection":desk.selected_text()}),
+                json!({"width":f32::from(size.width),"height":f32::from(size.height),"scale":scale,"frame":frame,"theme":"light","link":format!("{:?}",desk.state.link).to_lowercase(),"status":desk.state.current.as_ref().map(|s|&s.status),"nodes":nodes,"timelineRows":desk.timeline_rows(),"selection":desk.selected_text()}),
             );
         }
         "metrics" => {

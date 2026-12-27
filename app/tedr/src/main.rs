@@ -23,8 +23,26 @@ use tedr_theme::{self as ui, Palette};
 
 struct DesktopAssets;
 
+fn agent_icon(agent: &str) -> &'static str {
+    match agent {
+        "pi" => "icons/pi.svg",
+        "cursor" => "icons/cursor.svg",
+        "codex" => "icons/codex.svg",
+        _ => "icons/terminal.svg",
+    }
+}
 impl AssetSource for DesktopAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path == "icons/codex.svg" {
+            return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!(
+                "../sheprd_codex.svg"
+            ))));
+        }
+        if path == "icons/pi.svg" {
+            return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!(
+                "../sheprd_pi.svg"
+            ))));
+        }
         if path == "icons/cursor.svg" {
             return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!(
                 "../cursor.svg"
@@ -36,7 +54,11 @@ impl AssetSource for DesktopAssets {
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         let mut assets = gpui_kit_assets::AllAssets.list(path)?;
         if path.trim_end_matches('/') == "icons" {
-            assets.push("icons/cursor.svg".into());
+            assets.extend([
+                "icons/cursor.svg".into(),
+                "icons/codex.svg".into(),
+                "icons/pi.svg".into(),
+            ]);
         }
         Ok(assets)
     }
@@ -212,6 +234,8 @@ impl Desk {
             .detach();
             State::new(
                 Snapshot {
+                    catalogs: vec![],
+                    projects: vec![],
                     machines: vec![],
                     sessions: vec![],
                 },
@@ -283,10 +307,8 @@ impl Desk {
                 if !self.state.touched {
                     self.nav.home = prefs.home || prefs.recent.is_empty();
                     self.nav.collapsed = prefs.collapsed;
-                    self.nav.projects = prefs.projects.clone();
                     self.nav.titles = prefs.titles.clone();
                     self.controls.agents = prefs.agents.clone();
-                    self.controls.models = prefs.models.clone();
                     self.controls.reset_machine();
                 }
                 self.state.restore(prefs);
@@ -324,8 +346,6 @@ impl Desk {
         if let Some(store) = &self.preferences {
             store.save_preferences(&tedr_protocol::drafts::Preferences {
                 agents: self.controls.agents.clone(),
-                models: self.controls.models.clone(),
-                projects: self.nav.projects.clone(),
                 titles: self.nav.titles.clone(),
                 collapsed: self.nav.collapsed,
                 home: self.is_home(),
@@ -370,14 +390,7 @@ impl Desk {
             .current
             .as_ref()
             .map(|s| (s.machine_id.clone(), s.id.clone()))
-            .or_else(|| {
-                self.state.machine.clone().map(|m| {
-                    (
-                        m,
-                        format!("new:{}", self.state.project.as_deref().unwrap_or_default()),
-                    )
-                })
-            });
+            .or_else(|| self.state.machine.clone().map(|m| (m, "new:".into())));
         if let Some(key) = key {
             if self.drafts.len() >= 64
                 && !self.drafts.contains_key(&key)

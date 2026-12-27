@@ -60,16 +60,17 @@ impl Desk {
             .ghost()
             .compact()
             .selected(selected)
-            .label(label.clone())
+            .tooltip(label.clone())
+            .child(div().max_w(px(155.)).truncate().child(label.clone()))
             .dropdown_caret(true);
         if let Some(icon) = icon {
-            item = item.icon(
-                if id == "agent-trigger" && self.controls.agent == Agent::Cursor {
-                    Icon::default().path("icons/cursor.svg")
-                } else {
-                    Icon::new(icon)
-                },
-            );
+            item = item.icon(if id == "agent-trigger" {
+                Icon::default().path(crate::agent_icon(
+                    self.controls.agent.provider().unwrap_or_default(),
+                ))
+            } else {
+                Icon::new(icon)
+            });
         }
         self.composer_node(
             self.controls_popover(id, menu, item, cx),
@@ -89,12 +90,14 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Div {
         let button = Button::new(id)
+            .rounded(px(16.))
+            .size(px(32.))
             .icon(Icon::new(icon))
             .tooltip(label)
             .disabled(!enabled);
         if id == "attach-trigger" {
             return self.composer_node(
-                self.controls_popover(id, Menu::Tools, button.ghost(), cx),
+                self.controls_popover(id, Menu::Tools, button.ghost().bg(rgb(self.p.sidebar)), cx),
                 id,
                 "button",
                 label,
@@ -102,7 +105,7 @@ impl Desk {
             );
         }
         let item = match id {
-            "send" | "run-submit" => button.primary(),
+            "send" | "run-submit" | "writer-checking" => button.primary(),
             "interrupt" => button.danger(),
             _ => button.ghost(),
         }
@@ -139,35 +142,114 @@ impl Desk {
                 .files
                 .get(key)
                 .is_some_and(|items| !items.is_empty());
-        let mut row = div().flex().items_center().gap_1();
+        let mut row = div().flex().items_center().gap_1().h(px(36.));
+        let mut send = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .text_size(px(13.));
+        let checking = self
+            .state
+            .current
+            .as_ref()
+            .is_some_and(|s| s.write_state == "checking");
+        if home || capable("put") || checking {
+            row = row.child(self.circle(
+                "attach-trigger",
+                "附件与工具",
+                Glyph::Plus,
+                !busy && !checking,
+                cx,
+            ));
+        }
         if home {
-            row = row.child(self.circle("attach-trigger", "附件与设置", Glyph::Plus, !busy, cx));
-            if self.controls.agent == Agent::Codex {
-                row = row.child(self.chip(
-                    "permission-trigger",
-                    self.controls.permission.label().into(),
-                    Some(Glyph::Shield),
-                    Menu::Permission,
-                    cx,
-                ));
-            }
-            row = row.child(self.chip(
+            send = send.child(self.chip(
                 "agent-trigger",
                 self.controls.agent.label().into(),
                 Some(Glyph::Terminal),
                 Menu::Agent,
                 cx,
             ));
-        } else if capable("put") {
-            row = row.child(self.circle(
-                "put",
-                "添加附件",
-                Glyph::Plus,
-                !busy && self.can_attach(key),
+        } else if let Some(s) = &self.state.current {
+            let usage = s
+                .settings
+                .usage
+                .as_ref()
+                .filter(|u| u.limit > 0.)
+                .map(|u| format!("上下文 {:.0} / {:.0}", u.used, u.limit));
+            send = send.child(
+                div()
+                    .id("session-agent")
+                    .when_some(usage, |v, hint| {
+                        v.tooltip(move |w, cx| {
+                            gpui_component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                        })
+                    })
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_color(rgb(self.p.muted))
+                    .child(
+                        Icon::default()
+                            .path(crate::agent_icon(&s.agent))
+                            .size(px(16.)),
+                    )
+                    .child(match s.agent.as_str() {
+                        "codex" => "Codex",
+                        "pi" => "Pi",
+                        "cursor" => "Cursor",
+                        _ => "",
+                    }),
+            );
+        }
+        if checking {
+            if let Some(model) = self.selected_model() {
+                send = send.child(
+                    div()
+                        .px_2()
+                        .max_w(px(155.))
+                        .truncate()
+                        .text_color(rgb(self.p.muted))
+                        .child(self.model_label(model)),
+                );
+            }
+            if let Some(effort) = self.selected_effort() {
+                send = send.child(
+                    div()
+                        .px_2()
+                        .text_color(rgb(self.p.muted))
+                        .child(effort.to_owned()),
+                );
+            }
+            send = send.child(self.circle(
+                "writer-checking",
+                "正在连接，暂不能发送",
+                Glyph::ArrowUp,
+                false,
                 cx,
             ));
+            return (row, send);
+        } else if self.controls.confirm.is_none() && (home || capable("setting")) {
+            let label = self.selected_model().unwrap_or("选择模型");
+            send = send.child(self.chip(
+                "model-trigger",
+                self.model_label(label),
+                None,
+                Menu::Model,
+                cx,
+            ));
+            if !self.levels().is_empty() {
+                let effort = self.selected_effort();
+                send = send.child(self.chip(
+                    "effort-trigger",
+                    effort.unwrap_or("思考").to_owned(),
+                    None,
+                    Menu::Effort,
+                    cx,
+                ));
+            }
         }
-        let mut send = div().flex().flex_none().items_center().gap_1();
         if self.controls.confirm.as_ref() == Some(key) {
             send = send
                 .child(self.button("interrupt-cancel", "取消", true, cx))
@@ -178,15 +260,6 @@ impl Desk {
                     cx,
                 ));
         } else if home {
-            if self.controls.agent != Agent::Custom {
-                let model = self.controls.model();
-                let label = if model.is_empty() {
-                    "选择模型"
-                } else {
-                    model.rsplit('/').next().unwrap_or(model)
-                };
-                row = row.child(self.chip("model-trigger", label.into(), None, Menu::Model, cx));
-            }
             let custom = self.controls.agent == Agent::Custom
                 && self
                     .controls
@@ -197,7 +270,11 @@ impl Desk {
                 "run-submit",
                 "启动",
                 Glyph::ArrowUp,
-                !busy && online(&self.state, &key.0) && (ready || custom),
+                !busy
+                    && (custom || self.selected_model().is_some())
+                    && self.state.project.is_some()
+                    && online(&self.state, &key.0)
+                    && (ready || custom),
                 cx,
             ));
         } else {
@@ -216,7 +293,15 @@ impl Desk {
                     cx,
                 ));
             }
-            if capable("send") {
+            if capable("send")
+                && (ready
+                    || !capable("interrupt")
+                    || self
+                        .state
+                        .current
+                        .as_ref()
+                        .is_none_or(|s| s.status != "working"))
+            {
                 let label = if self
                     .state
                     .current
@@ -418,8 +503,7 @@ impl Desk {
         {
             match d.delivery.as_str() {
                 "queued" => "已排队",
-                "submitted" => "已提交",
-                "confirmed" => "已确认",
+                "submitted" | "confirmed" => return None,
                 "failed" => "发送失败",
                 _ => "未确认",
             }
@@ -427,6 +511,9 @@ impl Desk {
         } else {
             self.controls.notices.get(key)?.clone()
         };
+        if matches!(text.as_str(), "已提交" | "已确认") {
+            return None;
+        }
         let line = div()
             .px_3()
             .pb_1()
@@ -438,13 +525,60 @@ impl Desk {
     }
     pub(crate) fn composer(&self, cx: &mut Context<Self>) -> Div {
         let p = self.p;
-        let home = self.is_home();
         let root = div().w_full().min_w_0().flex().flex_col();
         let Some(key) = self.composer_key() else {
             return root;
         };
+        if let Some(s) = &self.state.current
+            && (!online(&self.state, &key.0)
+                || !matches!(s.write_state.as_str(), "checking" | "writable"))
+        {
+            let label = if !online(&self.state, &key.0) {
+                "机器离线"
+            } else if s.write_reason.is_empty() {
+                "无法确认会话可写"
+            } else {
+                &s.write_reason
+            };
+            let mut mask = self
+                .tracked(div(), "writer-mask", "status", label, false)
+                .w_full()
+                .h(px(124.))
+                .rounded(px(20.))
+                .bg(rgb(p.hover))
+                .border_1()
+                .border_color(rgb(p.border))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .occlude()
+                .child(label.to_owned());
+            if online(&self.state, &key.0) {
+                let retry = Button::new("writer-retry")
+                    .outline()
+                    .compact()
+                    .label("重新检查")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let rx = submit(&key.0, Some(&key.1), Action::Check);
+                        cx.spawn(async move |_, cx| {
+                            let _ = receive(rx, cx).await;
+                        })
+                        .detach();
+                    }));
+                mask = mask.child(self.composer_node(
+                    retry,
+                    "writer-retry",
+                    "button",
+                    "重新检查",
+                    false,
+                ));
+            }
+            return root.child(mask);
+        }
         let Some(input) = &self.input else {
-            return root.child("暂无可用输入框");
+            return root;
         };
         // Child edits must refresh the send affordance, even without a draft backend.
         let id = input.entity_id();
@@ -476,14 +610,6 @@ impl Desk {
         .capture_key_down(cx.listener(Self::send_shortcut));
         let mut root = root.children(self.questions(&key, cx));
         if let Some(s) = &self.state.current {
-            if !s.summary.is_empty() {
-                root = root.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.muted))
-                        .child(s.summary.clone()),
-                );
-            }
             if !s.actions.is_empty() {
                 let mut bar = div().flex().flex_wrap().gap_1().mb_1();
                 for (i, (choice, label)) in s.actions.iter().enumerate() {
@@ -517,51 +643,10 @@ impl Desk {
                 root = root.child(bar);
             }
         }
-        let mut root = root
+        let root = root
             .children(self.queue_rows(&key, cx))
             .children(self.notice(&key))
             .child(self.tracked(card, "composer-card", "group", "", false));
-        if home {
-            root = root.child(
-                div()
-                    .flex()
-                    .h(px(40.))
-                    .items_center()
-                    .justify_center()
-                    .child(self.project_picker(cx)),
-            );
-        } else if let Some(s) = &self.state.current {
-            let folder = s
-                .cwd
-                .trim_end_matches(['/', '\\'])
-                .rsplit(['/', '\\'])
-                .next()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&s.cwd);
-            let agent = match s.agent.as_str() {
-                "codex" => "Codex",
-                "pi" => "Pi",
-                "cursor" => "Cursor",
-                _ => "Agent",
-            };
-            root = root.child(
-                div()
-                    .h(px(36.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child(Icon::new(Glyph::Folder).size(px(13.)))
-                    .child(div().max_w(px(280.)).truncate().child(folder.to_owned()))
-                    .child("·")
-                    .when(s.agent == "cursor", |row| {
-                        row.child(Icon::default().path("icons/cursor.svg").size(px(13.)))
-                    })
-                    .child(agent),
-            );
-        }
         root
     }
 }

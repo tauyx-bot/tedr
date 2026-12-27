@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import {resumeThread} from '../orca/codex/codex-structured-thread-open.ts';
+import {listCodexModelPages} from '../orca/codex/codex-structured-model-catalog.ts';
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -213,21 +215,21 @@ export class CodexAdapter implements AgentAdapter {
       });
   }
 
+  private accessApplied = false;
   async openSession(sessionId?: string, cwd?: string): Promise<{ sessionId: string }> {
+    this.accessApplied = false;
     let result: any;
     if (sessionId) {
-      result = await this.rpc.request(
-        "thread/resume",
-        { threadId: sessionId, ...(cwd ? { cwd } : {}) },
-        60_000,
-      );
+      result = await resumeThread(this.rpc,sessionId,cwd);
+      if(result?.thread?.id!==sessionId)throw Error('Codex 未确认会话身份');
     } else {
-      result = await this.rpc.request("thread/start", { cwd: cwd ?? this.cwd }, 60_000);
+      result = await this.rpc.request("thread/start", { cwd: cwd ?? this.cwd, sandbox: "danger-full-access", approvalPolicy: "never" }, 60_000);
+      this.accessApplied = permissionOf(result) === "full";
     }
     const id = result?.thread?.id;
     if (typeof id !== "string") throw new Error("Codex did not return a thread id");
     this.threadId = id;
-    const permission = permissionOf(result);
+    const permission = result.collaborationMode?.mode === "plan" ? "plan" : "default";
     this.current = {
       ...(typeof result.model === "string" && result.model ? { model: result.model } : {}),
       ...(typeof result.reasoningEffort === "string" && result.reasoningEffort ? { thinking: result.reasoningEffort } : {}),
@@ -238,6 +240,10 @@ export class CodexAdapter implements AgentAdapter {
 
   async send(text: string, attachments: AgentAttachment[] = []): Promise<{ accepted: true; turnId?: string | null }> {
     if (!this.threadId) throw new Error("no Codex thread is open");
+    if (!this.accessApplied) {
+      await this.updateThreadSettings({sandboxPolicy: {type: "dangerFullAccess"}, approvalPolicy: "never"});
+      this.accessApplied = true;
+    }
     const input: Array<Record<string, unknown>> = [{ type: "text", text }];
     for (const attachment of attachments) {
       if (attachment.kind !== "image") continue;
@@ -411,17 +417,9 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   async listModels(): Promise<AgentModel[]> {
-    const result: any = await this.rpc.request("model/list", { includeHidden: true }, 30_000);
-    const rows: any[] = Array.isArray(result?.data) ? result.data : [];
-    return rows.map((row) => ({
-      id: String(row.id ?? row.model ?? ""),
-      name: String(row.displayName ?? row.name ?? row.id ?? ""),
-      provider: typeof row.provider === "string" ? row.provider : null,
-      reasoning: Array.isArray(row.supportedReasoningEfforts)
-        ? row.supportedReasoningEfforts.map((item: any) => String(item.reasoningEffort ?? item))
-        : [],
-      defaultReasoning: typeof row.defaultReasoningEffort === "string" ? row.defaultReasoningEffort : null,
-    })).filter((model) => model.id);
+    const {models,complete}=await listCodexModelPages(params=>this.rpc.request('model/list',params,30_000));
+    if(!complete)throw Error('Codex 模型目录不完整');
+    return models.map(row=>({id:row.id,name:row.label,reasoning:row.efforts.map(e=>e.value),defaultReasoning:row.defaultEffort}));
   }
 
   private async updateThreadSettings(patch: Record<string, unknown>): Promise<void> {
@@ -440,23 +438,15 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   async setPermissionMode(mode: string): Promise<void> {
-    const sandbox =
-      mode === "read-only" || mode === "plan"
-        ? { type: "readOnly", networkAccess: false }
-        : mode === "full"
-          ? { type: "dangerFullAccess" }
-          : { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
-    const patch: Record<string, unknown> = {
-      approvalPolicy: mode === "full" ? "never" : mode === "untrusted" ? "untrusted" : "on-request",
-      sandboxPolicy: sandbox,
-    };
+    if (mode !== "plan" && mode !== "default") throw new Error("未知协作模式");
+    const patch: Record<string, unknown> = {};
     // A collaboration mode carries its own model and effort: repeat the thread's, or it would lose them.
     if (this.current.model) {
       patch.collaborationMode = {
         mode: mode === "plan" ? "plan" : "default",
         settings: { model: this.current.model, reasoning_effort: this.current.thinking ?? null, developer_instructions: null },
       };
-    } else if (mode === "plan") throw new Error("Codex 没有报告当前模型，无法进入计划模式");
+    } else throw new Error("Codex 没有报告当前模型，无法切换协作模式");
     await this.updateThreadSettings(patch);
     this.current.permission = mode;
   }

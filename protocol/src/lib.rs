@@ -13,9 +13,21 @@ use std::{
 
 #[derive(Clone, Debug, Deserialize, Default)]
 pub struct Snapshot {
+    #[serde(default)] pub catalogs:Vec<Catalog>,
+    #[serde(default)]
+    pub projects:Vec<drafts::Project>,
     pub machines: Vec<Machine>,
     pub sessions: Vec<Session>,
 }
+
+#[derive(Clone,Debug,Deserialize,Default)]
+#[serde(default)]
+pub struct Catalog {
+    pub machine:String,pub agent:String,pub models:Vec<Model>,pub model:Option<String>,pub thinking:Option<String>,
+    pub stale:bool,pub refreshing:bool,pub failed:bool,
+}
+#[derive(Clone,Debug,Deserialize)]
+pub struct Model {pub id:String,pub name:String,#[serde(default)]pub reasoning:Vec<String>}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Machine {
@@ -33,14 +45,25 @@ pub struct Question {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Questionnaire {pub id:String,pub questions:Vec<Question>}
 
+#[derive(Clone,Debug,Deserialize,Default)]
+pub struct Settings {
+    #[serde(default)] pub confirmed:bool,
+    pub model:Option<String>,pub thinking:Option<String>,pub permission:Option<String>,
+    #[serde(default)] pub reasoning:Vec<String>,pub usage:Option<Usage>,
+}
+#[derive(Clone,Debug,Deserialize)]
+pub struct Usage {pub used:f64,pub limit:f64}
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    #[serde(default)]pub write_state:String,
+    #[serde(default)]pub write_reason:String,
+    #[serde(default)]pub settings:Settings,
+    #[serde(default)]
+    pub updated_at:i64,
     pub questionnaire:Option<Questionnaire>,
     #[serde(default)]
     pub actions: Vec<(String,String)>,
-    #[serde(default)]
-    pub summary: String,
     #[serde(default)]
     pub agent: String,
     #[serde(default)]

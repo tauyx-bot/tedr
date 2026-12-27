@@ -10,13 +10,165 @@ use gpui_component::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Menu {
     Agent,
-    Permission,
     Model,
+    Effort,
     Tools,
     Photo(usize),
 }
 
 impl Desk {
+    pub(super) fn plan_enabled(&self) -> bool {
+        self.state.current.as_ref().map_or(self.controls.plan, |s| {
+            s.settings.permission.as_deref() == Some("plan")
+        })
+    }
+    fn provider(&self) -> Option<&str> {
+        if let Some(s) = &self.state.current {
+            Some(s.agent.as_str())
+        } else {
+            self.controls.agent.provider()
+        }
+    }
+    pub(super) fn catalog(&self) -> Option<&tedr_protocol::Catalog> {
+        let machine = self.state.machine.as_deref()?;
+        let provider = self.provider()?;
+        self.state
+            .data
+            .catalogs
+            .iter()
+            .find(|c| c.machine == machine && c.agent == provider)
+    }
+    pub(super) fn selected_model(&self) -> Option<&str> {
+        if let Some(s) = &self.state.current {
+            s.settings.model.as_deref()
+        } else {
+            self.catalog()?.model.as_deref()
+        }
+    }
+    pub(super) fn selected_effort(&self) -> Option<&str> {
+        if let Some(s) = &self.state.current {
+            s.settings.thinking.as_deref()
+        } else {
+            self.catalog()?.thinking.as_deref()
+        }
+    }
+    pub(super) fn levels(&self) -> &[String] {
+        if let Some(s) = &self.state.current {
+            return &s.settings.reasoning;
+        }
+        self.catalog()
+            .and_then(|c| {
+                c.models
+                    .iter()
+                    .find(|m| Some(m.id.as_str()) == self.selected_model())
+            })
+            .map_or(&[], |m| &m.reasoning)
+    }
+    pub(super) fn model_label(&self, id: &str) -> String {
+        self.catalog()
+            .and_then(|c| c.models.iter().find(|m| m.id == id))
+            .map_or_else(|| id.into(), |m| m.name.clone())
+    }
+    fn models_request(
+        &mut self,
+        model: Option<String>,
+        thinking: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(machine) = self.state.machine.clone() else {
+            return;
+        };
+        let Some(provider) = self.provider().map(str::to_owned) else {
+            return;
+        };
+        let Some(key) = self.composer_key() else {
+            return;
+        };
+        let picking = model.is_some();
+        if picking {
+            self.controls.pending.insert(key.clone());
+        }
+        let cwd = self
+            .state
+            .current
+            .as_ref()
+            .map(|s| s.cwd.clone())
+            .or_else(|| self.state.project.clone());
+        let rx = submit(
+            &machine,
+            None,
+            Action::Models {
+                provider,
+                model,
+                thinking,
+                cwd,
+            },
+        );
+        cx.spawn(async move |this, cx| {
+            let result = receive(rx, cx).await;
+            let _ = this.update(cx, |desk, cx| {
+                if picking {
+                    desk.controls.pending.remove(&key);
+                }
+                if let Reply::Failed(error) = result {
+                    desk.controls.notice(&key, error);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(crate) fn sync_model_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.controls.menu != Some(Menu::Model) {
+            return;
+        }
+        let Some(field) = self.composer_model_input() else {
+            return;
+        };
+        let Some(catalog) = self.catalog() else {
+            return;
+        };
+        let ids: Vec<String> = catalog.models.iter().map(|m| m.id.clone()).collect();
+        if self.controls.menu_ids == ids && self.controls.choices.is_some() {
+            return;
+        }
+        let mut items = SearchableVec::new(ids.clone());
+        items
+            .perform_search(field.read(cx).value().trim(), w, cx)
+            .detach();
+        self.controls.menu_ids = ids;
+        self.controls.choices = Some(items);
+        self.controls.model_cursor = 0;
+    }
+    pub(super) fn set_option(
+        &mut self,
+        op: &str,
+        value: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.controls.menu = None;
+        self.controls.model_input = None;
+        if let Some(key) = current(&self.state) {
+            self.start_action(
+                key,
+                Action::Setting {
+                    op: op.into(),
+                    value,
+                },
+                false,
+                cx,
+            );
+        } else if op == "set_model" {
+            self.models_request(Some(value), None, cx);
+        } else if op == "set_thinking" {
+            self.models_request(self.selected_model().map(str::to_owned), Some(value), cx);
+        }
+        if let Some(input) = &self.input {
+            w.focus(&input.read(cx).focus.clone(), cx);
+        }
+        cx.notify();
+    }
     pub(super) fn controls_popover(
         &self,
         id: impl Into<ElementId>,
@@ -26,6 +178,17 @@ impl Desk {
     ) -> Popover {
         let open = self.controls.menu == Some(menu);
         let mut pop = Popover::new(id)
+            .anchor(if menu == Menu::Tools {
+                if self.is_home() {
+                    Anchor::TopLeft
+                } else {
+                    Anchor::BottomLeft
+                }
+            } else if self.is_home() {
+                Anchor::TopRight
+            } else {
+                Anchor::BottomRight
+            })
             .trigger(trigger)
             .open(open)
             .on_open_change(cx.listener(move |desk, next: &bool, w, cx| {
@@ -49,14 +212,21 @@ impl Desk {
     fn open_controls_menu(&mut self, menu: Menu, w: &mut Window, cx: &mut Context<Self>) {
         self.controls.menu = Some(menu);
         if menu == Menu::Model {
-            let model = self.controls.model().to_owned();
+            self.controls.model_cursor = 0;
+            self.controls.model_scroll = ScrollHandle::new();
+            let model = String::new();
             let field = cx.new(|cx| {
                 InputState::new(w, cx)
-                    .placeholder("搜索或填写模型 ID")
+                    .placeholder("搜索模型")
                     .default_value(model)
             });
             field.update(cx, |input, cx| input.focus(w, cx));
-            cx.subscribe_in(&field, w, |desk, field, _: &InputEvent, w, cx| {
+            cx.subscribe_in(&field, w, |desk, field, event: &InputEvent, w, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                desk.controls.model_cursor = 0;
+                desk.controls.model_scroll.scroll_to_item(0);
                 if let Some(items) = desk.controls.choices.as_mut() {
                     items
                         .perform_search(field.read(cx).value().trim(), w, cx)
@@ -65,43 +235,13 @@ impl Desk {
                 cx.notify();
             })
             .detach();
-            self.controls.choices = None;
-            if self.controls.agent != Agent::Custom
-                && let Some(machine) = self.state.machine.as_deref()
-            {
-                let rx = submit(
-                    machine,
-                    None,
-                    Action::Models {
-                        provider: self.controls.agent.provider().unwrap_or_default().into(),
-                    },
-                );
-                let id = field.entity_id();
-                let window = w.window_handle();
-                cx.spawn(async move |this, cx| {
-                    if let Reply::Models(models) = receive(rx, cx).await {
-                        let _ = window.update(cx, |_, w, cx| {
-                            this.update(cx, |desk, cx| {
-                                if let Some(field) = desk
-                                    .controls
-                                    .model_input
-                                    .as_ref()
-                                    .filter(|f| f.entity_id() == id)
-                                {
-                                    let mut items = SearchableVec::new(models);
-                                    items
-                                        .perform_search(field.read(cx).value().trim(), w, cx)
-                                        .detach();
-                                    desk.controls.choices = Some(items);
-                                    cx.notify();
-                                }
-                            })
-                        });
-                    }
-                })
-                .detach();
-            }
             self.controls.model_input = Some(field);
+            self.controls.menu_ids.clear();
+            self.controls.choices = None;
+            self.sync_model_menu(w, cx);
+            if self.catalog().is_none_or(|c| c.stale && !c.refreshing) {
+                self.models_request(None, None, cx);
+            }
         }
         cx.notify();
     }
@@ -125,8 +265,8 @@ impl Desk {
                     .items_center()
                     .gap_2()
                     .child(
-                        if id == "agent-cursor" {
-                            Icon::default().path("icons/cursor.svg")
+                        if let Some(agent) = id.strip_prefix("agent-") {
+                            Icon::default().path(crate::agent_icon(agent))
                         } else {
                             Icon::new(icon)
                         }
@@ -136,15 +276,26 @@ impl Desk {
             )
             .on_click(cx.listener(move |desk, _, w, cx| {
                 desk.controls.menu = None;
+                if id == "plan-mode" {
+                    let plan = !desk.plan_enabled();
+                    if desk.is_home() {
+                        desk.controls.plan = plan;
+                    } else {
+                        desk.set_option(
+                            "set_permission_mode",
+                            if plan { "plan" } else { "default" }.into(),
+                            w,
+                            cx,
+                        );
+                        return;
+                    }
+                }
                 match id {
                     "agent-codex" => desk.choose_agent(Agent::Codex, w, cx),
                     "agent-pi" => desk.choose_agent(Agent::Pi, w, cx),
                     #[cfg(feature = "automation")]
                     "agent-cursor" => desk.choose_agent(Agent::Cursor, w, cx),
                     "agent-custom" | "advanced" => desk.choose_agent(Agent::Custom, w, cx),
-                    "permission-default" => desk.controls.permission = Sandbox::Default,
-                    "permission-read-only" => desk.controls.permission = Sandbox::ReadOnly,
-                    "permission-workspace" => desk.controls.permission = Sandbox::Workspace,
                     "put" => desk.attach(cx),
                     _ => {}
                 }
@@ -173,22 +324,36 @@ impl Desk {
                     ));
                 }
             }
-            Menu::Permission => {
-                for (id, mode) in [
-                    ("permission-default", Sandbox::Default),
-                    ("permission-read-only", Sandbox::ReadOnly),
-                    ("permission-workspace", Sandbox::Workspace),
-                ] {
-                    panel = panel.child(self.option(
-                        id,
-                        mode.label(),
-                        Glyph::Shield,
-                        self.controls.permission == mode,
-                        cx,
-                    ));
+            Menu::Effort => {
+                for (i, level) in self.levels().iter().enumerate() {
+                    let value = level.clone();
+                    let id = format!("effort:{i}");
+                    let selected = self.selected_effort() == Some(level.as_str());
+                    let item = ListItem::new(SharedString::from(id.clone()))
+                        .selected(selected)
+                        .confirmed(selected)
+                        .child(value.clone())
+                        .on_click(cx.listener(move |desk, _, w, cx| {
+                            desk.set_option("set_thinking", value.clone(), w, cx)
+                        }));
+                    panel = panel.child(self.composer_node(item, &id, "button", level, selected));
                 }
             }
             Menu::Tools => {
+                if self
+                    .state
+                    .current
+                    .as_ref()
+                    .map_or(self.controls.agent == Agent::Codex, |s| s.agent == "codex")
+                {
+                    panel = panel.child(self.option(
+                        "plan-mode",
+                        "计划模式",
+                        Glyph::List,
+                        self.plan_enabled(),
+                        cx,
+                    ));
+                }
                 if self.can_attach(key) {
                     panel =
                         panel.child(self.option("put", "添加附件", Glyph::Paperclip, false, cx));
@@ -196,26 +361,42 @@ impl Desk {
             }
             Menu::Model => {
                 let field = self.composer_model_input()?;
+                let count = self
+                    .controls
+                    .choices
+                    .as_ref()
+                    .map_or(0, |items| items.items_count(0));
                 panel = panel
                     .w(px(290.))
                     .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child("模型"),
+                        self.composer_node(
+                            Input::new(&field)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false)
+                                .prefix(Icon::new(Glyph::Search).size(px(15.))),
+                            "model-input",
+                            "textbox",
+                            &field.read(cx).value(),
+                            false,
+                        ),
                     )
-                    .child(self.composer_node(
-                        Input::new(&field),
-                        "model-input",
-                        "textbox",
-                        &field.read(cx).value(),
-                        false,
-                    ))
+                    .child(div().h(px(1.)).bg(rgb(p.border)))
                     .child(
                         div()
                             .id("model-results")
+                            .track_scroll(&self.controls.model_scroll)
+                            .children((count == 0).then(|| {
+                                div().p_2().text_color(rgb(p.muted)).child(
+                                    if self.catalog().is_some_and(|c| c.failed) {
+                                        "无法加载模型"
+                                    } else if self.controls.choices.is_none() {
+                                        "正在加载…"
+                                    } else {
+                                        "没有匹配的模型"
+                                    },
+                                )
+                            }))
                             .max_h(px(180.))
                             .overflow_y_scroll()
                             .children(
@@ -232,18 +413,20 @@ impl Desk {
                                         let id = format!("model-option:{i}");
                                         self.composer_node(
                                             ListItem::new(SharedString::from(id.clone()))
-                                                .child(name.clone())
+                                                .selected(self.controls.model_cursor == i)
+                                                .confirmed(
+                                                    self.selected_model() == Some(name.as_str()),
+                                                )
+                                                .child(
+                                                    div().truncate().child(self.model_label(name)),
+                                                )
                                                 .on_click(cx.listener(move |desk, _, w, cx| {
-                                                    let key = desk.controls.model_key();
-                                                    desk.controls.models.insert(key, value.clone());
-                                                    desk.controls.menu = None;
-                                                    desk.controls.model_input = None;
-                                                    desk.state.touched = true;
-                                                    desk.save_preferences();
-                                                    if let Some(input) = &desk.input {
-                                                        w.focus(&input.read(cx).focus.clone(), cx);
-                                                    }
-                                                    cx.notify();
+                                                    desk.set_option(
+                                                        "set_model",
+                                                        value.clone(),
+                                                        w,
+                                                        cx,
+                                                    );
                                                 })),
                                             &id,
                                             "button",
@@ -252,13 +435,6 @@ impl Desk {
                                         )
                                     }),
                             ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .child(self.button("model-clear", "使用默认值", true, cx))
-                            .child(self.button("model-apply", "完成", true, cx)),
                     );
             }
             Menu::Photo(i) => {
@@ -278,5 +454,61 @@ impl Desk {
             }
         }
         Some(panel)
+    }
+    pub(crate) fn model_keydown(
+        &mut self,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.controls.menu != Some(Menu::Model)
+            || self
+                .controls
+                .model_input
+                .as_ref()
+                .is_some_and(|f| f.read(cx).is_composing())
+        {
+            return false;
+        }
+        let count = self
+            .controls
+            .choices
+            .as_ref()
+            .map_or(0, |items| items.items_count(0));
+        let index = self.controls.model_cursor;
+        match e.keystroke.key.as_str() {
+            "escape" => {
+                self.controls.menu = None;
+                self.controls.model_input = None;
+                if let Some(f) = &self.input {
+                    w.focus(&f.read(cx).focus.clone(), cx);
+                }
+            }
+            "up" | "down" if count > 0 => {
+                let i = if e.keystroke.key == "up" {
+                    index.saturating_sub(1)
+                } else {
+                    (index + 1).min(count - 1)
+                };
+                self.controls.model_cursor = i;
+                self.controls.model_scroll.scroll_to_item(i);
+            }
+            "enter" => {
+                if let Some(value) = self
+                    .controls
+                    .choices
+                    .as_ref()
+                    .and_then(|items| items.item(IndexPath::new(index)))
+                    .cloned()
+                {
+                    self.set_option("set_model", value, w, cx);
+                }
+            }
+            _ => return false,
+        }
+        cx.stop_propagation();
+        w.prevent_default();
+        cx.notify();
+        true
     }
 }

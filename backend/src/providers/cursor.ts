@@ -1,4 +1,9 @@
 import { JsonRpcClient } from "./jsonrpc.ts";
+import {CURSOR_ACP_DIALECT as dialect} from '../orca/acp/cursor-dialect.ts';
+import {readCursorModelCatalog} from '../orca/acp/cursor-model-catalog.ts';
+import {SessionConfigOptionSchema} from '../orca/acp/acp-protocol.generated.ts';
+import {acpSelectChoices,acpSelectByCategory,acpEffortOption,acpListedModels} from '../orca/acp/acp-select-choices.ts';
+import type {AgentModel, AgentSettings} from './types.ts';
 import { normalizeFileChanges } from "./changes.ts";
 import type { AgentAdapter, AgentAnswer, AgentAttachment, AgentEvent, Capabilities, LineTransport, SessionSummary } from "./types.ts";
 
@@ -36,6 +41,12 @@ export class CursorAdapter implements AgentAdapter {
   readonly rpc: JsonRpcClient;
   private readonly listeners = new Set<(event: AgentEvent) => void>();
   private sessionId: string | null = null;
+  private readonly questions=new Map<string,{id:number|string;reply:(answer:AgentAnswer)=>unknown}>();
+  private config:ReturnType<typeof SessionConfigOptionSchema.parse>[]=[];
+  private current:AgentSettings={};
+  private failure?:string;
+  private resumeMethod='session/load';
+  settings(){return {...this.current};}
   private readonly pendingPermissions = new Map<string, { rpcId: number | string; optionIds: Set<string> }>();
   private closed = false;
   agentInfo: unknown = null;
@@ -50,6 +61,24 @@ export class CursorAdapter implements AgentAdapter {
       else this.emit({ type: "notification", method, params });
     });
     this.rpc.onRequest((id, method, params) => {
+      if(params?.sessionId!=null&&params.sessionId!==this.sessionId){this.rpc.respond(id,{outcome:{outcome:'cancelled'}});return;}
+      try {
+        const settled=dialect.settleRequest?.(method,params);
+        if(settled?.plan){
+          this.questions.set(String(id),{id,reply:a=>a.choice==='accept'?settled.reply:{outcome:{outcome:'cancelled'}}});
+          this.emit({type:'ask',ask:{id:String(id),kind:'permission',title:'确认计划',message:settled.plan,choices:[{id:'accept',label:'接受计划',kind:'allow'},{id:'deny',label:'拒绝',kind:'deny'}]}});
+          return;
+        }
+        if(settled){this.rpc.respond(id,settled.reply);return;}
+        const request=dialect.request?.(method,params);
+        if(request?.body.kind==='question'){
+          const questions=request.body.questions??[{...request.body,id:'q1'}];
+          this.questions.set(String(id),{id,reply:answer=>request.reply(answer.cancelled?null:{kind:'answers',answers:questions.map(q=>({
+            questionId:q.id,optionIds:[answer.answers?.[q.id]??[]].flat().map(label=>q.options.find(o=>o.label===label)?.id??label)
+          }))})});
+          this.emit({type:'ask',ask:{id:String(id),kind:'questions',questions}});return;
+        }
+      }catch{this.rpc.respond(id,{outcome:{outcome:'cancelled'}});return;}
       if (method === "session/request_permission") {
         const p = params ?? {};
         if (p.sessionId != null && p.sessionId !== this.sessionId) {
@@ -64,7 +93,7 @@ export class CursorAdapter implements AgentAdapter {
             label: String(option.name ?? option.optionId),
             kind: choiceKind(option.kind),
           }));
-        if (!choices.length) choices.push({ id: "allow_once", label: "允许一次", kind: "allow" }, { id: "reject_once", label: "拒绝", kind: "deny" });
+        if (!choices.length){this.rpc.respond(id,{outcome:{outcome:'cancelled'}});return;}
         this.pendingPermissions.set(String(id), { rpcId: id, optionIds: new Set(choices.map((choice) => choice.id)) });
         const toolCall = p.toolCall ?? {};
         this.emit({
@@ -96,17 +125,18 @@ export class CursorAdapter implements AgentAdapter {
       "initialize",
       {
         protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientCapabilities: { ...dialect.clientCapabilities,fs: { readTextFile: false, writeTextFile: false }, terminal: false },
         clientInfo: { name: options.clientName ?? "tedr", version: options.clientVersion ?? "0.0.0" },
       },
       30_000,
     );
     adapter.agentInfo = init?.agentInfo ?? null;
+    if(!init?.agentCapabilities?.loadSession&&init?.agentCapabilities?.sessionCapabilities?.resume)adapter.resumeMethod='session/resume';
     return adapter;
   }
 
   capabilities(): Capabilities {
-    return { models: true, thinking: false, plans: false, goals: false, asks: false, approvals: true, images: true, interrupt: true };
+    return { models: true, thinking: !!acpEffortOption(this.config), plans: false, goals: false, asks: true, approvals: true, images: true, interrupt: true };
   }
 
   onEvent(listener: (event: AgentEvent) => void): () => void {
@@ -122,10 +152,16 @@ export class CursorAdapter implements AgentAdapter {
     if (params.sessionId != null && params.sessionId !== this.sessionId) return;
     const update = params?.update ?? {};
     const kind = update.sessionUpdate;
+    if(kind==='config_option_update'){
+      this.readConfig(update);this.emit({type:'settings',settings:this.settings(),models:this.models});return;
+    }
+    const notice=dialect.notification?.('session/update',params);
+    if(notice?.failure){this.failure=notice.failure.failureDetail;return;}
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
       const content = update.content ?? {};
       const text = typeof content.text === "string" ? content.text : "";
       if (text) {
+        if(kind==='agent_message_chunk')this.failure=undefined;
         this.emit({
           type: kind === "agent_message_chunk" ? "text-delta" : "thinking-delta",
           delta: text,
@@ -140,7 +176,7 @@ export class CursorAdapter implements AgentAdapter {
         callId: update.toolCallId ?? null,
         name: update.title ?? update.kind ?? "tool",
         status: update.status ?? null,
-        raw: update,
+        raw: dialect.normalizeToolUpdate?.(update)??update,
       });
       return;
     }
@@ -170,16 +206,46 @@ export class CursorAdapter implements AgentAdapter {
     });
   }
 
-  private models: Array<{id: string; name: string}> = [];
-  async listModels() { return this.models; }
+  private models: AgentModel[] = [];
+  private readConfig(result:any){
+    if(Array.isArray(result?.configOptions))this.config=result.configOptions.flatMap((raw:unknown)=>SessionConfigOptionSchema.safeParse(raw).data??[]);
+    const model=acpSelectByCategory(this.config,'model'),effort=acpEffortOption(this.config);
+    const id=model?.currentValue??result?.models?.currentModelId??this.current.model;
+    this.current={model:id,thinking:effort?.currentValue};
+    const listed=acpListedModels(model,result?.models?.availableModels?result.models:null);
+    if(listed.length)this.models=listed.map(m=>({id:m.id,name:m.label||m.id}));
+    const selected=this.models.find(m=>m.id===id);
+    if(selected&&effort)selected.reasoning=acpSelectChoices(effort).map(c=>c.value);
+  }
+  async listModels(){
+    if(this.models.length&&!this.config.length)return this.models;
+    try{
+      const rows=await readCursorModelCatalog({requestSessionFreeExtension:(method,params)=>this.rpc.request(method,params,8000)});
+      return rows.map(row=>({id:row.id,name:row.label,reasoning:row.efforts.map(e=>e.value),defaultReasoning:row.defaultEffort}));
+    }catch(error){if(this.models.length)return this.models;throw error;}
+  }
+  private async select(configId:string,value:string){
+    if(!this.sessionId)throw Error('Cursor 未连接');
+    const result:any=await this.rpc.request('session/set_config_option',{sessionId:this.sessionId,configId,value},30_000);
+    this.readConfig(result);
+    if(!this.config.some(opt=>opt.id===configId&&opt.currentValue===value))throw Error('Cursor 未确认配置');
+  }
+  async setThinking(value:string){
+    const effort=acpEffortOption(this.config);
+    if(!effort||!acpSelectChoices(effort).some(c=>c.value===value))throw Error('此模型不支持所选思考程度');
+    await this.select(effort.id,value);
+  }
   async setModel(modelId: string) {
     if (!this.sessionId) throw new Error("no Cursor session is open");
+    const option=acpSelectByCategory(this.config,'model');
+    if(option)return this.select(option.id,modelId);
     await this.rpc.request("session/set_model", { sessionId: this.sessionId, modelId }, 30_000);
+    this.current={model:modelId};
   }
 
   async openSession(sessionId?: string, cwd?: string): Promise<{ sessionId: string }> {
     const open = (): Promise<any> => sessionId
-      ? this.rpc.request("session/load", { sessionId, cwd: cwd ?? this.cwd, mcpServers: [] }, 60_000)
+      ? this.rpc.request(this.resumeMethod, { sessionId, cwd: cwd ?? this.cwd, mcpServers: [] }, 60_000)
       : this.rpc.request("session/new", { cwd: cwd ?? this.cwd, mcpServers: [] }, 60_000);
     let result: any;
     for (let attempt = 1; ; attempt++) {
@@ -197,7 +263,7 @@ export class CursorAdapter implements AgentAdapter {
     const id = typeof result?.sessionId === "string" ? result.sessionId : sessionId ?? null;
     if (!id?.trim() || id === "current" || (sessionId && sessionId !== id)) throw new Error("Cursor 未确认会话身份");
     this.sessionId = id;
-    this.models = (result?.models?.availableModels ?? []).map((m: any) => ({ id: m.modelId, name: m.name || m.modelId }));
+    this.models=[];this.current={};this.config=[];this.readConfig(result);
     return { sessionId: id };
   }
 
@@ -210,10 +276,11 @@ export class CursorAdapter implements AgentAdapter {
       }
     }
     // session/prompt's reply means the turn finished; completion is emitted on resolve.
+    this.failure=undefined;
     this.emit({ type: "turn-started", turnId: null });
     void this.rpc
       .request("session/prompt", { sessionId: this.sessionId, prompt }, 0)
-      .then((data: any) => this.emit({ type: "turn-completed", data, outcome: data?.stopReason === "cancelled" ? "interrupted" : "completed" }))
+      .then((data: any) => this.emit(this.failure?{type:'error',message:this.failure}:{ type: "turn-completed", data, outcome: data?.stopReason === "cancelled" ? "interrupted" : "completed" }))
       .catch((error) => this.emit({ type: "error", message: error instanceof Error ? error.message : String(error) }));
     return { accepted: true };
   }
@@ -224,6 +291,8 @@ export class CursorAdapter implements AgentAdapter {
   }
 
   async answer(requestId: string, answer: AgentAnswer): Promise<void> {
+    const question=this.questions.get(requestId);
+    if(question){this.rpc.respond(question.id,question.reply(answer));this.questions.delete(requestId);this.emit({type:'ask-resolved',id:requestId});return;}
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) throw new Error("This permission request is no longer pending");
     this.pendingPermissions.delete(requestId);

@@ -23,6 +23,7 @@ pub(super) struct Message {
     blocks: Vec<SharedString>,
 }
 
+#[derive(Clone)]
 pub(super) struct Row {
     pub revision: u64,
     message: usize,
@@ -314,6 +315,7 @@ impl Transcript {
         let first = visible[0];
         let m = &self.messages[first];
         let open = self.groups.contains(&m.entry.id);
+        let header = rows.len();
         rows.push(Row {
             revision: fingerprint((&title, open, done)),
             message: first,
@@ -332,12 +334,19 @@ impl Transcript {
             prompt: None,
             expanded: open,
         });
-        if open {
+        if open || failed {
             for i in visible {
+                let error = matches!(
+                    self.messages[i].entry.status.as_deref(),
+                    Some("error" | "failed")
+                );
+                if !open && !error {
+                    continue;
+                }
                 let children = linked.get(&i);
                 self.push(rows, i, true, children.is_some() || done, None, None);
                 if let Some(children) = children
-                    && self.expanded.contains(&self.messages[i].entry.id)
+                    && (error || self.expanded.contains(&self.messages[i].entry.id))
                 {
                     for &child in children {
                         let from = rows.len();
@@ -349,6 +358,13 @@ impl Transcript {
                     }
                 }
             }
+        }
+        if open {
+            let mut tail = rows[header].clone();
+            tail.kind = "process-end".into();
+            tail.key = EntryId(tail.key.0 + 1);
+            tail.title = "收起过程".into();
+            rows.push(tail);
         }
         if let Some(last) = rows.last_mut() {
             last.divider = done;

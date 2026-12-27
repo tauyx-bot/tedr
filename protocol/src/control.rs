@@ -21,11 +21,15 @@ use std::{
     rename_all_fields = "camelCase"
 )]
 pub enum Action {
+    Check,
+    Setting {op:String,value:String},
+    Project {op:String,cwd:String,name:Option<String>,pinned:Option<bool>,collapsed:Option<bool>},
     Queue {queue_id:String,op:String},
     Answer {ask_id:String,answers:std::collections::BTreeMap<String,Vec<String>>},
-    Models { provider:String },
+    Models { provider:String,model:Option<String>,thinking:Option<String>,cwd:Option<String> },
     Choose { choice:String, value:String },
     Run {
+        thinking:Option<String>,
         images: Vec<(PathBuf,String)>,
         argv: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,7 +49,8 @@ pub enum Action {
 
 #[derive(Debug, PartialEq)]
 pub enum Reply {
-    Models(Vec<String>),
+    Project(String),
+    Directories(Vec<String>),
     Queued,
     Started(String),
     Submitted,
@@ -66,8 +71,10 @@ fn decode(v: &Value) -> Reply {
         return Reply::Unconfirmed;
     }
     match v["type"].as_str() {
-        Some("choose"|"answer"|"queue") => Reply::Submitted,
-        Some("models") => Reply::Models(serde_json::from_value(v["models"].clone()).unwrap_or_default()),
+        Some("project")=>Reply::Project(v["path"].as_str().unwrap_or_default().to_owned()),
+        Some("directories")=>Reply::Directories(serde_json::from_value(v["paths"].clone()).unwrap_or_default()),
+        Some("choose"|"answer"|"queue"|"check"|"setting") => Reply::Submitted,
+        Some("models") => Reply::Submitted,
         Some("run") => v["sessionId"]
             .as_str()
             .map(|s| Reply::Started(s.to_owned()))

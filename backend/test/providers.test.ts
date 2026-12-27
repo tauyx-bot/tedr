@@ -165,6 +165,29 @@ function tick(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+test('Cursor: session-free model list, resume, config selection and explicit question answer',async()=>{
+  const tr=new FakeTransport();
+  let effort='medium';
+  const option=(id:string,category:string,currentValue:string,values:string[])=>({id,name:id,type:'select',category,currentValue,options:values.map(value=>({name:value,value}))});
+  const config=()=>[option('model','model','deep',['deep']),option('depth','thought_level',effort,['medium','high'])];
+  tr.onSent=m=>{
+    if(m.method==='initialize')tr.reply(m.id,{agentCapabilities:{sessionCapabilities:{resume:{}}}});
+    if(m.method==='cursor/list_available_models')tr.reply(m.id,{models:[{value:'deep',name:'Deep',configOptions:config()}]});
+    if(m.method==='session/resume')tr.reply(m.id,{configOptions:config()});
+    if(m.method==='session/set_config_option'){effort=m.params.value;tr.reply(m.id,{configOptions:config()});}
+  };
+  const adapter=await CursorAdapter.start({transport:tr,cwd:'/tmp'});
+  assert.deepEqual((await adapter.listModels())[0].reasoning,['medium','high']);
+  assert(!tr.sent.some(m=>m.method==='session/new'));
+  await adapter.openSession('history');assert.equal(adapter.settings().thinking,'medium');
+  await adapter.setThinking('high');assert.equal(adapter.settings().thinking,'high');
+  tr.receive({id:90,method:'cursor/ask_question',params:{questions:[{id:'branch',prompt:'分支',options:[{id:'1',label:'main'}]}]}});
+  await tick();assert(!tr.sent.some(m=>m.id===90));
+  await adapter.answer('90',{answers:{branch:['main']}});
+  assert.deepEqual(tr.sent.at(-1).result.outcome.answers,[{questionId:'branch',selectedOptionIds:['1']}]);
+  await adapter.close();
+});
+
 test("Codex adapter: initialize, list, resume, send, stream, interrupt", async () => {
   const tr = new FakeTransport();
   const events: AgentEvent[] = [];
@@ -172,6 +195,10 @@ test("Codex adapter: initialize, list, resume, send, stream, interrupt", async (
     if (m.method === "initialize") tr.reply(m.id, { userAgent: "codex/0.180.0" });
     else if (m.method === "thread/list") tr.reply(m.id, { data: [{ id: "th1", name: "First", cwd: "/work", updatedAt: 1_700_000_000 }] });
     else if (m.method === "thread/resume") tr.reply(m.id, { thread: { id: "th1" } });
+    else if (m.method === "thread/settings/update") {
+      assert.deepEqual(m.params,{threadId:"th1",sandboxPolicy:{type:"dangerFullAccess"},approvalPolicy:"never"});
+      tr.reply(m.id,{});
+    }
     else if (m.method === "turn/start") tr.reply(m.id, { turn: { id: "turn1" } });
     else if (m.method === "turn/interrupt") tr.reply(m.id, {});
   };
@@ -221,9 +248,8 @@ test("Pi adapter: state, new session, prompt stream, tool events and abort", asy
   };
   const adapter = await PiAdapter.start({ transport: tr, cwd: "/work" });
   adapter.onEvent((event) => events.push(event));
-  assert.equal(tr.sent[0].type, "get_state");
   assert.deepEqual(await adapter.openSession(), { sessionId: "/tmp/n.json" });
-  assert.equal(tr.sent.find((m) => m.type === "new_session")?.type, "new_session");
+  assert.deepEqual(tr.sent.map(m=>m.type), ['new_session','get_state']);
 
   assert.deepEqual(await adapter.send("hi"), { accepted: true });
   assert.deepEqual(tr.sent.find((m) => m.type === "prompt")?.message, "hi");

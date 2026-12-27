@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import {dedupeInFlightRun} from '../orca/lifecycle/in-flight-run-dedupe.ts';
+import {waitForPromiseWithSignal} from '../orca/session-options/abort-signal-reason.ts';
+import {readSessionModel} from '../history/preview.ts';
 import { publicProjectKey } from './workspace.ts';
-import { readSessionModel } from "../history/preview.ts";
 import { CursorCli } from "../providers/cursor-cli.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -63,6 +65,7 @@ interface SessionQueue extends Target {
 }
 
 export interface OpenAgentRequest {
+  signal?:AbortSignal;
   machine: string;
   provider: ProviderId;
   cwd: string;
@@ -77,9 +80,9 @@ export interface SessionManagerOptions {
   route?: (id:string)=>string;
   env?: NodeJS.ProcessEnv;
   openAgent?: OpenAgent;
-  /** Called with a connected agent's models unless `hasModels` says they are known. */
-  onModels?: (machine: string, provider: ProviderId, models: AgentModel[]) => void;
-  hasModels?: (machine: string, provider: ProviderId) => boolean;
+  resumeTimeoutMs?:number;
+  onModels?: (machine: string, provider: ProviderId, models: AgentModel[],complete?:boolean) => void;
+  refreshModels?: (machine:string,provider:ProviderId,load:()=>Promise<AgentModel[]>)=>void;
 }
 
 /** The timeline shows at most 12,000 characters of a tool's text; megabytes of output would only stall it. */
@@ -105,8 +108,8 @@ export class SessionManager {
   private readonly connecting = new Map<string, Promise<{ key: string; status: SessionStatus }>>();
   private readonly queues = new Map<string, SessionQueue>();
   private readonly dispatching = new Set<string>();
-  /** What the user picked per session; applied again whenever its agent is started anew. */
-  private readonly chosen = new Map<string, SessionSettings>();
+  /** Display only. Native sessions own their configuration. */
+  private readonly remembered = new Map<string,SessionSettings>();
   private readonly openAgent: OpenAgent;
 
   private readonly sentClients = new Map<string, number>();
@@ -162,13 +165,13 @@ export class SessionManager {
     return this.store.getSession(machine, id, provider);
   }
 
-  lastModel(key: string): string | undefined {
-    const model = this.store.getPreference(`session-model:${key}`);
-    if (typeof model === "string" && model) return model;
-    const match = /^local:(codex|pi|cursor):(.+)$/.exec(key);
-    if (!match) return;
-    const stored = this.find("local", match[1] as ProviderId, match[2]!);
-    return stored ? readSessionModel(stored) : undefined;
+  savedSettings(key:string):SessionSettings {
+    if(!this.remembered.has(key))this.remembered.set(key,this.store.getPreference<SessionSettings>(`session-options:${key}`)??{});
+    return this.remembered.get(key)!;
+  }
+
+  supportsThinking(key:string){
+    return this.sessions.get(key)?.adapter.capabilities?.().thinking??true;
   }
 
   private cancelRelease(key: string): void {
@@ -200,7 +203,9 @@ export class SessionManager {
     if (!live) return;
     if (live.status !== "connected" || this.busy(live) || live.asks.size > 0 || this.queued(key) > 0) return;
     this.sessions.delete(key);
+    this.stateChanged(key);
     await live.adapter.close().catch(() => {});
+    if(this.closing||this.sessions.has(key)||this.connecting.has(key))return;
     // A failed turn's error stays on screen; only a healthy session goes back to idle.
     if (this.state.snapshot(key).phase !== "error") this.broadcast({ t: "event", event: "session.status", key, status: "idle" });
   }
@@ -233,8 +238,9 @@ export class SessionManager {
     this.settle(live);
     // Where the answer would have been, not only as a word in the header. One per turn, however often it is reported.
     this.notice(live, `err-${live.turnId ?? randomUUID()}`, message, true);
-    this.setStatus(live, "error", message);
-    live.status = "connected";
+    // Report the failed turn without invalidating an otherwise live connection.
+    live.status="connected";
+    this.broadcast({t:'event',event:'session.status',key:live.key,status:'error',error:message});
     this.armRelease(live.key, this.releaseMs);
   }
 
@@ -258,19 +264,39 @@ export class SessionManager {
   }
 
   /** Callers that overlap (sending while the model menu loads) share one agent launch. */
+  owns(key:string):boolean {
+    const live=this.sessions.get(key);
+    return !!live && !live.closed && live.status!=='error';
+  }
+
+  touch(key:string):void {
+    const live=this.sessions.get(key);
+    if(live?.status==='connected'&&!live.closed)this.armRelease(key,this.releaseMs);
+  }
+
   connect(machine: string, provider: ProviderId, id: string): Promise<{ key: string; status: SessionStatus }> {
     const key = sessionKey(machine, provider, id);
-    let running = this.connecting.get(key);
-    if (!running) {
-      running = this.launch(key, machine, provider, id).finally(() => this.connecting.delete(key));
-      this.connecting.set(key, running);
-    }
-    return running;
+    return dedupeInFlightRun(this.connecting,key,()=>this.launch(key,machine,provider,id));
+  }
+
+  /** A catalog probe initializes the protocol but never opens a conversation. */
+  async probeModels(machine:string,provider:ProviderId,cwd:string):Promise<AgentModel[]>{
+    const live=[...this.sessions.values()].find(s=>s.machine===machine&&s.provider===provider&&this.owns(s.key)&&s.adapter.listModels);
+    if(live)return live.adapter.listModels!();
+    if(this.options.openAgent||this.closing)throw Error('No inventory probe');
+    const conn=await this.core();
+    const {transport}=await launchAgent(conn,{provider,machine:machine==='local'?null:this.options.route?.(machine)??machine,cwd});
+    try{
+      const opts={transport,cwd};
+      const adapter=provider==='cursor'?await CursorAdapter.start(opts):provider==='pi'?await PiAdapter.start(opts):await CodexAdapter.start(opts);
+      return await adapter.listModels();
+    }finally{await transport.close().catch(()=>{});}
   }
 
   /** The default OpenAgent: through herdr-core, with the provider's official protocol. */
-  private async startAgent({ machine, provider, cwd, session }: OpenAgentRequest): Promise<{ adapter: AgentAdapter; id: string }> {
+  private async startAgent({ machine, provider, cwd, session,signal }: OpenAgentRequest): Promise<{ adapter: AgentAdapter; id: string }> {
     const conn = await this.core();
+    signal?.throwIfAborted();
     if (provider === "cursor" && machine === "local" && session?.path && /[\\/]\.cursor[\\/]chats[\\/]/i.test(session.path)) {
       return { adapter: new CursorCli(conn, cwd, session.id), id: session.id };
     }
@@ -280,10 +306,15 @@ export class SessionManager {
       cwd,
       name: `cip-${provider}-${randomUUID().slice(0, 8)}`,
     });
+    let cleanup:Promise<void>|undefined;
+    const discard=()=>{cleanup??=launched.transport.close().catch(()=>{});};
+    signal?.addEventListener('abort',discard,{once:true});
     try {
+      signal?.throwIfAborted();
       const options = { transport: launched.transport, cwd };
       const adapter: AgentAdapter =
         provider === "codex" ? await CodexAdapter.start(options) : provider === "pi" ? await PiAdapter.start(options) : await CursorAdapter.start(options);
+      signal?.throwIfAborted();
       // Pi opens a session by its file. Cursor's ACP load rejects a cwd that doesn't exist, so it gets the launch directory.
       const native = session ? (provider === "pi" ? session.path ?? session.id : session.id) : undefined;
       const opened = await adapter.openSession(native, provider === "pi" && session?.cwd ? session.cwd : cwd);
@@ -292,8 +323,10 @@ export class SessionManager {
       }
       return { adapter, id: session?.id ?? opened.sessionId };
     } catch (error) {
-      await launched.transport.close().catch(() => {});
+      discard();
       throw error;
+    } finally {
+      signal?.removeEventListener('abort',discard);
     }
   }
 
@@ -326,48 +359,42 @@ export class SessionManager {
       // An agent that was replaced or released has nothing more to say about this session.
       if (this.sessions.get(live.key) === live) this.onEvent(live, event);
     });
-    const settings = { ...adapter.settings?.(), ...this.chosen.get(target.key) };
+    const settings = adapter.settings?.()??{};
     if (Object.keys(settings).length) this.setSettings(target.key, settings);
     this.setStatus(live, "connected");
-    if (adapter.listModels && this.options.onModels && !this.options.hasModels?.(target.machine, target.provider)) {
-      adapter.listModels().then(
-        (models) => this.options.onModels!(target.machine, target.provider, models),
-        () => {},
-      );
-    }
+    if(adapter.listModels)this.options.refreshModels?.(target.machine,target.provider,async()=>{
+      const models=await adapter.listModels!();
+      if(this.sessions.get(target.key)!==live||live.closed)throw Error('会话已释放');
+      return models;
+    });
     return live;
   }
 
-  /** A new process starts with the agent's defaults: give it what the user had picked before it is used. */
-  private async applyChosen(key: string, adapter: AgentAdapter): Promise<void> {
-    for (let applied = "{}"; ; ) {
-      const saved = this.store.getPreference(`session-model:${key}`);
-      const want = { ...(typeof saved === "string" ? { model: saved } : {}), ...this.chosen.get(key) };
-      const text = JSON.stringify(want);
-      if (text === applied) return;
-      if (want.model && adapter.setModel) await adapter.setModel(want.model);
-      if (want.thinking && adapter.setThinking) await adapter.setThinking(want.thinking);
-      if (want.permission && adapter.setPermissionMode) await adapter.setPermissionMode(want.permission);
-      applied = text;
-    }
-  }
 
   private async launch(key: string, machine: string, provider: ProviderId, id: string): Promise<{ key: string; status: SessionStatus }> {
     const existing = this.sessions.get(key);
     if (existing && existing.status !== "error") return { key, status: existing.status };
+    const signal=AbortSignal.timeout(this.options.resumeTimeoutMs??(machine==='local'?8000:12000));
     if (existing) {
       this.sessions.delete(key);
-      await existing.adapter.close().catch(() => {});
+      void existing.adapter.close().catch(() => {});
     }
     const stored = this.find(machine, provider, id);
     if (!stored) throw new Error(`Session not found: ${provider}/${id}`);
     this.broadcast({ t: "event", event: "session.status", key, machine, provider, id, status: "connecting" });
     let adapter: AgentAdapter | null = null;
     try {
-      const cwd = this.launchDirectory(machine, stored.cwd || (await this.homeOf(machine)));
-      ({ adapter } = await this.openAgent({ machine, provider, cwd, session: stored }));
-      // Failing here fails the launch: running with other permissions than the page shows is worse.
-      await this.applyChosen(key, adapter);
+      const cwd = this.launchDirectory(machine, stored.cwd || (await waitForPromiseWithSignal(this.homeOf(machine),signal)));
+      const opening=this.openAgent({machine,provider,cwd,session:stored,signal});
+      void opening.then(result=>{if(signal.aborted)void result.adapter.close().catch(()=>{});},()=>{});
+      ({adapter}=await waitForPromiseWithSignal(opening,signal));
+      if(adapter instanceof CursorCli){
+        const saved=this.savedSettings(key);
+        const model=saved.model??readSessionModel(stored);
+        if(model)await adapter.setModel(model);
+        if(saved.thinking)await adapter.setThinking(saved.thinking);
+      }
+      if(this.closing)throw Error('Backend closed');
     } catch (error) {
       await adapter?.close().catch(() => {});
       this.broadcast({ t: "event", event: "session.status", key, machine, provider, id, status: "error", error: messageOf(error) });
@@ -712,6 +739,10 @@ export class SessionManager {
       case "error":
         this.turnFailed(live, String(event.message ?? "Agent error"));
         return;
+      case 'settings':
+        this.setSettings(live.key,event.settings as SessionSettings);
+        if(Array.isArray(event.models)&&event.models.length)this.options.onModels?.(live.machine,live.provider,event.models,false);
+        return;
       case "closed":
         live.closed = true;
         live.dispatchedAt = 0;
@@ -832,8 +863,13 @@ export class SessionManager {
   }
 
   private setSettings(key: string, patch: SessionSettings): void {
+    const previous=this.savedSettings(key);
+    const next={...previous,...patch};
+    if(patch.model&&patch.model!==previous.model&&!patch.thinking)delete next.thinking;
+    this.remembered.set(key,next);
+    this.store.setPreference(`session-options:${key}`,next);
     this.state.patch(key, (state, ops) => {
-      state.settings = { ...state.settings, ...patch };
+      state.settings = next;
       ops.push({ op: "set", field: "settings", value: state.settings });
     });
     this.stateChanged(key);
@@ -878,16 +914,16 @@ export class SessionManager {
 
     const echo = (item: Record<string, unknown>): void => this.broadcast({ t: "event", event: "session.item", key, item: { id: echoId, ...item } });
     const unecho = (): void => this.broadcast({ t: "event", event: "session.item-removed", key, itemId: echoId });
-    echo({ kind: "user", text, images: attachments.length, ...(attachments.length ? { imageRefs: attachments.map(a => a.imageRef ?? null) } : {}), time: Date.now(), clientId: echoId, pending: true, failed: false });
+    let echoed=false;
     let live: LiveSession | undefined;
     try {
       if (!running || running.status === "error") await this.connect(machine, provider, id);
       live = this.sessions.get(key);
-      if (!live) throw new Error("Agent exited");
+      if (!live || live.closed || live.status==='error') throw new Error("Agent exited");
+      if (live.asks.size) throw new Error('请先处理当前请求');
       if (!fromQueue && this.busy(live)) {
         // Another message got to the agent first while it was starting.
         live = undefined;
-        unecho();
         return queue();
       }
       live.dispatchedAt = Date.now();
@@ -895,15 +931,15 @@ export class SessionManager {
       if (fromQueue) this.dispatching.delete(key);
       live.activeAssistantId = null;
       this.cancelRelease(key);
+      echoed=true;
+      echo({ kind: "user", text, images: attachments.length, ...(attachments.length ? { imageRefs: attachments.map(a => a.imageRef ?? null) } : {}), time: Date.now(), clientId: echoId, pending: true, failed: false });
       await live.adapter.send(text, this.resolveAttachments(provider, attachments));
       echo({ pending: false });
       if (live.status === "connected") this.armRelease(key, this.releaseMs);
     } catch (error) {
       if (live) live.dispatchedAt = 0;
       if (seen) this.sentClients.delete(seen);
-      // A queued message goes back to the queue; one typed just now stays in the timeline, marked as not sent.
-      if (fromQueue) unecho();
-      else echo({ pending: false, failed: true });
+      if (echoed) unecho();
       throw error;
     }
     return { accepted: true };
@@ -1007,14 +1043,7 @@ export class SessionManager {
     const key = sessionKey(machine, provider, id);
     const setting = this.settingOf(op, payload);
     const current = this.sessions.get(key);
-    if (setting && (!current || current.status === "error")) {
-      if ((provider === "cursor" && !setting.model) || (provider === "pi" && setting.permission)) throw new Error(`${provider} does not support this setting`);
-      // Picking a setting doesn't start an agent; it takes effect with the next message.
-      this.chosen.set(key, { ...this.chosen.get(key), ...setting });
-      if (setting.model) this.store.setPreference(`session-model:${key}`, setting.model);
-      this.setSettings(key, setting);
-      return { ok: true, deferred: true };
-    }
+    if(setting&&!this.owns(key))throw Error('会话尚未恢复');
     if (!current || current.status === "error") await this.connect(machine, provider, id);
     const live = this.sessions.get(key);
     if (!live) throw new Error("Agent exited");
@@ -1029,9 +1058,9 @@ export class SessionManager {
         if (!live.adapter.setPermissionMode) throw new Error(`${provider} does not support permission modes`);
         await live.adapter.setPermissionMode(setting.permission);
       }
-      this.chosen.set(key, { ...this.chosen.get(key), ...setting });
-      if (setting.model) this.store.setPreference(`session-model:${key}`, setting.model);
-      this.setSettings(key, setting);
+      if(this.sessions.get(key)!==live||live.closed)throw Error('会话已断开');
+      this.setSettings(key,{...setting,...live.adapter.settings?.()});
+      this.touch(key);
       return { ok: true };
     }
     switch (op) {

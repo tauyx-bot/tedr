@@ -2,7 +2,7 @@
 use crate::Desk;
 use crate::rich::Job;
 use gpui::{prelude::*, *};
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     bubble::{Bubble, BubbleContent, BubbleVariant},
@@ -147,17 +147,63 @@ impl Desk {
             );
         }
         let feed = &mut data.feed;
-        let watch = feed.follow(window, chat.reading.active() || chat.pictures.opened());
+        let watch = feed.follow(&data.rows, chat.reading.active() || chat.pictures.opened());
         let entries = list(
             feed.list.clone(),
             cx.processor(|desk, index: usize, window, cx| desk.chat_row(index, window, cx)),
         )
+        .pb(feed.runway())
         .flex_1()
         .min_h_0();
         body = body
             .child(entries)
             .child(watch)
             .vertical_scrollbar(&feed.list);
+        let questions = data
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.first && r.kind.as_ref() == "user")
+            .collect::<Vec<_>>();
+        if questions.len() > 1 {
+            let mut nav = div().absolute().right_4().top_4().flex().flex_col().gap_1();
+            let top = feed.list.logical_scroll_top().item_ix;
+            for (name, icon, prev) in [
+                ("上一个问题", gpui_component::IconName::ChevronUp, true),
+                ("下一个问题", gpui_component::IconName::ChevronDown, false),
+            ] {
+                let target = if prev {
+                    questions.iter().rfind(|(i, _)| *i < top)
+                } else {
+                    questions.iter().find(|(i, _)| *i > top)
+                };
+                if let Some((_, row)) = target {
+                    let question = row.body.chars().take(48).collect::<String>();
+                    let key = row.key;
+                    nav = nav.child(
+                        Button::new(name)
+                            .ghost()
+                            .compact()
+                            .icon(icon)
+                            .tooltip(format!("{name}：{question}"))
+                            .on_click(cx.listener(move |d, _, _, cx| {
+                                if let Some(chat) = &d.chat
+                                    && let Some(item_ix) =
+                                        chat.data.rows.iter().position(|r| r.key == key)
+                                {
+                                    chat.data.feed.hold();
+                                    chat.data.feed.list.scroll_to(ListOffset {
+                                        item_ix,
+                                        offset_in_item: px(0.),
+                                    });
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+            }
+            body = body.child(nav);
+        }
         if feed.away() {
             let label = if feed.waiting() {
                 "新消息"
@@ -237,6 +283,38 @@ impl Desk {
         if !disclosure || row.expanded {
             match k {
                 "process" => {}
+                "process-end" => {
+                    let target = row.id.clone();
+                    let close =
+                        Button::new(("close-process", id))
+                            .ghost()
+                            .compact()
+                            .icon(gpui_component::IconName::ChevronUp)
+                            .label("收起过程")
+                            .on_click(cx.listener(move |desk, _, _, cx| {
+                                if let Some(chat) = &mut desk.chat {
+                                    chat.data.feed.hold();
+                                    chat.data.process(&target);
+                                    chat.sync_reading(&desk.rich);
+                                    if let Some(item_ix) = chat.data.rows.iter().position(|r| {
+                                        r.kind.as_ref() == "process" && r.id == target
+                                    }) {
+                                        chat.data.feed.list.scroll_to(ListOffset {
+                                            item_ix,
+                                            offset_in_item: px(0.),
+                                        });
+                                    }
+                                    cx.notify();
+                                }
+                            }));
+                    body = body.child(self.tagged(
+                        close,
+                        format!("collapse:{}", row.id),
+                        "button",
+                        "收起过程".into(),
+                        false,
+                    ));
+                }
                 "diff" | "approval_diff" => body = body.child(self.diff_card(row, cx)),
                 "approval" | "question" => {
                     if row.first {
@@ -300,7 +378,12 @@ impl Desk {
             let bubble = Bubble::new()
                 .alignment(MessageAlignment::End)
                 .with_variant(BubbleVariant::Muted)
-                .content(BubbleContent::new().max_w(px(width * 0.78)).child(body));
+                .content(
+                    BubbleContent::new()
+                        .max_w(px(width * 0.702))
+                        .bg(rgb(0xe9edf5))
+                        .child(body),
+                );
             let message = Message::new()
                 .alignment(MessageAlignment::End)
                 .gap_0()
@@ -348,6 +431,23 @@ impl Desk {
             if row.divider {
                 lane = lane.pb(px(6.)).border_b_1().border_color(rgb(p.border));
             }
+        }
+        if k == "user"
+            && index + 1 == chat.data.rows.len()
+            && self
+                .state
+                .current
+                .as_ref()
+                .is_some_and(|s| s.status == "working" && s.write_state == "writable")
+        {
+            lane = lane.child(
+                div()
+                    .w_full()
+                    .pt_3()
+                    .text_size(px(13.))
+                    .text_color(rgb(p.muted))
+                    .child("正在处理…"),
+            );
         }
         let lane = div().w_full().flex().justify_center().child(lane);
         self.tagged(lane, name, "listitem", visible, row.expanded)

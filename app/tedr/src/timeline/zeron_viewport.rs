@@ -161,6 +161,8 @@ struct Motion {
     waiting: bool,
 }
 pub(super) struct Viewport {
+    own_turn: Rc<Cell<Option<EntryId>>>,
+    runway: Rc<Cell<f32>>,
     pub list: ListState,
     input: Rc<Cell<bool>>,
     pinned: Rc<Cell<bool>>,
@@ -174,6 +176,8 @@ impl Default for Viewport {
         list.set_scroll_handler(move |_, _, _| flag.set(true));
         Self {
             list,
+            own_turn: Default::default(),
+            runway: Default::default(),
             input,
             pinned: Rc::new(Cell::new(true)),
             motion: Default::default(),
@@ -181,6 +185,16 @@ impl Default for Viewport {
     }
 }
 impl Viewport {
+    pub fn on_own_send(&self, id: EntryId) {
+        self.own_turn.set(Some(id));
+        self.pinned.set(true);
+        self.input.set(false);
+        self.motion.set(Motion::default());
+        self.runway.set(0.);
+    }
+    pub fn runway(&self) -> Pixels {
+        px(self.runway.get())
+    }
     pub fn sync(&self, old: &[Row], new: &[Row]) {
         let Some((range, count)) = diff_rows(old, new) else {
             return;
@@ -215,10 +229,14 @@ impl Viewport {
         self.pinned.get() && !self.input.get()
     }
     pub fn hold(&self) {
+        self.own_turn.set(None);
+        self.runway.set(0.);
         self.pinned.set(false);
         self.input.set(false);
     }
     pub fn jump(&self) {
+        self.own_turn.set(None);
+        self.runway.set(0.);
         self.pinned.set(true);
         self.input.set(false);
         self.motion.set(Motion::default());
@@ -238,7 +256,12 @@ impl Viewport {
         self.motion.set(m);
         waiting
     }
-    pub fn follow(&self, _window: &Window, held: bool) -> impl IntoElement + use<> {
+    pub fn follow(&self, rows: &[Row], held: bool) -> impl IntoElement + use<> {
+        let own = self.own_turn.clone();
+        let runway = self.runway.clone();
+        let anchor = own
+            .get()
+            .and_then(|key| rows.iter().position(|r| r.key == key));
         let list = self.list.clone();
         let pinned = self.pinned.clone();
         let input = self.input.clone();
@@ -250,6 +273,9 @@ impl Viewport {
                 let target = f32::from(list.max_offset_for_scrollbar().y);
                 let distance = (target - pos).max(0.);
                 if input.replace(false) || list.is_scrollbar_dragging() {
+                    if own.take().is_some() {
+                        runway.set(0.);
+                    }
                     pinned.set(
                         distance <= 0.5
                             || (distance <= STICK_THRESHOLD_PX && distance < m.distance),
@@ -259,6 +285,54 @@ impl Viewport {
                     window.request_animation_frame();
                 }
                 m.distance = distance;
+                // Zeron step_own_turn: glide to the submitted question, then let reply
+                // growth consume the remaining viewport before following the tail.
+                if !held
+                    && own.get().is_some()
+                    && let Some(ix) = anchor
+                {
+                    let viewport = list.viewport_bounds();
+                    if let (Some(prompt), Some(last)) = (
+                        list.bounds_for_item(ix),
+                        list.bounds_for_item(list.item_count().saturating_sub(1)),
+                    ) {
+                        let inset = if ix == 0 { 0. } else { 10. };
+                        let remaining =
+                            (f32::from(viewport.size.height - (last.bottom() - prompt.top()))
+                                - inset)
+                                .max(0.);
+                        if (runway.replace(remaining) - remaining).abs() > 0.5 {
+                            window.request_animation_frame();
+                        }
+                        if remaining > 0.5 {
+                            let error = f32::from(prompt.top() - viewport.top()) - inset;
+                            if error.abs() > 0.5 {
+                                let now = Instant::now();
+                                let frames = m
+                                    .last
+                                    .map_or(1., |v| {
+                                        (now - v).as_secs_f32() * 1000. / SPRING_FRAME_MS
+                                    })
+                                    .clamp(0.25, SPRING_MAX_CATCHUP_FRAMES);
+                                let ease = 1. - 0.85_f32.powf(frames);
+                                list.scroll_by(px(if error.abs() <= 1. {
+                                    error
+                                } else {
+                                    error * ease
+                                }));
+                                m.last = Some(now);
+                                window.request_animation_frame();
+                            }
+                            motion.set(m);
+                            return;
+                        }
+                        own.set(None);
+                    } else if list.logical_scroll_top().item_ix > ix {
+                        own.set(None);
+                        runway.set(0.);
+                        window.request_animation_frame();
+                    }
+                }
                 if !held && pinned.get() && StickSpring::needs_frame(distance) {
                     let now = Instant::now();
                     let frames = m

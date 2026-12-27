@@ -1,5 +1,9 @@
 # Third-party notices
 
+Orca, Copyright (c) 2026 Lovecast Inc., MIT. See [license](backend/src/orca/LICENSE) and [source inventory](backend/src/orca/SOURCES.md). The ACP generated protocol includes its Apache-2.0 license and source hashes in `backend/src/orca/acp/acp-protocol.generated.ts`.
+
+Zod 4.6.7, MIT. See `backend/node_modules/zod/LICENSE` after dependency installation.
+
 Cursor provider logo: reproduced from `chat-in-herdr/mods/chat-in-herdr/icons/providers/cursor.svg` to identify Cursor. The mark belongs to its respective owner.
 
 Zeron viewport anchoring, row diff, stick spring, compact tool summaries, question wizard, attachment labels and tests, adapted from zeronsh/zeron b0e62255.

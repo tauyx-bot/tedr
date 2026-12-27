@@ -70,7 +70,7 @@ try{
     assert(Math.abs(before-after)<=2,'completion jump');
     for(const scene of ['selection','reading-review','error-review','fold-review']){
         await call('fixture','empty');await d.wait(t=>!has('timeline')(t));
-        await call('fixture',scene);await click('session:local:t1');
+        await call('fixture',scene);await click('session:local:'+(scene==='selection'?'selection':'t1'));
         await d.wait(has('timeline'));await wait(450);
         if(scene==='selection'){
             await call('drag','assistant:row-1','assistant:row-3');
@@ -86,6 +86,8 @@ try{
                 await click(id);await wait(200);
                 assert(Math.abs(await y('user:row-1')-origin)<=2,'tool expansion moved prompt');
             }
+            await click('process:row-2');await click('collapse:row-2');
+            await d.wait(t=>has('process:row-2')(t)&&!has('collapse:row-2')(t));
             for(let i=0;i<8&&!has('cm:row-4:0')(await call('tree'));i++){
                 await call('scroll','timeline','-160');await wait(120);
             }

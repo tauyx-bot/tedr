@@ -29,8 +29,15 @@ export function scene(fixture) {
         backendOnly.push({ kind, text, count, machineId: first.machineId, sessionId: first.id });
     }
     switch (fixture) {
+        case 'recent-0':case 'recent-19':case 'recent-20':case 'recent-21':case 'recent-45':{
+            const count=Number(fixture.split('-')[1]);
+            snapshot.projects=[{machine:'local',path:'C:\\project\\tedr',name:'tedr',favorite:true,collapsed:false}];
+            snapshot.sessions=Array.from({length:count},(_,n)=>({...first,id:`r${n}`,agent:n%2?'pi':'codex',title:`会话 ${n}`,cwd:n<2?'C:\\project\\tedr':'C:\\project\\other',updatedAt:count-n,status:'idle',time:`${n+1} 分钟前`,capabilities:['timeline','send']}));
+            break;
+        }
         case 'reference': {
             const projects=['管理后台','API 服务','旧版客户端','桌面工具','组件库','发布脚本'];
+            snapshot.projects=projects.slice(0,2).map((name,i)=>({machine:'local',name,path:'C:\\project\\'+name,collapsed:i===1,favorite:false}));
             const titles=['订单列表的分页与筛选','排查支付接口超时','审查旧版客户端启动流程','补充筛选条件的测试','错误码与重试策略','整理依赖升级清单','修复登录页表单校验','修复 Windows 路径引用','初始化工程','发布前回归测试'];
             sessions.splice(0,1,...titles.map((title,i)=>({id:`demo-${i}`,machineId:'local',title,
                 cwd:'C:\\project\\'+projects[[0,1,2,0,1,2,0,3,4,5][i]],time:i?`${String(18-i).padStart(2,'0')}:39`:'刚刚',
@@ -107,8 +114,17 @@ export function scene(fixture) {
             record('question','使用开发环境还是测试环境？');
             record('notice','配置文件读取失败：文件不存在。');
             break;
+        case 'own-turn':
+            first.status='idle';first.agent='codex';first.capabilities=['timeline','send','interrupt','put'];
+            record('message','前面的回复',45);
+            break;
         case 'selection':
+            first.id='selection';
             for(const name of ['甲','乙','丙']) record('message',name.repeat(100));
+            break;
+        case 'paged-isolated':
+            first.id='paging';
+            record('message','History',300);
             break;
         case 'paged-chat':
             record('message','History',300);

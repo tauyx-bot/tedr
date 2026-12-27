@@ -48,7 +48,7 @@ try {
     const expected=['收到',String(number),String(number+1)];
     for(const [i,prompt] of prompts.entries()){
       if(i===2)await driver.call('restart');
-      if(i)await driver.wait(t=>t.nodes.some(n=>n.id==='send')&&t.nodes.some(n=>n.id==='session-status'&&['idle','done'].includes(n.text)),15000);
+      if(i)await driver.wait(t=>t.nodes.some(n=>n.id==='send')&&['idle','done'].includes(t.status),15000);
       await driver.call('type',['composer',prompt]);await driver.call('key',['Enter']);
       await driver.wait(t=>{
         const turns=t.nodes.filter(n=>n.id.startsWith('user:'));

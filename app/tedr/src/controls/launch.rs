@@ -34,33 +34,9 @@ impl Agent {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum Sandbox {
-    #[default]
-    Default,
-    ReadOnly,
-    Workspace,
-}
-impl Sandbox {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Default => "默认权限",
-            Self::ReadOnly => "只读",
-            Self::Workspace => "工作区写入",
-        }
-    }
-    fn value(self) -> Option<&'static str> {
-        match self {
-            Self::Default => None,
-            Self::ReadOnly => Some("read-only"),
-            Self::Workspace => Some("workspace-write"),
-        }
-    }
-}
-
 pub(super) fn launch(
     agent: Agent,
-    permission: Sandbox,
+    plan: bool,
     model: &str,
     custom: &str,
     project: Option<&str>,
@@ -69,7 +45,10 @@ pub(super) fn launch(
     let model = model.trim();
     let cwd = project.filter(|s| !s.trim().is_empty());
     let mut argv = if let Some(program) = agent.program() {
-        if prompt.trim().is_empty() || model.contains(['\r', '\n', '\0']) || model.starts_with('-')
+        if model.is_empty()
+            || prompt.trim().is_empty()
+            || model.contains(['\r', '\n', '\0'])
+            || model.starts_with('-')
         {
             return None;
         }
@@ -77,10 +56,8 @@ pub(super) fn launch(
         if !model.is_empty() {
             args.extend(["--model".to_owned(), model.to_owned()]);
         }
-        if agent == Agent::Codex
-            && let Some(mode) = permission.value()
-        {
-            args.extend(["--sandbox".into(), mode.into()]);
+        if agent == Agent::Codex && plan {
+            args.push("--plan".into());
         }
         args
     } else {
@@ -100,6 +77,7 @@ pub(super) fn launch(
         return None;
     }
     Some(Action::Run {
+        thinking: None,
         images: vec![],
         argv,
         cwd: cwd.map(str::to_owned),
@@ -117,25 +95,13 @@ impl Controls {
         self.machine = machine.map(str::to_owned);
         self.menu = None;
         self.model_input = None;
-        self.permission = Sandbox::Default;
+        self.plan = false;
         self.form = None;
         self.agent = match machine.and_then(|m| self.agents.get(m)).map(String::as_str) {
             Some("pi") => Agent::Pi,
             Some("cursor") if cfg!(feature = "automation") => Agent::Cursor,
             _ => Agent::Codex,
         };
-    }
-    pub(super) fn model_key(&self) -> String {
-        format!(
-            "{}:{}",
-            self.machine.as_deref().unwrap_or_default(),
-            self.agent.label()
-        )
-    }
-    pub(super) fn model(&self) -> &str {
-        self.models
-            .get(&self.model_key())
-            .map_or("", String::as_str)
     }
 }
 
@@ -202,12 +168,20 @@ impl Desk {
             return;
         }
         let agent = self.controls.agent;
+        if self.state.project.is_none() {
+            self.controls.notice(&key, "请先选择或新建项目".into());
+            cx.notify();
+            return;
+        }
         let form = self
             .controls
             .form
             .as_ref()
             .filter(|_| agent == Agent::Custom);
-        let model = self.controls.model();
+        let model = self.selected_model().unwrap_or_default();
+        if agent != Agent::Custom && self.selected_model().is_none() {
+            return;
+        }
         if form.is_some_and(|f| f.command.read(cx).is_composing() || f.cwd.read(cx).is_composing())
             || self.controls.menu == Some(Menu::Model)
         {
@@ -224,20 +198,18 @@ impl Desk {
         if !photos.is_empty() && prompt.trim().is_empty() {
             prompt = "请查看图片".into();
         }
-        let Some(mut action) = launch(
-            agent,
-            self.controls.permission,
-            model,
-            custom,
-            project,
-            &prompt,
-        ) else {
+        let Some(mut action) = launch(agent, self.controls.plan, model, custom, project, &prompt)
+        else {
             self.controls
                 .notice(&key, "请检查任务、命令、模型或参数长度".into());
             cx.notify();
             return;
         };
-        if let Action::Run { images, .. } = &mut action {
+        if let Action::Run {
+            images, thinking, ..
+        } = &mut action
+        {
+            *thinking = self.selected_effort().map(str::to_owned);
             *images = photos;
         }
         self.controls.menu = None;

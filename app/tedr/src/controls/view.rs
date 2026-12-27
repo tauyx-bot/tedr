@@ -19,29 +19,7 @@ impl Desk {
                 return;
             }
             match id {
-                "model-clear" | "model-apply" | "preview-close" => {
-                    if id != "preview-close"
-                        && let Some(f) = desk.composer_model_input()
-                    {
-                        if f.read(cx).is_composing() {
-                            return;
-                        }
-                        let model = f.read(cx).value().trim().to_owned();
-                        let key = desk.controls.model_key();
-                        if id == "model-clear" || model.is_empty() {
-                            desk.controls.models.remove(&key);
-                        } else if model.starts_with('-')
-                            || model.contains(['\r', '\n', '\0'])
-                            || model.len() > 256
-                        {
-                            return;
-                        } else {
-                            desk.controls.models.insert(key, model);
-                        }
-                        desk.controls.model_input = None;
-                        desk.state.touched = true;
-                        desk.save_preferences();
-                    }
+                "preview-close" => {
                     desk.controls.menu = None;
                     if let Some(input) = &desk.input {
                         w.focus(&input.read(cx).focus.clone(), cx);
