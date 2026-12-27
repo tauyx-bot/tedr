@@ -74,7 +74,9 @@ impl Desk {
                 .iter()
                 .any(|s| s.id == *id && s.machine_id == *machine)
         {
-            self.state.choose(machine, Some(id), None);
+            let (machine, id) = (machine.clone(), id.clone());
+            self.bind_chat(&machine, &id);
+            self.state.choose(&machine, Some(&id), None);
             self.nav.home = false;
             self.nav.pending = None;
             self.nav.menu = Menu::None;
@@ -90,6 +92,7 @@ impl Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.remember_chat(cx);
         self.nav.home = true;
         self.nav.pending = None;
         self.nav.menu = Menu::None;
@@ -149,7 +152,7 @@ impl Desk {
                             d.edit_nav(Edit::Session(edit.clone()), w, cx);
                         }
                     }))
-                    .context_menu(self.topic_menu(s,false,cx)),
+                    .context_menu(self.topic_menu(s,cx)),
             )
     }
 }
@@ -212,7 +215,7 @@ impl Render for Desk {
             .min_w_0()
             .h_full()
             .bg(rgb(p.canvas));
-        if home {
+        if home && !self.engaging() {
             if self.nav.collapsed {
                 main = main.child(div().absolute().top_3().left_4().child(self.nav_icon(
                     "sidebar-toggle",
@@ -243,6 +246,10 @@ impl Render for Desk {
         } else {
             if let Some(s) = &self.state.current {
                 main = main.child(self.header(s, cx));
+            } else if self.nav.collapsed {
+                main = main.child(div().pl_4().pt_3().child(self.nav_icon(
+                    "sidebar-toggle", "panel-left", "展开侧栏", cx,
+                )));
             }
             let center = || div().flex_1().min_h_0().overflow_hidden();
             if let Some(body) = self.chat_body(window, cx) {

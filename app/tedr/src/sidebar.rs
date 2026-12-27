@@ -147,7 +147,7 @@ impl Desk {
         recent = recent.child(div().flex().flex_none().mt_3().child(self.section_toggle(false,cx)));
         if !self.nav.recent_closed {
         let machine = self.state.machine.clone().unwrap_or_default();
-        let matches = self.state.sessions.iter().collect::<Vec<_>>();
+        let matches = self.state.recent_sessions();
         let cursor = self.nav.recent_cursor.get(&machine);
         let limit = recent_limit(&matches, cursor);
         for s in matches.iter().take(limit) {
@@ -193,7 +193,6 @@ pub(super) enum Edit {
 pub(super) struct Navigation {
     search_cursor: usize,
     search_scroll: ScrollHandle,
-    from_tree: bool,
     projects_closed: bool,
     recent_closed: bool,
     pub home: bool,
@@ -214,7 +213,6 @@ impl Default for Navigation {
         Self {
             search_cursor: 0,
             search_scroll: ScrollHandle::new(),
-            from_tree: false,
             projects_closed: false,
             recent_closed: false,
             home: true,

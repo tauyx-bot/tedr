@@ -30,7 +30,16 @@ pub(crate) struct Bookmark {
     display: Display,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Blank,
+    Engaging,
+    Active,
+}
+
 pub(super) struct Chat {
+    phase: Phase,
+    local_id: u64,
     display: Display,
     restore: Option<Bookmark>,
     #[cfg(feature = "automation")]
@@ -45,7 +54,51 @@ pub(super) struct Chat {
     mode:tedr_protocol::WatchMode,
 }
 
+impl Chat {
+    fn new(key: (String, String), phase: Phase, cx: &mut Context<Desk>) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            phase, local_id: NEXT.fetch_add(1, Ordering::Relaxed), key,
+            restore: None, display: Default::default(),
+            #[cfg(feature = "automation")]
+            measure: (0, 0.),
+            focus: cx.focus_handle(), reading: Default::default(), pictures: Default::default(),
+            data: Default::default(), poll: None, active: false,
+            mode: tedr_protocol::WatchMode::ReadOnly,
+        }
+    }
+
+    pub(crate) fn engage(&mut self, text: String) -> Option<u64> {
+        if self.phase != Phase::Blank { return None; }
+        self.phase = Phase::Engaging;
+        self.data.begin_prompt(self.local_id, text);
+        Some(self.local_id)
+    }
+
+    pub(crate) fn owns_send(&self, id: u64) -> bool {
+        self.local_id == id && self.phase == Phase::Engaging
+    }
+
+    pub(crate) fn reject(&mut self) {
+        self.phase = Phase::Blank;
+        self.data = Transcript::default();
+    }
+}
+
 impl Desk {
+    pub(crate) fn engaging(&self) -> bool {
+        self.chat.as_ref().is_some_and(|c| c.phase == Phase::Engaging)
+    }
+
+    pub(crate) fn bind_chat(&mut self, machine: &str, id: &str) {
+        let Some(chat) = self.chat.as_mut().filter(|c| c.phase == Phase::Engaging && c.key.0 == machine) else { return };
+        let key = (machine.to_owned(), id.to_owned());
+        if let Some(field) = self.drafts.remove(&chat.key) {
+            self.drafts.insert(key.clone(), field);
+        }
+        chat.key = key;
+    }
     pub(super) fn mark_read(&mut self){
         if let Some(chat)=&self.chat && chat.data.loaded && chat.data.feed.following(){self.settings.unread.remove(&chat.key);}
     }
@@ -71,13 +124,13 @@ impl Desk {
         if let Some(i)=index{self.reading_positions.remove(i);}
         self.reading_positions.insert(0,pos);self.reading_positions.truncate(32);self.save_preferences();
     }
-    fn remember_chat(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn remember_chat(&mut self, cx: &mut Context<Self>) {
         self.checkpoint();
         let Some(mut chat) = self.chat.take() else {
             return;
         };
         chat.pictures.release(cx);
-        if !chat.data.loaded {
+        if chat.phase != Phase::Active || !chat.data.loaded {
             return;
         }
         let top = chat.data.feed.list.logical_scroll_top();
@@ -113,6 +166,14 @@ impl Desk {
 
     pub(super) fn sync_chat(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &self.state.current else {
+            if let Some(key) = self.composer_key() {
+                if self.chat.as_ref().is_some_and(|c| c.key == key && c.phase != Phase::Active) {
+                    return;
+                }
+                self.remember_chat(cx);
+                self.chat = Some(Chat::new(key, Phase::Blank, cx));
+                return;
+            }
             self.remember_chat(cx);
             return;
         };
@@ -145,22 +206,13 @@ impl Desk {
             return;
         }
         let cache = &mut self.rich.bookmarks;
-        let chat = self.chat.get_or_insert_with(|| Chat {
-            restore: cache
+        let chat = self.chat.get_or_insert_with(|| {
+            let mut chat = Chat::new(key.clone(), Phase::Active, cx);
+            chat.restore = cache
                 .iter()
                 .position(|b| b.key == key)
-                .and_then(|i| cache.remove(i)).or_else(||self.reading_positions.iter().find(|p|p.machine==key.0&&p.session==key.1).map(|p|Bookmark{key:key.clone(),anchor:Some(ViewportAnchor::from_saved(p)),groups:p.groups.iter().cloned().collect(),expanded:p.expanded.iter().cloned().collect(),display:Default::default()})),
-            display: Default::default(),
-            #[cfg(feature = "automation")]
-            measure: (0, 0.),
-            focus: cx.focus_handle(),
-            reading: Default::default(),
-            pictures: Default::default(),
-            key: key.clone(),
-            data: Default::default(),
-            poll: None,
-            active: false,
-            mode,
+                .and_then(|i| cache.remove(i)).or_else(||self.reading_positions.iter().find(|p|p.machine==key.0&&p.session==key.1).map(|p|Bookmark{key:key.clone(),anchor:Some(ViewportAnchor::from_saved(p)),groups:p.groups.iter().cloned().collect(),expanded:p.expanded.iter().cloned().collect(),display:Default::default()}));
+            chat
         });
         if chat.active && chat.mode==mode {
             return;
@@ -203,6 +255,9 @@ impl Desk {
                             let own = batch.own_turn.clone();
                             chat.data.preserve_reading=!chat.data.feed.following()||chat.reading.active()||chat.reading.text().is_some();
                             chat.data.apply(batch);
+                            if chat.phase == Phase::Engaging && !chat.data.pending_prompt() {
+                                chat.phase = Phase::Active;
+                            }
                             if chat.data.gap {
                                 chat.active = false;
                                 desk.sync_chat(cx);

@@ -213,23 +213,45 @@ impl Desk {
             *thinking = self.selected_effort().map(str::to_owned);
             *images = photos;
         }
+        let mut message = text.clone();
+        if let Some(files) = self.controls.files.get(&key) {
+            for file in files {
+                if !message.is_empty() { message.push('\n'); }
+                message.push_str(&file.name());
+            }
+        }
+        let Some(local_id) = self.chat.as_mut().and_then(|chat| chat.engage(message)) else { return };
         self.controls.menu = None;
         self.controls.pending.insert(key.clone());
-        self.controls.notice(&key, "正在启动…".into());
+        self.controls.notices.remove(&key);
+        field.update(cx, |f, cx| f.set_text_quiet("", cx));
         cx.notify();
         let rx = submit(&key.0, None, action);
         cx.spawn(async move |this, cx| {
             let reply = receive(rx, cx).await;
             let _ = this.update(cx, |desk, cx| {
                 desk.controls.pending.remove(&key);
+                let owns = desk.chat.as_ref().is_some_and(|c| c.owns_send(local_id));
+                if !matches!(&reply, Reply::Started(_)) {
+                    if let Some(chat) = desk.chat.as_mut().filter(|c| c.owns_send(local_id)) {
+                        chat.reject();
+                    }
+                    field.update(cx, |f, cx| {
+                        if !f.is_composing() {
+                            let draft = if f.text().is_empty() { text.clone() } else { format!("{text}\n{}", f.text()) };
+                            f.rewrite(&draft, draft.len()..draft.len(), cx);
+                        }
+                    });
+                }
                 match reply {
                     Reply::Started(id) => {
-                        if !field.read(cx).is_composing() && field.read(cx).text() == text {
-                            field.update(cx, |f, cx| f.clear(cx));
+                        if let Some(store) = &desk.store {
+                            store.save(&key.0, &key.1, if owns { "" } else { field.read(cx).text() });
+                            if owns { store.save(&key.0, &id, field.read(cx).text()); }
                         }
                         desk.controls.files.remove(&key);
                         desk.controls.notices.remove(&key);
-                        if desk.is_home() && desk.composer_key().as_ref() == Some(&key) {
+                        if owns && desk.is_home() && desk.composer_key().as_ref() == Some(&key) {
                             desk.show_session(&key.0, &id, cx);
                         }
                     }

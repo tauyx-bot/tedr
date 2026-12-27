@@ -80,6 +80,13 @@ pub fn run() -> Result<()> {
                     .or(p["input"][0]["text"].as_str())
                     .unwrap_or(text(&p["prompt"][0]["text"]));
                 let codex = method == "turn/start";
+                if msg == "hold-first-send" {
+                    let gate = std::path::PathBuf::from(std::env::var_os("TEDR_RUST_HOME").unwrap()).join("release-first-send");
+                    let start = std::time::Instant::now();
+                    while !gate.exists() && start.elapsed().as_secs() < 10 {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
                 if msg == "reject" {
                     emit(json!({"id":id,"error":{"message":"rejected"}}));
                     continue;

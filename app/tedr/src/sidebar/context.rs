@@ -132,7 +132,6 @@ impl Desk {
     pub(crate) fn topic_menu(
         &self,
         s: &Session,
-        tree: bool,
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let desk = cx.weak_entity();
@@ -158,7 +157,6 @@ impl Desk {
                             .is_some_and(|s| s.id == target && s.machine_id == machine)
                         {
                             d.nav.home = false;
-                            d.nav.from_tree = tree;
                             d.nav.pending = None;
                             d.state.choose(&machine, Some(&target), None);
                             d.sync(cx);

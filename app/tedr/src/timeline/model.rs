@@ -159,7 +159,27 @@ impl Transcript {
     pub fn source(&self, row: &Row) -> Option<&str> {
         self.messages.get(row.message)?.entry.image.as_deref()
     }
-    pub fn apply(&mut self, batch: Batch) {
+    pub fn begin_prompt(&mut self, local_id: u64, text: String) {
+        let id = format!("local-prompt:{local_id}");
+        self.apply(Batch {
+            own_turn: None, prepend: false, has_more: None, reset: false,
+            stale: false, reason: None,
+            entries: vec![Entry { id, kind: "user".into(), text, ..Default::default() }],
+        });
+        self.loaded = false;
+        if let Some(row) = self.rows.first() { self.feed.on_own_send(row.key); }
+    }
+
+    pub fn pending_prompt(&self) -> bool {
+        matches!(self.messages.as_slice(), [m] if m.entry.id.starts_with("local-prompt:"))
+    }
+
+    pub fn apply(&mut self, mut batch: Batch) {
+        if self.pending_prompt() && !batch.stale {
+            if batch.entries.is_empty() { return; }
+            // The first authoritative window replaces the local user entry in this list.
+            batch.reset = true;
+        }
         self.stale = batch.stale.then(|| {
             match batch.reason.as_deref() {
                 Some("auth_required") => "Agent 需要登录，请完成身份验证",

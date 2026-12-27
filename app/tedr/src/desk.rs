@@ -229,12 +229,7 @@ impl Desk {
         self.sync_chat(cx);
         let p = self.p;
         self.input = None;
-        let key = self
-            .state
-            .current
-            .as_ref()
-            .map(|s| (s.machine_id.clone(), s.id.clone()))
-            .or_else(|| self.state.machine.clone().map(|m| (m, "new:".into())));
+        let key = self.composer_key();
         if let Some(key) = key {
             if self.drafts.len() >= 64
                 && !self.drafts.contains_key(&key)
@@ -279,6 +274,9 @@ impl Desk {
                         Self::restore_field(field, &text, cx);
                     }
                     cx.subscribe(field, move |desk, field, _: &Changed, cx| {
+                        // The same editor moves from its draft key to the Agent session.
+                        let Some(key) = desk.drafts.iter().find_map(|(key, editor)|
+                            (editor.entity_id() == field.entity_id()).then(|| key.clone())) else { return };
                         desk.restore.edit(&key);
                         if let Some(store) = &desk.store {
                             store.save(&key.0, &key.1, field.read(cx).text());

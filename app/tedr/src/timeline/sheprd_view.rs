@@ -397,19 +397,23 @@ impl Desk {
         }
         if k == "user"
             && index + 1 == chat.data.rows.len()
-            && self
+            && (self.engaging() || self
                 .state
                 .current
                 .as_ref()
-                .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Working && s.write_state == tedr_protocol::WriteState::Writable)
+                .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Working && s.write_state == tedr_protocol::WriteState::Writable))
+            && chat.data.stale.is_none()
         {
+            use gpui::AnimationExt;
             lane = lane.child(
                 div()
                     .w_full()
                     .pt_3()
                     .text_size(px(13.))
                     .text_color(rgb(p.muted))
-                    .child("正在处理…"),
+                    .child(if self.engaging() && self.is_home() { "正在启动…" } else { "正在处理…" })
+                    .with_animation("turn-wait", Animation::new(std::time::Duration::from_millis(1400)).repeat(),
+                        |label, t| label.opacity(0.55 + 0.45 * (t * std::f32::consts::TAU).cos().abs())),
             );
         }
         let lane = div().w_full().flex().justify_center().child(lane);

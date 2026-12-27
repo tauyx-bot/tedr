@@ -9,8 +9,7 @@ impl Desk {
         let title = self.display_title(s);
         let mid = s.machine_id.clone();
         let id = s.id.clone();
-        let active = self.nav.from_tree == in_tree
-            && self
+        let active = self
                 .state
                 .current
                 .as_ref()
@@ -34,7 +33,6 @@ impl Desk {
             .child(div().flex_1().min_w_0().truncate().child(title.clone()))
             .child(div().text_size(px(12.)).text_color(rgb(color)).child(right.to_owned()))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.nav.from_tree = in_tree;
                 this.nav.home = false;
                 this.nav.pending = None;
                 this.nav.menu = Menu::None;
@@ -44,7 +42,7 @@ impl Desk {
             }));
         self.tracked(div(), key, "button", title, active)
             .flex_none().w_full()
-            .child(item.context_menu(self.topic_menu(s,in_tree,cx)))
+            .child(item.context_menu(self.topic_menu(s,cx)))
     }
     pub(crate) fn display_title(&self, s: &Session) -> String {
         self.nav

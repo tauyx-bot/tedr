@@ -158,9 +158,9 @@ impl Desk {
         }
         self.controls.menu = None;
     }
-    fn composer_key(&self) -> Option<DraftKey> {
+    pub(crate) fn composer_key(&self) -> Option<DraftKey> {
         if self.is_home() {
-            Some((self.state.machine.clone()?, "new:".into()))
+            Some((self.state.machine.clone()?, format!("new:{}", self.state.project.as_deref().unwrap_or_default())))
         } else {
             current(&self.state)
         }

@@ -40,7 +40,6 @@ impl Desk {
         self.nav.edit = None;
         self.nav.filter = None;
         if let Some((mid, id)) = key {
-            self.nav.from_tree = false;
             self.nav.home = false;
             self.nav.pending = None;
             self.state.choose(&mid, Some(&id), None);

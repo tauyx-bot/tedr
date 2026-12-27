@@ -285,7 +285,7 @@ impl Desk {
         }
         let (settings, send) = self.toolbar(&key, cx);
         let card = super::sheprd_composer::ComposerParts {
-            chips: self.attachment_strip(&key, cx),
+            chips: if self.engaging() && self.is_home() { None } else { self.attachment_strip(&key, cx) },
             draft: self.composer_input(input),
             settings,
             send,

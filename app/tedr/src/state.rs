@@ -89,6 +89,13 @@ impl State {
             self.recent.truncate(64);
         }
     }
+    pub fn recent_sessions(&self) -> Vec<&Session> {
+        let projects = self.data.projects.iter()
+            .filter(|p| Some(&p.machine) == self.machine.as_ref())
+            .map(|p| p.path.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        self.sessions.iter().filter(|s| !projects.contains(s.cwd.as_str())).collect()
+    }
     pub fn projects(&self) -> Vec<String> {
         let mut items = self
             .data
@@ -204,6 +211,26 @@ mod tests {
         assert_eq!(s.machine.as_deref(), Some("a"));
     }
     #[test]
+    fn recent_excludes_only_exact_project_matches_even_when_collapsed() {
+        let mut data = fixture();
+        data.sessions[0].cwd = "one".into();
+        data.sessions[1].cwd = "one/sub".into();
+        data.sessions[2].cwd = "one".into();
+        data.projects.push(tedr_protocol::drafts::Project {
+            machine: "a".into(), path: "one".into(), name: "test".into(),
+            favorite: false, collapsed: true,
+        });
+        let mut s = State::new(data, Link::Live);
+        s.select(Some("a"), None);
+        assert_eq!(s.recent_sessions().len(), 1);
+        assert_eq!(s.recent_sessions()[0].id, "2");
+        s.select(Some("b"), None);
+        assert_eq!(s.recent_sessions().len(), 1);
+        s.select(Some("a"), None);
+        s.data.projects.clear();
+        assert_eq!(s.recent_sessions().len(), 2);
+    }
+    #[test]
     fn recent_pages_keep_order_when_selecting_and_inserting() {
         for count in [0, 19, 20, 21, 45] {
             let mut data = fixture();
@@ -221,7 +248,7 @@ mod tests {
             let before = keys(&state);
             state.choose("a", Some("s12"), None);
             assert_eq!(before, keys(&state));
-            let rows = state.sessions.iter().collect::<Vec<_>>();
+            let rows = state.recent_sessions();
             let mut cursor = None;
             for end in [20, 40, 60] {
                 assert_eq!(

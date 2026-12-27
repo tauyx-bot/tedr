@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn pending_prompt_survives_empty_window_and_is_reconciled_once() {
+    let mut t = Transcript::default();
+    t.begin_prompt(42, "hi".into());
+    let mut empty = batch("");
+    empty.reset = true;
+    empty.entries.clear();
+    t.apply(empty);
+    assert!(t.pending_prompt());
+    assert_eq!(t.rows[0].body.as_ref(), "hi");
+    let mut real = batch("hi");
+    real.entries[0].kind = "user".into();
+    t.apply(real);
+    assert!(!t.pending_prompt());
+    assert_eq!(t.rows.len(), 1);
+    assert_eq!(t.rows[0].id.as_ref(), "same");
+}
+
+#[test]
 fn steer_keeps_previous_and_first_split_reply() {
     let mut b=batch("");
     let seed=b.entries.pop().unwrap();

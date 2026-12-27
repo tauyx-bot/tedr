@@ -119,7 +119,55 @@ impl Window {
 }
 #[test]
 #[ignore = "requires cargo build -p tedr -p tedr-core --features automation"]
-fn fast_stream_is_shown_as_it_arrives() -> Result<()> {
+fn first_send_failure_restores_draft() -> Result<()> {
+    let (_dir, _backend, mut w) = first_send_window()?;
+    w.call("type", &["composer", "reject"])?;
+    w.call("key", &["Enter"])?;
+    w.wait(|t| node(t,"composer").is_some_and(|n| n["text"] == "reject") && node(t,"welcome").is_some()
+        && t["nodes"].as_array().unwrap().iter().any(|n| n["text"].as_str().is_some_and(|s| s.contains("启动失败"))))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "hidden GPUI"]
+fn first_send_does_not_reopen_after_navigation() -> Result<()> {
+    let (dir, _backend, mut w) = first_send_window()?;
+    w.call("type", &["composer", "hold-first-send"])?;
+    w.call("key", &["Enter"])?;
+    w.wait(|t| node(t, "timeline").is_some())?;
+    w.click("new-session")?;
+    w.wait(|t| node(t, "welcome").is_some())?;
+    w.call("type", &["composer", "next draft"])?;
+    std::fs::write(dir.path().join("release-first-send"), [])?;
+    w.wait(|t| node(t,"welcome").is_some() && node(t,"composer").is_some_and(|n| n["text"] == "next draft")
+        && t["nodes"].as_array().unwrap().iter().any(|n| n["id"].as_str().is_some_and(|s| s.starts_with("project-session:"))))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "hidden GPUI"]
+fn first_send_uses_one_timeline() -> Result<()> {
+    let (dir, _backend, mut w) = first_send_window()?;
+    w.call("type", &["composer", "hold-first-send"])?;
+    w.call("key", &["Enter"])?;
+    let pending = |t: &V| node(t,"timeline").is_some() && node(t,"welcome").is_none()
+        && node(t,"composer").is_some_and(|n| n["text"] == "")
+        && t["nodes"].as_array().unwrap().iter().any(|n| n["id"].as_str().is_some_and(|s| s.starts_with("user:local-prompt:")));
+    w.wait(pending)?;
+    sleep(Duration::from_millis(600));
+    ensure!(pending(&w.call("tree", &[])?));
+    w.shot("first-send")?;
+    std::fs::write(dir.path().join("release-first-send"), [])?;
+    w.wait(|t| {
+        let nodes = t["nodes"].as_array().unwrap();
+        let count = |prefix: &str| nodes.iter().filter(|n| n["id"].as_str().is_some_and(|s| s.starts_with(prefix))).count();
+        count("user:") == 1 && count("user:local-prompt:") == 0 && count("assistant:") > 0
+            && count("session:") == 0 && count("project-session:") == 1
+    })?;
+    Ok(())
+}
+
+fn first_send_window() -> Result<(tempfile::TempDir, Owned, Window)> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let _backend = spawn(root, false)?;
@@ -138,6 +186,13 @@ fn fast_stream_is_shown_as_it_arrives() -> Result<()> {
     w.click("model-trigger")?;
     w.click("model-option:0")?;
     w.wait(|t| node(t, "composer").is_some_and(|n| n["focused"] == true))?;
+    Ok((dir, _backend, w))
+}
+
+#[test]
+#[ignore = "hidden GPUI"]
+fn fast_stream_is_shown_as_it_arrives() -> Result<()> {
+    let (_dir, _backend, mut w) = first_send_window()?;
     w.call("type", &["composer", "flood 600"])?;
     w.call("key", &["Enter"])?;
     let start = Instant::now();
