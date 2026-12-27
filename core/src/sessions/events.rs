@@ -132,6 +132,10 @@ impl Live {
             return Ok(());
         };
         let event = Event::decode(agent, &v);
+        if self.stream.retrying && matches!(event, Event::Delta { .. } | Event::TextItem { .. } | Event::ReplaceDraft { .. }) {
+            self.stream.retrying = false;
+            self.activity(core);
+        }
         if self.stream.settling.is_some() && matches!(event,
             Event::RunResumed | Event::Retry(true) | Event::CompactionDone { retry:true, .. } |
             Event::MessageStart(_) | Event::BlockDelta { .. } |
@@ -178,6 +182,9 @@ impl Live {
                     self.record(core, json!(row), None).await?;
                 }
             }
+            Event::ReplaceDraft { old, item, body, closed, phase } => {
+                self.replace_draft(core, &old, item, body, closed, phase).await?;
+            }
             Event::TextItem { item, body, phase } => {
                 self.complete_text(core, "assistant", item, body, phase)
                     .await?
@@ -215,7 +222,9 @@ impl Live {
                 self.stream.compacting = false;
                 self.activity(core);
                 if let Some(mut row) = row && !self.turn.is_empty() {
-                    row.id = format!("{}:compaction:{}",self.turn,Uuid::new_v4());
+                    if row.id.is_empty() {
+                        row.id = format!("{}:compaction:{}",self.turn,Uuid::new_v4());
+                    }
                     row.turn.id.clone_from(&self.stream.turn_id);
                     self.record(core,json!(row),None).await?;
                 }

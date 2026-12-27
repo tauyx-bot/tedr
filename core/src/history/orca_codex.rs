@@ -6,6 +6,7 @@ use super::*;
 #[serde(default)]
 pub(super) struct Journal {
     opener: Option<V>,
+    compacted: bool,
     completed: std::collections::HashSet<String>,
     ids: HashMap<String, String>,
     pending: Vec<Observation>,
@@ -250,6 +251,13 @@ impl Reader {
         let started = source == "event_msg" && kind == "item_started";
         let typed = started || (source == "event_msg" && kind == "item_completed");
         let it = if typed { &p["item"] } else { p };
+        if typed && matches!(text(&it["type"]), "ContextCompaction" | "contextCompaction") {
+            if !started && !self.mark.journal.compacted && !self.mark.turn.is_empty() {
+                self.mark.journal.compacted = true;
+                self.say(format!("codex:compaction:{}", self.mark.turn), "notice", "已压缩上下文".into());
+            }
+            return;
+        }
         let mut id = id;
         if typed
             && self.mark.paginated
@@ -513,6 +521,27 @@ fn paginated_generation_has_one_preview_and_corrupt_data_stays_private() -> Resu
         assert_eq!(row["text"], "图片已生成，预览不可用");
         assert!(row["image"].is_null());
     }
+    Ok(())
+}
+
+#[test]
+fn compaction_items_collapse_per_turn_across_imports() -> Result<()> {
+    use std::io::Write;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("history.jsonl");
+    let mut out = fs::File::create(&path)?;
+    let mut mark = None;
+    for turn in ["first", "second"] {
+        for (event, id, expected) in [("item_started", "a", 0), ("item_completed", "a", 1), ("item_completed", "b", 0)] {
+            let frame = json!({"type":"event_msg","payload":{"type":event,"turn_id":turn,"item":{"type":"ContextCompaction","id":id}}});
+            writeln!(out,"{frame}")?;
+            let news = read(&path,"codex",mark)?;
+            assert_eq!(news.rows.len(),expected);
+            if expected == 1 { assert_eq!(news.rows[0]["id"],format!("codex:compaction:{turn}")); }
+            mark = serde_json::from_value(json!(news.mark))?;
+        }
+    }
+    assert_eq!(read(&path,"codex",None)?.rows.len(),2);
     Ok(())
 }
 

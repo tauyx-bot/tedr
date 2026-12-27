@@ -309,7 +309,7 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
             None => Box::new(fs::File::open(path)?),
         })
     };
-    let version = match agent { "codex" => 9, "pi" => 9, "cursor" => 5, _ => 3 };
+    let version = match agent { "codex" => 10, "pi" => 9, "cursor" => 5, _ => 3 };
     let mut input = None;
     let mut digest = Sha256::new();
     let valid=match mark.as_ref() {

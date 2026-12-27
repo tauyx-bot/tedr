@@ -94,6 +94,23 @@ impl Live {
         self.stream.phases.clear();
         Ok(())
     }
+    pub(super) async fn replace_draft(&mut self, core: &Core, old: &str, item: String,
+        body: String, closed: bool, phase: tedr_protocol::timeline::MessagePhase) -> Result<()> {
+        if self.turn.is_empty() { return Ok(()); }
+        let row = {
+            let mut tail = self.stream.tail.lock().unwrap();
+            let Some(part) = tail.iter_mut().find(|p| !p.closed && p.entry.kind == "assistant"
+                && p.entry.turn.item_id.as_deref() == Some(old)) else { return Ok(()); };
+            part.entry.turn.phase = self.stream.phases.get(&item).cloned().unwrap_or(phase);
+            part.entry.turn.item_id = Some(item);
+            part.entry.text = body;
+            part.sent = part.entry.text.len();
+            part.saved = part.sent;
+            part.closed = closed;
+            json!(part.entry)
+        };
+        self.record(core, row, None).await
+    }
     pub(super) async fn complete_text(
         &mut self,
         core: &Core,
@@ -135,19 +152,21 @@ impl Live {
                     ..Default::default()
                 },
             };
-            let row = json!(entry);
-            let part = Part {
+            let mut part = Part {
                 closed: true,
                 saved: entry.text.len(),
                 sent: entry.text.len(),
                 entry,
             };
-            if let Some(old) = tail.iter_mut().find(|p| p.entry.id == id) {
+            let slot = tail.iter().position(|p| p.entry.kind == kind && p.entry.turn.item_id == part.entry.turn.item_id);
+            if let Some(index) = slot {
+                let old = &mut tail[index];
+                part.entry.id.clone_from(&old.entry.id);
                 *old = part;
             } else {
                 tail.push(part);
             }
-            row
+            json!(tail[slot.unwrap_or(tail.len()-1)].entry)
         };
         self.record(core, row, None).await
     }
@@ -170,7 +189,7 @@ impl Live {
         let id = format!("{}:{kind}:{item}", self.turn);
         let new = {
             let mut tail = self.stream.tail.lock().unwrap();
-            let found = tail.iter_mut().find(|p| p.entry.id == id);
+            let found = tail.iter_mut().find(|p| p.entry.kind == kind && p.entry.turn.item_id.as_ref() == Some(&item));
             let new = found.is_none();
             match found {
                 Some(part) if part.closed => return Ok(()),

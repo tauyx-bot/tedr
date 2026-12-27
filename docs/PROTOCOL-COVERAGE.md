@@ -1,5 +1,7 @@
 # 消息协议覆盖清单
 
+Codex 解析版本 10：`compaction_items_collapse_per_turn_across_imports` 核对历史压缩身份，`three_protocols_preserve_turns_across_restart` 包含压缩前后用量和重复完成。Orca `codex-structured-journal-items.test.ts` 的中断重试、显式和静默替换、steer 与 async 保护场景对应 `interrupted_retry_keeps_partial_reply` 和 `retry_reuses_draft_position_except_after_steer_or_async`。局部覆盖：断言持久化位置与可见内容，不等价于逐次记录 Orca tombstone；计划及思考的重试替换未完整覆盖。
+
 Cursor ACP：`delayed_blocks_use_explicit_owner_without_switching_active_prompt` 验证迟到的具名文字、匿名思考、追加输入及链接；`tool_companions_follow_path_across_reordered_snapshots` 验证文件顺序变化、参数继承及图片资源；`settled_tool_companions_survive_late_drafts_and_reopen` 验证 SQLite 重开后拒绝未完成快照回退。这些为 tedr 隔离测试，并非上游全部原始用例。工具多媒体仍按内容位置编号，未证明媒体重排时身份稳定。
 
 `storage.rs::catch_up` 在末行无法匹配时仍可补入两个已知原生位置之间的缺失项。按会话、记录 ID、类别、轮次和 item ID 校验，顺序冲突或重复 ID 不提交。补入和本地尾部重排在同一事务内完成；尾部仍有无法定位的新增帧时同时刷新和提示。`replay_fills_gaps_without_a_matching_tail_and_rejects_reordering` 验证中间工具、结果、同文输入、本地尾部、乱序拒绝及重开幂等。没有任何共同身份时仍不合并，未证明跨来源映射。

@@ -1,5 +1,128 @@
 use super::{events::Event, *};
 use crate::error::AgentError;
+
+// Orca bab3c9a4 codex-structured-journal-compactions.ts. One Agent owns one
+// thread, and the transport filters notifications for older turns.
+#[derive(Default)]
+pub(super) struct Activity {
+    draft: Option<String>,
+    retired: std::collections::HashSet<String>,
+    closed: std::collections::HashSet<String>,
+    asynchronous: std::collections::HashSet<String>,
+    usage: Option<(u64, Option<u64>)>,
+    before: Option<u64>,
+    after: Option<u64>,
+    running: bool,
+    completed: bool,
+    canonical: bool,
+}
+
+impl Activity {
+    pub(super) fn decode(&mut self, v: &V, native: &str, turn: &str) -> Event {
+        let decoded = event(v, native, turn);
+        if matches!(decoded, Event::Ignore) { return decoded; }
+        let item = &v["params"]["item"];
+        if item["type"] == "agentMessage" && item["delivery"] == "async" {
+            self.asynchronous.insert(text(&item["id"]).into());
+        }
+        // Orca codex-open-text-items: a new attempt supersedes an open reply
+        // only when it actually writes. Steer and async delivery are fences.
+        let output = match &decoded {
+            Event::TextItem { item, body, .. } => Some((item, body, true)),
+            Event::Delta { item, kind: "assistant", text } => Some((item, text, false)),
+            _ => None,
+        };
+        if let Some((id, body, closed)) = output {
+            if self.retired.contains(id) { return Event::Ignore; }
+            if self.closed.contains(id) {
+                return if closed { decoded } else { Event::Ignore };
+            }
+            if closed && !body.is_empty() { self.closed.insert(id.clone()); }
+            if !id.is_empty() && !body.is_empty() && !self.asynchronous.contains(id) {
+                let previous = self.draft.take();
+                if !closed { self.draft = Some(id.clone()); }
+                if let Some(old) = previous && old != *id && !continues(&old,id) && !continues(id,&old) {
+                    self.retired.insert(old.clone());
+                    return Event::ReplaceDraft { old, item:id.clone(), body:body.clone(), closed,
+                        phase: match decoded { Event::TextItem {phase,..} => phase, _ => Default::default() } };
+                }
+            }
+        }
+        match &decoded {
+            Event::Boundary | Event::Tool(_) => self.draft = None,
+            Event::Usage(_) => {
+                let usage = &v["params"]["tokenUsage"];
+                if let Some(used) = usage["last"]["totalTokens"].as_u64().filter(|n| *n > 0) {
+                    let spent = usage["total"]["totalTokens"].as_u64();
+                    if self.running {
+                        self.after = self.usage.is_none_or(|(_, old)| old == spent).then_some(used);
+                    }
+                    self.usage = Some((used, spent));
+                }
+            }
+            Event::CompactionStart => {
+                if self.completed || self.running { return Event::Ignore; }
+                self.running = true;
+                self.before = self.usage.map(|(used, _)| used);
+            }
+            Event::CompactionDone { .. } => {
+                let canonical = v["method"] == "item/completed";
+                if turn.is_empty() || self.canonical || (self.completed && !canonical) {
+                    return Event::Ignore;
+                }
+                self.running = false;
+                self.completed = true;
+                self.canonical = canonical;
+                let text = match (self.before, self.after) {
+                    (Some(before), Some(after)) => format!("上下文压缩 · {before} → {after} tokens"),
+                    (Some(before), None) => format!("已压缩上下文 · 压缩前 {before} tokens"),
+                    (None, Some(after)) => format!("已压缩上下文 · 压缩后 {after} tokens"),
+                    _ => "已压缩上下文".into(),
+                };
+                let row = tedr_protocol::timeline::Entry {
+                    id: format!("codex:compaction:{turn}"), kind: "notice".into(), text,
+                    ..Default::default()
+                };
+                return Event::CompactionDone { row: Some(row), retry: false };
+            }
+            _ => {}
+        }
+        decoded
+    }
+}
+fn continues(relay: &str, id: &str) -> bool {
+    let mut fields = relay.splitn(4, ':');
+    fields.next() == Some("relay") && fields.next().is_some_and(|s| !s.is_empty())
+        && fields.next().is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+        && fields.next() == Some(id)
+}
+
+#[test]
+fn closed_snapshot_does_not_supersede_new_draft() {
+    let mut activity = Activity::default();
+    let frame = json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"done","text":"prior"}}});
+    let delta = json!({"method":"item/agentMessage/delta","params":{"itemId":"draft","delta":"next"}});
+    activity.decode(&frame,"s","t");
+    activity.decode(&delta,"s","t");
+    assert!(matches!(activity.decode(&frame,"s","t"),Event::TextItem{..}));
+    assert_eq!(activity.draft.as_deref(),Some("draft"));
+}
+
+#[test]
+fn compaction_excludes_summarizer_spend_and_keeps_legacy_sizes() {
+    let mut activity = Activity::default();
+    let usage = |used,spent| json!({"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":used},"total":{"totalTokens":spent}}}});
+    activity.decode(&usage(800,900),"s","t");
+    activity.decode(&json!({"method":"item/started","params":{"item":{"type":"contextCompaction"}}}),"s","t");
+    activity.decode(&usage(1200,2100),"s","t");
+    let canonical = json!({"method":"item/completed","params":{"item":{"type":"contextCompaction"}}});
+    for frame in [json!({"method":"thread/compacted"}),canonical.clone()] {
+        let Event::CompactionDone {row:Some(row),..}=activity.decode(&frame,"s","t") else { panic!() };
+        assert_eq!(row.text,"已压缩上下文 · 压缩前 800 tokens");
+        assert_eq!(row.id,"codex:compaction:t");
+    }
+    assert!(matches!(activity.decode(&canonical,"s","t"),Event::Ignore));
+}
 pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
     let p = &v["params"];
     if p["threadId"].as_str().is_some_and(|s| s != native) {
@@ -14,6 +137,13 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
         return Event::interaction(method, &v["id"], p);
     }
     match method {
+        "item/started" | "item/completed" if p["item"]["type"] == "userMessage" => Event::Boundary,
+        "error" if p["willRetry"] == true => Event::Retry(true),
+        "item/started" if p["item"]["type"] == "contextCompaction" => Event::CompactionStart,
+        "thread/compacted" => Event::CompactionDone { row: None, retry: false },
+        "item/completed" if p["item"]["type"] == "contextCompaction" => {
+            Event::CompactionDone { row: None, retry: false }
+        }
         "item/started" | "item/completed" if p["item"]["type"] == "imageGeneration" => {
             orca_codex_image::generation(&p["item"]).map_or(Event::Ignore, Event::Media)
         }
@@ -145,6 +275,7 @@ impl Agent {
             )
             .await?;
         self.turn = text(&v["turn"]["id"]).into();
+        self.codex_activity = Activity { usage: self.codex_activity.usage, ..Default::default() };
         Ok(())
     }
     pub(super) async fn interrupt_codex(&self) -> Result<()> {

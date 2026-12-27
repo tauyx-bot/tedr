@@ -2,6 +2,57 @@
 use super::*;
 
 #[tokio::test]
+async fn retry_reuses_draft_position_except_after_steer_or_async() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut b = Backend::launch(root).await?;
+    ready(&mut b, root, "codex").await?;
+    let id = create(&mut b, root, "codex", 1).await?;
+    for (i, case) in ["explicit","silent","steer","async"].iter().enumerate() {
+        let prompt = format!("retry-write-{case}");
+        say(&mut b, &id, &prompt).await?;
+        idle(&mut b, &id).await?;
+        let page = b.watch(&id, 100 + i as u64).await?;
+        let all = entries(&page);
+        let start = all.iter().rposition(|r| r["text"] == prompt).unwrap();
+        let rows = &all[start+1..];
+        let expected = match *case {
+            "steer" => vec!["Checking files.","Partial reply","Final answer"],
+            "async" => vec!["Checking files.","Partial reply continued","Async note"],
+            _ => vec!["Checking files.","Final answer"],
+        };
+        assert_eq!(rows.iter().map(|r|&r["text"]).collect::<Vec<_>>(),expected,"{case}");
+        if rows.len()==2 {
+            assert_eq!(rows[1]["turn"]["itemId"],"final");
+            assert!(rows[1]["id"].as_str().unwrap().ends_with(":draft"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_retry_keeps_partial_reply() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut b = Backend::launch(root).await?;
+    ready(&mut b, root, "codex").await?;
+    let id = create(&mut b, root, "codex", 1).await?;
+    for (i, case) in ["announced-empty","announced-reasoning","silent-empty","silent-reasoning"].iter().enumerate() {
+        let prompt = format!("retry-stop-{case}");
+        say(&mut b, &id, &prompt).await?;
+        idle(&mut b, &id).await?;
+        let page = b.watch(&id, 100 + i as u64).await?;
+        let all = entries(&page);
+        let start = all.iter().rposition(|r| r["text"] == prompt).unwrap();
+        let rows = &all[start..];
+        assert_eq!(rows[0]["turn"]["status"], "interrupted");
+        assert_eq!(rows.iter().filter(|r|r["kind"]=="assistant").map(|r|&r["text"]).collect::<Vec<_>>(),["Partial reply"]);
+        assert!(rows.iter().all(|r| r["status"] != "removed" && r["kind"] != "error"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn three_protocols_preserve_turns_across_restart() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -21,7 +72,7 @@ async fn three_protocols_preserve_turns_across_restart() -> Result<()> {
             .position(|v| v["text"] == "turn-contract")
             .unwrap();
         let turns = &entries[at..];
-        let size = if agent == "pi" { 4 } else { 5 };
+        let size = match agent { "pi" => 4, "codex" => 6, _ => 5 };
         assert_eq!(turns.len(), 2 * size, "{agent}: {turns:?}");
         assert_ne!(turns[0]["turn"]["id"], turns[size]["turn"]["id"]);
         for turn in turns.chunks_exact(size) {
@@ -37,9 +88,14 @@ async fn three_protocols_preserve_turns_across_restart() -> Result<()> {
                 }
                 assert!(!turn[1]["text"].as_str().unwrap().contains("草稿"));
             }
+            if agent == "codex" {
+                assert_eq!(turn[2]["kind"], "notice");
+                assert_eq!(turn[2]["text"], "上下文压缩 · 1200 → 400 tokens");
+                assert_eq!(turn[2]["turn"]["id"], turn[0]["turn"]["id"]);
+            }
             let rows = turn
                 .iter()
-                .filter(|r| r["kind"] != "plan")
+                .filter(|r| r["kind"] != "plan" && r["kind"] != "notice")
                 .collect::<Vec<_>>();
             assert_eq!(
                 rows.iter()

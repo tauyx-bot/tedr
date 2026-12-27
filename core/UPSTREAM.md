@@ -4,6 +4,8 @@ Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/acp/timeline/acp-tool-companion
 
 ## Orca 轮次规则
 
+Codex `bab3c9a4`（Lovecast Inc., MIT）：局部适配 `src/main/codex/structured/journal/codex-structured-journal-compactions.ts`、`codex-open-text-items.ts` 和 `src/main/codex/app-server/codex-relay-item-continuation.ts`。`providers/codex.rs` 在单连接、单活动轮次内记录压缩用量和开放回答；`sessions/stream.rs` 沿用已写入位置，改写原生 item ID。上游撤销日志由当前轮次内的过期 ID 集合及原位覆盖替代，未实现跨连接撤销日志。
+
 Pi 活动局部适配 Orca `bab3c9a4` 的 `src/main/pi/rpc/rpc-retry-activity.ts`、`rpc-compaction.ts`（Lovecast Inc., MIT）。重试仅显示临时状态，不回显原始诊断。压缩成功保留可用摘要和估计 token 数，取消不创建错误行。未覆盖主动请求压缩的等待队列。
 
 Orca `bab3c9a4` 的 `src/main/pi/rpc/rpc-turns.ts`、`rpc-idle-check.ts`、`rpc-turns.test.ts` 为 Pi 空闲竞争行为参考。Rust 走现有进程有界队列和会话代次；模拟 RPC 工作流使用自有进程和 SQLite 断言。除 `agent_settled` 外还支持仅有 `agent_end` 时查询确认，未将结束通知直接判定为成功。

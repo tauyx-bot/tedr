@@ -21,6 +21,7 @@ pub fn items(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 pub struct Agent {
+    codex_activity: codex::Activity,
     pi_failure: orca_pi_failure::Failure,
     pub(crate) notice: cursor::ReplyNotice,
     pub init_us: u128,
@@ -56,6 +57,7 @@ impl Agent {
         Ok((
             Self {
                 pi_failure: Default::default(),
+                codex_activity: Default::default(),
                 notice: Default::default(),
                 pipe: pipe.into(),
                 init_us,

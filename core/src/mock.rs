@@ -136,10 +136,62 @@ pub fn run() -> Result<()> {
                     emit(json!({"type":"agent_settled"}));
                     continue;
                 }
+                if codex && msg.starts_with("retry-write-") {
+                    let delta = |id:&str, body:&str| event("item/agentMessage/delta",json!({"itemId":id,"delta":body}));
+                    let complete = |id:&str, body:&str| event("item/completed",json!({"item":{"type":"agentMessage","id":id,"text":body}}));
+                    complete("commentary","Checking files.");
+                    delta("draft","Partial reply");
+                    match msg {
+                        "retry-write-explicit" => {
+                            event("error",json!({"willRetry":true}));
+                            delta("second","Partial buffered draft");
+                            event("error",json!({"willRetry":true}));
+                            complete("final","Final answer");
+                            complete("draft","late");
+                            delta("second","late");
+                        }
+                        "retry-write-async" => {
+                            event("item/completed",json!({"item":{"type":"agentMessage","id":"async","delivery":"async","text":"Async note"}}));
+                            delta("draft"," continued");
+                        }
+                        _ => {
+                            if msg.ends_with("steer") {
+                                event("item/started",json!({"item":{"type":"userMessage","id":"steer"}}));
+                            }
+                            delta("final","New");
+                            delta("final"," answer");
+                            complete("final","Final answer");
+                        }
+                    }
+                    event("turn/completed",json!({"turn":{"status":"completed"}}));
+                    continue;
+                }
+                if codex && msg.starts_with("retry-stop-") {
+                    event("item/started",json!({"item":{"type":"agentMessage","id":"draft"}}));
+                    event("item/agentMessage/delta",json!({"itemId":"draft","delta":"Partial reply"}));
+                    if msg.contains("announced") {
+                        event("error",json!({"willRetry":true,"error":{"message":"Reconnecting... 1/5"}}));
+                    }
+                    if msg.ends_with("reasoning") {
+                        event("item/started",json!({"item":{"type":"reasoning","id":"think","summary":[]}}));
+                        event("item/reasoning/summaryTextDelta",json!({"itemId":"think","delta":"Thinking"}));
+                    }
+                    event("item/started",json!({"item":{"type":"agentMessage","id":"retry"}}));
+                    event("turn/completed",json!({"turn":{"status":"interrupted"}}));
+                    continue;
+                }
                 if msg=="turn-contract" {
                     if codex {
                         event("item/plan/delta",json!({"itemId":"steps","delta":"计划草稿"}));
                         event("item/completed",json!({"item":{"type":"plan","id":"steps","text":"检查并验证"}}));
+                        event("error",json!({"willRetry":true,"error":{"message":"temporary"}}));
+                        event("thread/tokenUsage/updated",json!({"tokenUsage":{"last":{"totalTokens":1200},"total":{"totalTokens":2000}}}));
+                        event("item/started",json!({"item":{"type":"contextCompaction","id":"cc"}}));
+                        event("thread/tokenUsage/updated",json!({"tokenUsage":{"last":{"totalTokens":1500},"total":{"totalTokens":3500}}}));
+                        event("thread/tokenUsage/updated",json!({"tokenUsage":{"last":{"totalTokens":400},"total":{"totalTokens":3500}}}));
+                        event("thread/compacted",json!({}));
+                        event("item/completed",json!({"item":{"type":"contextCompaction","id":"cc"}}));
+                        event("thread/compacted",json!({}));
                         for (key,phase,body) in [("first","commentary","开始检查"),("last","final_answer","校验完成")]{
                             event("item/started",json!({"item":{"type":"agentMessage","id":key,"phase":phase}}));
                             event("item/agentMessage/delta",json!({"itemId":key,"delta":"待校正"}));

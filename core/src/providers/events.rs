@@ -5,6 +5,10 @@ use tedr_protocol::Provider;
 use tedr_protocol::timeline::Entry;
 
 pub(crate) enum Event {
+    ReplaceDraft {
+        old: String, item: String, body: String, closed: bool,
+        phase: tedr_protocol::timeline::MessagePhase,
+    },
     Steps {
         item: String,
         blocks: Vec<tedr_protocol::timeline::ContentBlock>,
@@ -58,7 +62,7 @@ impl Event {
     pub fn decode(agent: &mut Agent, raw: &V) -> Self {
         let (native, turn) = (&agent.native, &agent.turn);
         match agent.kind {
-            Provider::Codex => codex::event(raw, native, turn),
+            Provider::Codex => agent.codex_activity.decode(raw, native, turn),
             Provider::Pi => agent.pi_failure.observe(raw,pi::event(raw)),
             Provider::Cursor => agent
                 .notice
