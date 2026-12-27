@@ -1,5 +1,7 @@
 # 消息协议覆盖清单
 
+`storage.rs::catch_up` 在末行无法匹配时仍可补入两个已知原生位置之间的缺失项。按会话、记录 ID、类别、轮次和 item ID 校验，顺序冲突或重复 ID 不提交。补入和本地尾部重排在同一事务内完成；尾部仍有无法定位的新增帧时同时刷新和提示。`replay_fills_gaps_without_a_matching_tail_and_rejects_reordering` 验证中间工具、结果、同文输入、本地尾部、乱序拒绝及重开幂等。没有任何共同身份时仍不合并，未证明跨来源映射。
+
 `history.rs` 校验 JSONL 已消费字节的 SHA-256，压缩源以解压后的完整行计算，半行不推进游标。`packed_prefix_tracks_complete_lines_across_rewrites` 覆盖同长度改写与半行补全。Pi 解析版本 8：普通及压缩输入统一经 `pi_branch.rs` 选择有效分支，`branch_change_reprojects_only_active_messages` 对照归档前后结果。压缩 Pi 文件以已锁定的 `tempfile`（从测试依赖移至运行依赖）提供匿名可寻址文件，关闭即释放，需要可用临时磁盘空间。这是 tedr 存储适配，不代表上游测试全量覆盖。
 
 ACP 重放按 prompt、通道及 messageId 归属具名文本；追加输入按 eventId 分组，保留同一事件下的多帧文字和附件。恢复与原生刷新共用导入锁和会话代次检查，握手超时不取消已开始的重放事务。可越过本地通知定位已知记录；正式结束的快照可缩短已存文本，计划撤销后旧内容不能将其恢复。无法确定新增范围时保留本地历史并提示。尚缺无可信锚点外部补入、完整跨来源映射和所有过期任务竞争用例。

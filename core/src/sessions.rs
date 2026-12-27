@@ -340,9 +340,14 @@ impl Live {
                 if !entries.is_empty() {
                     use crate::storage::ReplayResult;
                     match core.db.catch_up(id, entries).await {
-                        Ok(ReplayResult::Changed) => core.publish(json!({"type":"reload","sessionId":id})),
-                        Ok(ReplayResult::Unmatched) => core.publish(json!({"type":"entry","sessionId":id,"data":{"reset":false,"stale":true,"entries":[],"reason":"history_unmatched"}})),
-                        Ok(ReplayResult::Unchanged) => {}
+                        Ok(result) => {
+                            if matches!(result, ReplayResult::Changed | ReplayResult::Partial) {
+                                core.publish(json!({"type":"reload","sessionId":id}));
+                            }
+                            if matches!(result, ReplayResult::Unmatched | ReplayResult::Partial) {
+                                core.publish(json!({"type":"entry","sessionId":id,"data":{"reset":false,"stale":true,"entries":[],"reason":"history_unmatched"}}));
+                            }
+                        }
                         Err(e) => {
                             s.fail(core, &e).await;
                             return Err(e);

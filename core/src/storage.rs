@@ -6,7 +6,7 @@ use tokio::sync::Mutex;
 mod navigation;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ReplayResult { Changed, Unchanged, Unmatched }
+pub(crate) enum ReplayResult { Changed, Unchanged, Unmatched, Partial }
 
 #[derive(Clone)]
 pub struct Store {
@@ -126,12 +126,30 @@ impl Store {
         let key=key.to_owned();
         self.query(move|c|{
             let tx=c.transaction()?;
-            // Local notices after the native tail do not move the replay boundary.
-            let latest:Option<String>=tx.query_row("SELECT id FROM messages WHERE session=? AND (body->>'origin'='native' OR body->>'kind' IS NOT 'notice') ORDER BY seq DESC LIMIT 1",[&key],|r|r.get(0)).optional()?;
-            let boundary=match latest {
-                None=>Some(0),
-                Some(anchor)=>entries.iter().position(|e|e.id==anchor).map(|i|i+1),
-            };
+            // Only native rows with matching ownership can prove replay order.
+            let latest:Option<i64>=tx.query_row("SELECT max(seq) FROM messages WHERE session=? AND (body->>'origin'='native' OR body->>'kind' IS NOT 'notice')",[&key],|r|r.get(0))?;
+            let mut boundary=latest.is_none().then_some(0);
+            let mut gaps=std::collections::BTreeMap::new();
+            let mut previous=None;
+            {
+                let mut lookup=tx.prepare_cached("SELECT seq,body->>'origin'='native' AND body->>'kind'=?3 AND body->>'$.turn.id'=?4 AND body->>'$.turn.itemId' IS ?5 FROM messages WHERE session=?1 AND id=?2")?;
+                let mut seen=std::collections::HashSet::new();
+                for (i,row) in entries.iter().enumerate() {
+                    if !seen.insert(&row.id) {return Ok(ReplayResult::Unmatched);}
+                    let Some((seq,matched))=lookup.query_row(params![key,row.id,row.kind,row.turn.id,row.turn.item_id],|r| {
+                        Ok((r.get::<_,i64>(0)?,r.get::<_,Option<bool>>(1)?))
+                    }).optional()? else {continue};
+                    if matched!=Some(true) || row.turn.id.is_empty() {
+                        return Ok(ReplayResult::Unmatched);
+                    }
+                    if let Some((left,from))=previous {
+                        if seq<=left {return Ok(ReplayResult::Unmatched);}
+                        if from<i {gaps.insert(seq,from..i);}
+                    }
+                    previous=Some((seq,i+1));
+                    if Some(seq)==latest {boundary=Some(i+1);}
+                }
+            }
             let start=boundary.unwrap_or(entries.len());
             let mut changed=0;
             {
@@ -148,13 +166,37 @@ impl Store {
                         changed+=update.execute(params![saved.to_string(),key,row.id])?;
                     }
                 }
+                // Reposition only the affected suffix; never reserialize local bodies.
+                if let Some((&first,_))=gaps.first_key_value() {
+                    let mut suffix=tx.prepare("SELECT seq FROM messages WHERE session=? AND seq>=? ORDER BY seq")?;
+                    let seqs=suffix.query_map(params![key,first],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                    let mut next:i64=tx.query_row("SELECT max(seq) FROM messages",[],|r|r.get(0))?;
+                    let mut shift=tx.prepare("UPDATE messages SET seq=? WHERE seq=? AND session=?")?;
+                    for seq in seqs {
+                        if let Some(range)=gaps.remove(&seq) {
+                            for row in &entries[range] {
+                                let mut v=json!(row);v["origin"]=json!("native");
+                                next+=1;
+                                changed+=tx.execute("INSERT INTO messages(seq,session,id,body) VALUES(?,?,?,?)",params![next,key,row.id,v.to_string()])?;
+                            }
+                        }
+                        next+=1;
+                        shift.execute(params![next,seq,key])?;
+                    }
+                }
                 let mut stmt=tx.prepare_cached("INSERT INTO messages(session,id,body) VALUES(?,?,?) ON CONFLICT(session,id) DO NOTHING")?;
                 for batch in entries[start..].chunks(256){
                     for row in batch {let mut v=json!(row);v["origin"]=json!("native");changed+=stmt.execute(params![key,row.id,v.to_string()])?;}
                 }
             }
             tx.commit()?;
-            Ok(if changed>0 {ReplayResult::Changed} else if boundary.is_none() {ReplayResult::Unmatched} else {ReplayResult::Unchanged})
+            let skipped_tail=boundary.is_none() && previous.is_some_and(|(_,end)|end<entries.len());
+            Ok(match (changed>0,boundary) {
+                (true,_) if skipped_tail=>ReplayResult::Partial,
+                (true,_)=>ReplayResult::Changed,
+                (false,None)=>ReplayResult::Unmatched,
+                (false,Some(_))=>ReplayResult::Unchanged,
+            })
         }).await
     }
     pub async fn forget(&self,key:&str)->Result<()>{
@@ -184,6 +226,39 @@ impl Store {
 #[cfg(test)]mod tests{
     use super::*;
     use ReplayResult::*;
+    #[tokio::test]
+    async fn replay_fills_gaps_without_a_matching_tail_and_rejects_reordering()->Result<()> {
+        use tedr_protocol::timeline::Entry;
+        let dir=tempfile::tempdir()?;
+        let rows=[("q","user"),("cmd","tool"),("out","result"),("a","assistant"),("q2","user"),("a2","assistant")]
+            .into_iter().map(|(id,kind)| {
+                let mut row=Entry{id:id.into(),kind:kind.into(),text:"same".into(),..Default::default()};
+                row.turn.id=if id.ends_with('2'){"second"}else{"first"}.into();
+                row.turn.item_id=Some(id.into());
+                row
+            }).collect::<Vec<_>>();
+        {
+            let db=Store::open(dir.path())?;
+            db.catch_up("s",vec![rows[0].clone(),rows[3].clone(),rows[5].clone()]).await?;
+            db.upsert("s",vec![json!({"id":"local","kind":"user","text":"same"})]).await?;
+            let mut reversed=rows.clone();
+            reversed.swap(3,5);
+            assert_eq!(db.catch_up("s",reversed).await?,Unmatched);
+            assert_eq!(db.page("s",i64::MAX).await?.0.len(),4);
+            let mut partial=rows.clone();
+            let mut unknown=rows[0].clone();
+            unknown.id="unplaced".into();
+            unknown.turn.id="third".into();
+            partial.push(unknown);
+            assert_eq!(db.catch_up("s",partial).await?,Partial);
+        }
+        let db=Store::open(dir.path())?;
+        assert_eq!(db.catch_up("s",rows).await?,Unmatched);
+        let saved=db.page("s",i64::MAX).await?.0;
+        assert_eq!(saved.iter().map(|r|r["id"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["q","cmd","out","a","q2","a2","local"]);
+        Ok(())
+    }
     #[tokio::test]
     async fn unknown_local_submission_is_not_a_replay_anchor()->Result<()>{
         let dir=tempfile::tempdir()?;
