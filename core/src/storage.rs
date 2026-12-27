@@ -85,8 +85,9 @@ impl Store {
                         let id:String=old.get(0)?;
                         if let Some(i)=positions.get(&id){after=Some(*i);continue;}
                         let value:V=serde_json::from_str(&old.get::<_,String>(1)?)?;
-                        if value["origin"]!="native" && let Some(i)=identity(&value).and_then(|key|native_items.remove(&key)).flatten() {
+                        if (value["origin"]!="native" || value["linked"]==true) && let Some(i)=identity(&value).and_then(|key|native_items.remove(&key)).flatten() {
                             entries[i]["id"]=json!(id);
+                            entries[i]["linked"]=json!(true);
                             after=Some(i);
                             continue;
                         }
@@ -95,8 +96,8 @@ impl Store {
                 }
                 if !local.is_empty(){
                     let mut buckets=std::collections::BTreeMap::<usize,Vec<V>>::new();
-                    for (after,row) in local {buckets.entry(after.map_or(entries.len(),|i|i+1)).or_default().push(row);}
-                    let mut merged=Vec::new();
+                    for (after,row) in local {buckets.entry(after.map_or(0,|i|i+1)).or_default().push(row);}
+                    let mut merged=buckets.remove(&0).unwrap_or_default();
                     for (i,row) in entries.into_iter().enumerate(){merged.push(row);if let Some(saved)=buckets.remove(&(i+1)){merged.extend(saved);}}
                     entries=merged;
                 }
@@ -187,12 +188,17 @@ impl Store {
         let dir=tempfile::tempdir()?;
         let db=Store::open(dir.path())?;
         let row=|id,turn,body| json!({"id":id,"turn":{"id":turn,"itemId":"a"},"kind":"assistant","text":body});
-        db.upsert("local:codex:test",vec![row("live","one","partial"),row("other","two","distinct")]).await?;
-        db.import("local:codex:test",vec![row("native:4","one","corrected")],json!({}),true).await?;
+        db.upsert("local:codex:test",vec![row("before","zero","first"),row("live","one","partial"),row("other","two","distinct")]).await?;
+        for id in ["native:4","native:5"] {
+            let mut native=row(id,"one","corrected");native["origin"]=json!("native");
+            db.import("local:codex:test",vec![native],json!({}),true).await?;
+        }
         let rows=db.page("local:codex:test",i64::MAX).await?.0;
-        assert_eq!(rows.len(),2);
-        assert_eq!(rows[0]["text"],"corrected");
-        assert_eq!(rows[1]["text"],"distinct");
+        assert_eq!(rows.len(),3);
+        assert_eq!(rows[0]["text"],"first");
+        assert_eq!(rows[1]["id"],"live");
+        assert_eq!(rows[1]["text"],"corrected");
+        assert_eq!(rows[2]["text"],"distinct");
         Ok(())
     }
     #[tokio::test]async fn rebuild_orders_native_tools_and_keeps_local_only_records()->Result<()>{
