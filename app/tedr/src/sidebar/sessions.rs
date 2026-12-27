@@ -29,7 +29,7 @@ impl Desk {
             "cursor" => "cursor",
             _ => "codex",
         };
-        let (right, color) = status_dot(&s.status, p);
+        let (right, color) = self.session_marker(s);
         let item = ListItem::new(SharedString::from(key.clone()))
             .selected(active)
             .child(

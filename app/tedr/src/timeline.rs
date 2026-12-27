@@ -46,6 +46,17 @@ pub(super) struct Chat {
 }
 
 impl Desk {
+    pub(super) fn mark_read(&mut self){
+        if let Some(chat)=&self.chat && chat.data.loaded && chat.data.feed.following(){self.settings.unread.remove(&chat.key);}
+    }
+    pub(super) fn copy_last_answer(&mut self,cx:&mut Context<Self>){
+        if let Some(chat)=&self.chat {
+            let busy=self.state.current.as_ref().is_some_and(|s|matches!(s.status,tedr_protocol::SessionStatus::Working|tedr_protocol::SessionStatus::Blocked));
+            if let Some(range)=chat.data.rows.iter().rev().skip_while(|r|busy&&r.kind.as_ref()!="user").find_map(|r|r.answer){
+                self.copy_chat("last-answer".into(),chat.data.answer(range),cx);
+            }
+        }
+    }
     fn checkpoint(&mut self){
         let Some(chat)=self.chat.as_ref().filter(|c|c.data.loaded&&c.restore.is_none())else{return};
         let offset=chat.data.feed.list.logical_scroll_top();
@@ -162,6 +173,10 @@ impl Desk {
             let mut loading_history = false;
             let mut saved=std::time::Instant::now();
             loop {
+                #[cfg(all(windows,not(feature="automation")))]
+                if crate::tray::hidden(){
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                }
                 cx.background_executor()
                     .timer(Duration::from_millis(32))
                     .await;

@@ -72,6 +72,11 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             tokio::select! {
                 event=events.recv()=>{
                     let event=event?;
+                if event["type"]=="snapshot"{
+                    for (sub,watch) in &mut remote_watches{
+                        if let Some(link)=watch.replacement(&core) && let Ok(next)=link.subscribe(&watch.key,c.clone(),*sub,watch.mode).await{*watch=next;}
+                    }
+                }
                     if event["type"]=="entry"{
                         for (sub,watch) in &watches{if event["sessionId"]==watch.id{send(&c,&json!({"sub":sub,"data":event["data"]}));}}
                     }else{send(&c,&event);}

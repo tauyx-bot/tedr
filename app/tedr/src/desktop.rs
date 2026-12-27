@@ -138,7 +138,12 @@ impl Render for Desk {
         }
         let p = self.p;
         let home = self.is_home();
-        if self.settings.open{return self.settings_page(cx);}
+        if self.settings.open {
+            return self.settings_page(cx);
+        }
+        if window.is_window_active() {
+            self.mark_read();
+        }
         let request = self
             .state
             .current
@@ -150,7 +155,9 @@ impl Render for Desk {
             && !home
             && self.nav.edit.is_none()
             && self.state.current.as_ref().is_some_and(|s| {
-                s.machine_id == previous.0 && s.id == previous.1 && s.write_state == tedr_protocol::WriteState::Writable
+                s.machine_id == previous.0
+                    && s.id == previous.1
+                    && s.write_state == tedr_protocol::WriteState::Writable
             })
             && let Some(input) = &self.input
         {
@@ -296,8 +303,37 @@ impl Render for Desk {
                 if d.model_keydown(e, w, cx) {
                     return;
                 }
-                if e.keystroke.modifiers.control && e.keystroke.key == "k" {
-                    d.edit_nav(Edit::Search, w, cx);
+                if d.input.as_ref().is_some_and(|f| f.read(cx).is_composing())
+                    || d.state
+                        .current
+                        .as_ref()
+                        .is_some_and(|s| s.questionnaire.is_some())
+                {
+                    return;
+                }
+                let mods = e.keystroke.modifiers;
+                if mods.control && !mods.alt && d.nav.edit.is_none() {
+                    match (e.keystroke.key.as_str(), mods.shift) {
+                        ("k", false) => d.edit_nav(Edit::Search, w, cx),
+                        (",", false) => d.open_settings(0, cx),
+                        ("n", true) => d.edit_nav(Edit::Add, w, cx),
+                        ("n", false) => d.new_page(
+                            d.state
+                                .current
+                                .as_ref()
+                                .map(|s| s.cwd.clone())
+                                .or_else(|| d.state.project.clone()),
+                            w,
+                            cx,
+                        ),
+                        ("b", false) => {
+                            d.nav.collapsed = !d.nav.collapsed;
+                            d.save_preferences();
+                            cx.notify();
+                        }
+                        ("c", true) => d.copy_last_answer(cx),
+                        _ => return,
+                    }
                     cx.stop_propagation();
                     w.prevent_default();
                 } else if matches!(d.nav.edit, Some((Edit::Add, _))) && e.keystroke.key == "escape"

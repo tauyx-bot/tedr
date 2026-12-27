@@ -10,12 +10,13 @@ mod desk;
 mod desktop;
 mod drafts;
 mod rich;
-mod sidebar;
 mod settings;
+mod sidebar;
 mod state;
 mod timeline;
-#[cfg(all(windows,not(feature="automation")))]
+#[cfg(all(windows, not(feature = "automation")))]
 mod tray;
+mod update;
 use drafts::{Key as DraftKey, Restore};
 use gpui::*;
 use multiline_input::{Changed, FontConfig, MultilineInput, Theme};
@@ -69,6 +70,13 @@ impl AssetSource for DesktopAssets {
 }
 
 fn main() {
+    #[cfg(all(windows, not(feature = "automation")))]
+    if std::env::args().nth(1).as_deref() == Some("--apply-built-update") {
+        if let Err(err) = update::apply() {
+            eprintln!("更新失败：{err}");
+        }
+        return;
+    }
     #[cfg(not(feature = "automation"))]
     let _instance = {
         let path = std::env::temp_dir().join("tedr-desktop.lock");
@@ -76,7 +84,8 @@ fn main() {
             return;
         };
         if file.try_lock().is_err() {
-            #[cfg(windows)] tray::activate_existing();
+            #[cfg(windows)]
+            tray::activate_existing();
             return;
         }
         file
@@ -98,6 +107,8 @@ fn main() {
         return;
     }
     let demo = !auto && std::env::args_os().any(|arg| arg == "--demo");
+    let hidden = cfg!(all(windows, not(feature = "automation")))
+        && std::env::args_os().any(|arg| arg == "--hidden");
     gpui_platform::application()
         .with_assets(DesktopAssets)
         .run(move |cx: &mut App| {
@@ -121,8 +132,8 @@ fn main() {
                 cx,
             );
             let mut options = WindowOptions {
-                show: !auto,
-                focus: !auto,
+                show: !auto && !hidden,
+                focus: !auto && !hidden,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(if auto {
                     bounds.size
@@ -155,8 +166,8 @@ fn main() {
                     border: color(theme.border),
                 };
                 let desk = cx.new(|cx| Desk::new(demo, palette, cx));
-                #[cfg(all(windows,not(feature="automation")))]
-                tray::install(window,cx,&desk);
+                #[cfg(all(windows, not(feature = "automation")))]
+                tray::install(window, cx, &desk);
                 #[cfg(feature = "automation")]
                 if auto {
                     desk.update(cx, |d, _| d.layout = Some(Default::default()));
@@ -170,7 +181,11 @@ fn main() {
                     #[cfg(not(feature = "automation"))]
                     let _ = handle;
                 }
-                Ok(_) => cx.update(|cx| cx.activate(true)),
+                Ok(_) => {
+                    if !hidden {
+                        cx.update(|cx| cx.activate(true))
+                    }
+                }
                 Err(err) => {
                     eprintln!("窗口创建失败: {err}");
                     cx.update(|cx| cx.quit())
@@ -187,7 +202,7 @@ fn main() {
 }
 
 struct Desk {
-    settings:settings::SettingsPage,
+    settings: settings::SettingsPage,
     reading_positions: Vec<tedr_protocol::drafts::ReadingPosition>,
     nav: sidebar::Navigation,
     preferences: Option<Drafts>,

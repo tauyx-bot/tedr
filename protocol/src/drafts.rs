@@ -25,18 +25,39 @@ pub struct Preferences {
     pub recent: Vec<(String, String)>,
     pub font: u8,
 }
-#[derive(serde::Serialize,serde::Deserialize,Debug,Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 #[serde(default)]
 pub struct DesktopOptions {
-    pub disabled:std::collections::HashMap<String,Vec<String>>,
-    pub tray:bool,pub notify_approval:bool,pub notify_question:bool,pub notify_error:bool,
-    pub autostart:bool,pub start_hidden:bool,
+    pub placement: Option<[i32; 5]>,
+    pub disabled: std::collections::HashMap<String, Vec<String>>,
+    pub tray: bool,
+    pub notify_approval: bool,
+    pub notify_question: bool,
+    pub notify_error: bool,
+    pub autostart: bool,
+    pub start_hidden: bool,
 }
 impl Default for DesktopOptions {
-    fn default()->Self{Self{disabled:Default::default(),tray:true,notify_approval:true,notify_question:true,notify_error:true,autostart:false,start_hidden:false}}
+    fn default() -> Self {
+        Self {
+            placement: None,
+            disabled: Default::default(),
+            tray: true,
+            notify_approval: true,
+            notify_question: true,
+            notify_error: true,
+            autostart: false,
+            start_hidden: false,
+        }
+    }
 }
-impl DesktopOptions{
-    pub fn enabled(&self,machine:&str,agent:&str)->bool{!self.disabled.get(machine).is_some_and(|v|v.iter().any(|a|a==agent))}
+impl DesktopOptions {
+    pub fn enabled(&self, machine: &str, agent: &str) -> bool {
+        !self
+            .disabled
+            .get(machine)
+            .is_some_and(|v| v.iter().any(|a| a == agent))
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]

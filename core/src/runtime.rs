@@ -43,6 +43,7 @@ struct Book {
     probes: HashSet<String>,
 }
 pub struct Core {
+    pub shutdown:tokio::sync::Notify,
     pub fleet: crate::machines::Fleet,
     pub db: Store,
     pub root: PathBuf,
@@ -71,6 +72,7 @@ impl Core {
             book.catalogs.insert(agent, row);
         }
         let core = Arc::new(Self {
+            shutdown:Default::default(),
             fleet: Default::default(),
             db,
             root,

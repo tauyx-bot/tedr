@@ -41,7 +41,7 @@ impl Desk {
             }));
         self.tagged(button, id, "button", title.into(), false)
     }
-    pub(super) fn copy_chat(&mut self, id: String, text: String, cx: &mut Context<Self>) {
+    pub(crate) fn copy_chat(&mut self, id: String, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         let Some(chat) = &mut self.chat else { return };
         chat.display.menu = None;
@@ -65,7 +65,7 @@ impl Desk {
         .detach();
     }
     pub(super) fn user_actions(&self, row: &Row, cx: &Context<Self>) -> Div {
-        let can_send = self.state.current.as_ref().is_some_and(|s| {
+        let can_send = self.can_chat() && self.state.current.as_ref().is_some_and(|s| {
             s.write_state == tedr_protocol::WriteState::Writable && s.capabilities.iter().any(|cap| cap == "send")
         });
         let retry = can_send.then(|| {
@@ -189,7 +189,7 @@ impl Desk {
                 cx,
                 move |d, _, cx| d.answer_action(&id, false, cx),
             ));
-        let retry = row.prompt.is_some()
+        let retry = self.can_chat() && row.prompt.is_some()
             && self
                 .state
                 .current

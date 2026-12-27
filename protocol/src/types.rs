@@ -18,24 +18,59 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MachineId(pub String);
 
-#[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct MachineConfig {
-    pub id:String,pub alias:String,pub address:std::net::Ipv4Addr,
-    #[serde(default)] pub name:String,
-    #[serde(default)] pub paused:bool,
+    pub id: String,
+    pub alias: String,
+    pub address: std::net::Ipv4Addr,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub paused: bool,
 }
-#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Default)]
-pub enum MachineStatus {#[default] Disconnected,Bootstrap,Connecting,Online,Reconnecting,Offline}
-#[derive(Clone,Debug,Serialize,Deserialize)]
-pub struct MachineDetail{pub config:MachineConfig,pub status:MachineStatus,pub error:Option<String>,pub build:Option<String>}
-#[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub enum MachineStatus {
+    #[default]
+    Disconnected,
+    Bootstrap,
+    Connecting,
+    Online,
+    Reconnecting,
+    Offline,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MachineDetail {
+    pub config: MachineConfig,
+    pub status: MachineStatus,
+    pub error: Option<String>,
+    pub build: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Management {
-    ListSshHosts,Resolve(String),TestMachine(MachineConfig),SaveMachine(MachineConfig),RemoveMachine(String),ReconnectMachine(String),UpdateMachine(String),InspectAgents,RefreshModels(String)
+    ShutdownLocal,
+    ListSshHosts,
+    Resolve(String),
+    TestMachine(MachineConfig),
+    SaveMachine(MachineConfig),
+    RemoveMachine(String),
+    ReconnectMachine(String),
+    UpdateMachine(String),
+    InspectAgents,
+    RefreshModels(String),
 }
-#[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
-pub enum Managed {Hosts(Vec<String>),Address(String),Info(String),Saved}
-#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Default)]
-pub enum WatchMode {ReadOnly,#[default] Interactive}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Managed {
+    Hosts(Vec<String>),
+    Address(String),
+    Info(String),
+    Saved,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub enum WatchMode {
+    ReadOnly,
+    #[default]
+    Interactive,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionId(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

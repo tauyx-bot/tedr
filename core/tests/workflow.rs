@@ -127,6 +127,59 @@ fn has(v: &V, sub: u64, word: &str) -> bool {
             .any(|e| e["text"].as_str().is_some_and(|t| t.contains(word)))
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn machine_crud_and_read_only_subscription() -> Result<()> {
+    use tedr_protocol::{MachineConfig, Management::*};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = Store::open(root)?;
+    let key = "local:codex:occupied";
+    db.put(
+        "sessions",
+        key,
+        &tedr_core::runtime::fresh(&json!({"cwd":root,"agent":"codex","native":"occupied"})),
+    )
+    .await?;
+    drop(db);
+    let mut b = Backend::launch(root).await?;
+    let op = |operation: tedr_protocol::Management| json!({"type":"manage","operation":operation});
+    let mut cfg = MachineConfig {
+        id: "stable".into(),
+        alias: "ubuntu26".into(),
+        address: "192.168.5.121".parse()?,
+        name: "测试机".into(),
+        paused: true,
+    };
+    b.call(op(SaveMachine(cfg.clone()))).await?;
+    b.wait(|v| v["machines"][1]["name"] == "测试机").await?;
+    let mut duplicate = cfg.clone();
+    duplicate.id = "other".into();
+    ensure!(b.call(op(SaveMachine(duplicate))).await.is_err());
+    cfg.name = "重命名".into();
+    b.call(op(SaveMachine(cfg))).await?;
+    drop(b);
+    let mut b = Backend::launch(root).await?;
+    assert_eq!(b.events[0]["machines"][1]["name"], "重命名");
+    assert_eq!(b.events[0]["machines"][1]["id"], "stable");
+    b.call(op(RemoveMachine("stable".into()))).await?;
+    ensure!(b.call(op(RemoveMachine("local".into()))).await.is_err());
+    b.send(json!({"method":"watch","sub":9,"data":{"machineId":"local","sessionId":key,"mode":"ReadOnly"}})).await?;
+    b.wait(|v| v["sub"] == 9 && v["data"]["reset"] == true)
+        .await?;
+    sleep(Duration::from_millis(500)).await;
+    b.request("ping", V::Null).await?;
+    ensure!(
+        !b.events
+            .iter()
+            .any(|v| v["type"] == "patch" && v["sessions"][0]["id"] == key)
+    );
+    b.watch(key, 10).await?;
+    b.wait(|v| v["sessions"][0]["writeState"] == "occupied")
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn cursor_cli_resume_and_codex_writer_conflict() -> Result<()> {
     let dir = tempfile::tempdir()?;

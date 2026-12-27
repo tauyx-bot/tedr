@@ -18,14 +18,36 @@ impl Desk {
                                         cx.quit();
                                         return;
                                     }
+                                    if let Update::Snapshot(next) = &update {
+                                        for old in desk.state.data.sessions.iter().filter(|s| {
+                                            s.status == tedr_protocol::SessionStatus::Working
+                                        }) {
+                                            if next.sessions.iter().any(|s| {
+                                                s.id == old.id
+                                                    && s.machine_id == old.machine_id
+                                                    && s.status
+                                                        == tedr_protocol::SessionStatus::Idle
+                                            }) {
+                                                desk.settings.unread.insert((
+                                                    old.machine_id.clone(),
+                                                    old.id.clone(),
+                                                ));
+                                            }
+                                        }
+                                    }
                                     desk.state.apply(update);
+                                    #[cfg(all(windows, not(feature = "automation")))]
+                                    if desk.settings.loaded {
+                                        crate::tray::refresh(
+                                            &desk.state.data.sessions,
+                                            &desk.settings.options,
+                                        );
+                                    }
                                 }
                                 if closed && desk.state.link != Link::Incompatible {
                                     desk.state.apply(Update::Disconnected);
                                 }
                                 desk.sync(cx);
-                                #[cfg(all(windows,not(feature="automation")))]
-                                crate::tray::refresh(&desk.state.data.sessions);
                             })
                             .is_err()
                     {
@@ -51,8 +73,12 @@ impl Desk {
         if store.is_some() {
             cx.spawn(async move |this, cx| {
                 loop {
+                    #[cfg(all(windows, not(feature = "automation")))]
+                    let delay = if crate::tray::hidden() { 1500 } else { 80 };
+                    #[cfg(any(not(windows), feature = "automation"))]
+                    let delay = 80;
                     cx.background_executor()
-                        .timer(Duration::from_millis(80))
+                        .timer(Duration::from_millis(delay))
                         .await;
                     if this.update(cx, |desk, cx| desk.poll_drafts(cx)).is_err() {
                         break;
@@ -62,7 +88,7 @@ impl Desk {
             .detach();
         }
         let mut desk = Self {
-            settings:Default::default(),
+            settings: Default::default(),
             reading_positions: Vec::new(),
             nav: Default::default(),
             preferences: drafts::backend(demo, Drafts::preferences),
@@ -80,7 +106,7 @@ impl Desk {
             input: None,
         };
         Self::start_rich(cx);
-        desk.settings.loaded=demo;
+        desk.settings.loaded = demo;
         desk.sync(cx);
         desk
     }
@@ -112,8 +138,12 @@ impl Desk {
         {
             self.preference_error = result.is_err();
             if let Ok(prefs) = result {
-                self.settings.options=prefs.desktop.clone();
-                self.settings.loaded=true;
+                self.settings.options = prefs.desktop.clone();
+                #[cfg(all(windows, not(feature = "automation")))]
+                crate::tray::apply_placement(self.settings.options.placement);
+                self.settings.loaded = true;
+                #[cfg(all(windows, not(feature = "automation")))]
+                crate::tray::refresh(&self.state.data.sessions, &self.settings.options);
                 if !self.state.touched {
                     self.nav.home = prefs.home || prefs.recent.is_empty();
                     self.reading_positions = prefs.reading.clone();
@@ -156,7 +186,7 @@ impl Desk {
     pub(super) fn save_preferences(&self) {
         if let Some(store) = &self.preferences {
             store.save_preferences(&tedr_protocol::drafts::Preferences {
-                desktop:self.settings.options.clone(),
+                desktop: self.settings.options.clone(),
                 reading: self.reading_positions.clone(),
                 agents: self.controls.agents.clone(),
                 titles: self.nav.titles.clone(),

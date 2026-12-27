@@ -249,7 +249,7 @@ impl Desk {
                     .current
                     .as_ref()
                     .is_some_and(|v| v.id == id && v.machine_id == mid);
-            let (right, color) = status_dot(&s.status, p);
+            let (right, color) = self.session_marker(s);
             let right = right.to_owned();
             #[cfg(feature = "automation")]
             let layout = self.layout.clone();
@@ -403,13 +403,17 @@ impl Default for Navigation {
         }
     }
 }
-fn status_dot(status: &tedr_protocol::SessionStatus, p: Palette) -> (&'static str, u32) {
-    match status {
+impl Desk {
+fn session_marker(&self,s:&Session) -> (&'static str, u32) {
+    let p=self.p;
+    match s.status {
         tedr_protocol::SessionStatus::Working => ("●", p.accent),
         tedr_protocol::SessionStatus::Blocked => ("◉", p.warning),
         tedr_protocol::SessionStatus::Error => ("!", p.warning),
+        _ if self.settings.unread.contains(&(s.machine_id.clone(),s.id.clone()))=>("•",p.accent),
         _ => ("", p.muted),
     }
+}
 }
 pub(super) fn icon(name: &'static str, n: f32, color: u32) -> impl IntoElement {
     svg()

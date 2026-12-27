@@ -51,7 +51,7 @@ fn own_turn_and_completion() -> Result<()> {
             "prompt {origin}, top {top}"
         );
         w.shot("submitted")?;
-        std::fs::write(root.join("prompt-sampled"),b"ready")?;
+        std::fs::write(root.join("prompt-sampled"), b"ready")?;
         w.wait(|t| t["status"] == "working" && find_text(t, "短回复").is_some())?;
         pause(450);
         stable(origin, y(&w.call("tree", &[])?, id)?)?;
@@ -166,28 +166,35 @@ fn open(w: &mut Window, name: &str, last: usize) -> Result<()> {
 }
 
 #[test]
-#[ignore="hidden GPUI"]
-fn settings_readonly()->Result<()>{
-    run(|w,_|{
-        open(w,"own",45)?;
-        w.call("type",&["composer","设置之前的草稿"])?;
+#[ignore = "hidden GPUI"]
+fn settings_readonly() -> Result<()> {
+    run(|w, _| {
+        open(w, "own", 45)?;
+        w.call("type", &["composer", "设置之前的草稿"])?;
         w.click("settings")?;
-        w.wait(|t|node(t,"settings-tab:2").is_some())?;
+        w.wait(|t| node(t, "settings-tab:2").is_some())?;
         w.shot("settings")?;
         w.click("settings-tab:1")?;
         w.shot("machines")?;
         w.click("machine-add")?;
-        w.wait(|t|node(t,"host-alias").is_some())?;
+        w.wait(|t| node(t, "host-alias").is_some())?;
         w.shot("add-machine")?;
         w.click("settings-tab:2")?;
         w.click("enabled-codex")?;
-        w.wait(|t|node(t,"enabled-codex").is_some_and(|n|n["selected"]==false))?;
+        w.wait(|t| node(t, "enabled-codex").is_some_and(|n| n["selected"] == false))?;
         w.shot("agents")?;
         w.click("settings-back")?;
-        w.wait(|t|node(t,"agent-readonly").is_some()&&node(t,"composer").is_none()&&node(t,"assistant:row-45").is_some())?;
+        w.wait(|t| {
+            node(t, "agent-readonly").is_some()
+                && node(t, "composer").is_none()
+                && node(t, "assistant:row-45").is_some()
+        })?;
         w.shot("readonly")?;
-        w.click("settings")?;w.click("settings-tab:2")?;w.click("enabled-codex")?;w.click("settings-back")?;
-        w.wait(|t|node(t,"composer").is_some_and(|n|n["text"]=="设置之前的草稿"))?;
+        w.click("settings")?;
+        w.click("settings-tab:2")?;
+        w.click("enabled-codex")?;
+        w.click("settings-back")?;
+        w.wait(|t| node(t, "composer").is_some_and(|n| n["text"] == "设置之前的草稿"))?;
         Ok(())
     })
 }
