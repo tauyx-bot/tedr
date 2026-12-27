@@ -9,6 +9,10 @@ pub struct RequestId(pub String);
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash,Serialize,Deserialize)]
 #[serde(rename_all="lowercase")]
 pub enum Provider {Codex,Pi,Cursor}
+impl std::str::FromStr for Provider {
+    type Err=();
+    fn from_str(value:&str)->Result<Self,Self::Err>{match value{"codex"=>Ok(Self::Codex),"pi"=>Ok(Self::Pi),"cursor"=>Ok(Self::Cursor),_=>Err(())}}
+}
 impl Provider {
     pub fn name(self)->&'static str {match self {Self::Codex=>"codex",Self::Pi=>"pi",Self::Cursor=>"cursor"}}
 }

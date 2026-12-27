@@ -101,6 +101,20 @@ impl Core{
         if !expired.is_empty(){self.publish(json!({"type":"patch","sessions":expired}));}
     }
     pub fn reading(&self,id:&str)->bool{self.state.read().unwrap().readers.get(id).is_some_and(|n|*n>0)}
+    pub(crate) fn reserve(&self,row:Record)->Result<Arc<Mutex<Live>>>{
+        let mut book=self.state.write().unwrap();
+        let id=row.view.id.clone();
+        ensure!(!book.live.contains_key(&id),"Agent 返回了正在使用的会话");
+        let slot=Arc::new(Mutex::new(Live::new(row)));
+        book.live.insert(id,slot.clone());
+        Ok(slot)
+    }
+    pub(crate) fn discard_reservation(&self,id:&str,slot:&Arc<Mutex<Live>>){
+        let mut book=self.state.write().unwrap();
+        if book.live.get(id).is_some_and(|current|Arc::ptr_eq(current,slot)){
+            book.live.remove(id);
+        }
+    }
     pub fn slot(&self,id:&str)->Result<Arc<Mutex<Live>>>{
         let mut b=self.state.write().unwrap();let row=b.sessions.get(id).ok_or_else(||anyhow::anyhow!("会话不存在"))?.clone();
         Ok(b.live.entry(id.into()).or_insert_with(||Arc::new(Mutex::new(Live::new(row)))).clone())

@@ -1,6 +1,43 @@
 use super::*;
 use std::sync::{Arc,Mutex};
 use tokio::sync::oneshot;
+use super::events::Event;
+
+pub(super) fn event(v:&V,native:&str,request:&str)->Event {
+    let p=&v["params"];
+    if p["sessionId"].as_str().is_some_and(|id|id!=native){return Event::Ignore;}
+    let method=text(&v["method"]);
+    if method.is_empty() && v["id"]==request{return Event::completed(text(&v["error"]["message"]));}
+    if !method.is_empty() && v.get("id").is_some(){
+        if matches!(method,"cursor/update_todos"|"cursor/task"|"cursor/generate_image"){
+            return Event::Ack(json!({"jsonrpc":"2.0","id":v["id"],"result":{}}));
+        }
+        return Event::interaction(method,&v["id"],p);
+    }
+    if method!="session/update"{return Event::Ignore;}
+    let u=&p["update"];
+    match text(&u["sessionUpdate"]){
+        "config_option_update"=>Event::Config(u["configOptions"].clone()),
+        "agent_message_chunk"|"agent_thought_chunk"=>Event::delta(u["sessionUpdate"]=="agent_thought_chunk",text(&u["content"]["text"]),text(&u["messageId"])),
+        "tool_call"|"tool_call_update"=>Event::tool(method,u),
+        _=>Event::Ignore,
+    }
+}
+
+pub(super) fn cli_event(v:&V,streamed:&mut bool)->Event{
+    match text(&v["type"]){
+        "result"=>Event::Completed{interrupted:false,error:if v["is_error"]==true{"Cursor 任务失败".into()}else{String::new()},result:(!*streamed).then(||v["result"].as_str().map(str::to_owned)).flatten()},
+        "assistant"=>{
+            let partial=v.get("timestamp_ms").is_some()&&v.get("model_call_id").is_none();
+            if *streamed&&!partial{return Event::Ignore;}
+            *streamed=true;
+            Event::delta(false,&crate::history::content(&v["message"]["content"]),"")
+        },
+        "thinking"=>Event::delta(true,text(&v["text"]),""),
+        "tool_call"=>Event::tool("tool_call",v),
+        _=>Event::Ignore,
+    }
+}
 
 struct Awaiting {
     native:String,

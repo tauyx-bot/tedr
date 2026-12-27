@@ -9,7 +9,7 @@ impl Submission {
         Ok(Self{id,text,images})
     }
 }
-use crate::{runtime::{Core,now,Record,AGENTS},providers::{Agent,text,items},history};
+use crate::{runtime::{Core,now,Record,AGENTS},providers::{Agent,text},history};
 use serde_json::{json,Value as V};
 use anyhow::{ensure,bail,Result,anyhow};
 use std::{sync::Arc,collections::{VecDeque,HashMap,HashSet},time::{Duration,Instant},path::PathBuf};
@@ -21,7 +21,7 @@ mod events;
 pub struct Live{
     row:Record,agent:Option<Agent>,generation:u64,last:Instant,
     queue:VecDeque<Submission>,sent:HashSet<String>,partial:HashMap<String,V>,
-    ask:Option<V>,turn:String,stopped:bool,
+    ask:Option<crate::providers::interactions::Interaction>,turn:String,stopped:bool,
     cli:Option<Pipe>,streamed:bool,
 }
 impl Live{
@@ -115,16 +115,19 @@ impl Live{
         let model=args[..args.len()-1].windows(2).find(|a|a[0]=="--model").map(|a|a[1].as_str()).unwrap_or_default().to_string();
         let plan=args[..args.len()-1].iter().any(|v|v=="--plan");
         ensure!(core.has_model(&kind,&model),"请选择可用模型");
+        let r=Submission::new(request,message.clone(),images)?;
         let (mut a,events)=Agent::start(&kind,&cwd).await?;a.open(&cwd,None).await?;
         if a.settings["model"]!=model{a.set("set_model",&model).await?;}
         if let Some(level)=thinking.as_deref(){a.set("set_thinking",level).await?;}
         if plan{a.set("set_permission_mode","plan").await?;}
         let mut row=Record::from_history(&json!({"native":a.native,"agent":kind,"cwd":cwd,"title":message.chars().take(80).collect::<String>(),"updatedAt":now(),"settings":a.settings}));
         let id=row.view.id.clone();row.view.write_state=WriteState::Writable;
-        core.patch(&row);let slot=core.slot(&id)?;let mut s=slot.lock().await;
-        ensure!(s.agent.is_none(),"Agent 返回了正在使用的会话");
-        s.row=row;s.agent=Some(a);s.listen(core,&slot,events,None);let r=Submission::new(request,message,images)?;
-        s.submit(core,r).await?;
+        let slot=core.reserve(row)?;let mut s=slot.lock().await;
+        s.agent=Some(a);s.listen(core,&slot,events,None);
+        if let Err(e)=s.submit(core,r).await{
+            if s.turn.is_empty(){s.invalidate();core.discard_reservation(&id,&slot);}
+            return Err(e);
+        }
         Ok(json!({"ok":true,"type":"run","sessionId":id}))
     }
     async fn submit(&mut self,core:&Arc<Core>,r:Submission)->Result<()>{
