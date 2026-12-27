@@ -1,5 +1,7 @@
 # Rust Core 来源与验证
 
+`providers/codex.rs`、`pi.rs`、`cursor.rs`、`interactions.rs` 是本地协议适配，并非 Orca 整模块移植。`runtime/models.rs` 参考其缓存和选择规则。Herdr 的现有分帧和进程组代码未因本轮拆分而改变。
+
 - Herdr Core `b7a5ad18f4c96ed49d1242d7aa43dc07abfde70e`，Apache-2.0。`protocol/vendor/herdr/wire.rs` 保留上游分帧和测试；`core/src/process.rs` 局部适配进程组和 Windows Job，直接使用 Rust ChildExt 持有的主线程句柄。无需启动 Herdr 服务。
 - Orca `bab3c9a4af65e9963174912a6e5bc40e41728bee`，MIT。模型记忆、恢复与目录缓存为行为参考，非 TypeScript Runtime 移植。
 - Cargo 直接依赖 Tokio、rusqlite、pi-rpc、agent-client-protocol。Pi 编解码和 ACP 类型仅覆盖部分接口，Codex App Server 使用 JSON；会话管理、协议适配及 SQLite 为本地实现。

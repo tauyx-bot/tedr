@@ -88,6 +88,11 @@ app/（Rust + GPUI）── IPC ── core/（Rust）── 局域网 TCP ─�
 
 ## Rust 后端
 
+- `app → protocol ← core`。共享业务请求使用 `control::Request` 和 `Action`，会话、写入、投递状态必须使用共享枚举。禁止在 GPUI 按字符串猜测 Provider 状态。
+- `Live` 独占活动连接、等待交互、去重窗口、队列与流式内容；Runtime 发布只读视图。订阅者、待处理请求、队列和执行中的任务必须阻止空闲回收。原生事件解析和确认条件归 `providers`。
+- 控制请求、上传和持久化共用 IPC 后台 Tokio worker，禁止每次请求创建系统线程或在 UI 同步等待。断线后不能自动重发未确认任务。
+- `tools/linux-core.ps1` 的构建工具链必须独立于测试数据。见 [构建和回归](docs/REGRESSION.md)。
+
 - 接口以共享 Rust 协议和各 Agent 官方协议为准。
 - 业务键由稳定机器 ID、Agent 和原生 ID 组成。远端名称只用于路由。
 - 新建与恢复都核验官方返回的会话身份。禁止按目录、标题、时间推断。

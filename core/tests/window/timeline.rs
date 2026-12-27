@@ -17,7 +17,7 @@ fn submit(w: &mut Window, text: &str) -> Result<()> {
 #[test]
 #[ignore = "hidden GPUI"]
 fn own_turn_and_completion() -> Result<()> {
-    run(|w, _| {
+    run(|w, root| {
         open(w, "own", 45)?;
         let prompt = "请整理本轮修改";
         submit(w, prompt)?;
@@ -51,6 +51,7 @@ fn own_turn_and_completion() -> Result<()> {
             "prompt {origin}, top {top}"
         );
         w.shot("submitted")?;
+        std::fs::write(root.join("prompt-sampled"),b"ready")?;
         w.wait(|t| t["status"] == "working" && find_text(t, "短回复").is_some())?;
         pause(450);
         stable(origin, y(&w.call("tree", &[])?, id)?)?;

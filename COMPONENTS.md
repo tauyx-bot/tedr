@@ -1,5 +1,7 @@
 # tedr 组件来源表
 
+Core 内部使用共享 Rust 类型、Tokio mpsc/oneshot 和 SQLite。`providers` 负责各 Agent 的原生事件和交互编码，`runtime/models.rs` 负责模型目录和偏好。桌面 `desk.rs` 同步状态，`sidebar/` 与 `controls/` 按功能持有 GPUI 视图。未新增运行时或 crate。
+
 DSH Web `e018ed8b99` 的 InputBar、ModelSelect、ApprovalPanel、QuestionComposer 为布局和交互参考。使用 gpui-component Theme、Popover、SearchableVec、ListItem 及表单控件；审批使用共享 Approval 类型和既有 Sheprd Diff。未引入 Web 运行时。
 
 桌面与 Rust Core 共用 `protocol`，参见 [Core 来源与验证](core/UPSTREAM.md)。

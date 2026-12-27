@@ -1,45 +1,131 @@
-#![cfg(feature="automation")]
-use std::{path::Path,time::{Duration,Instant},process::{Stdio,Command,Child}};
-use anyhow::{Result,ensure};
-use serde_json::{json,Value as V};
-use tokio::{io::AsyncWriteExt,time::{sleep,timeout}};
-use tedr_protocol::{endpoint::Endpoint,frame,wire};
-use tedr_core::{machines::Target,storage::Store};
-#[cfg(windows)]type Stream=tokio::net::windows::named_pipe::NamedPipeClient;
-#[cfg(unix)]type Stream=tokio::net::UnixStream;
-struct Backend{child:Child,s:Stream,seq:u64,events:Vec<V>}
-impl Drop for Backend{fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}}
-impl Backend{
-    async fn launch(dir:&Path)->Result<Self>{
-        let mut cmd=Command::new(env!("CARGO_BIN_EXE_tedr-core"));
-        #[cfg(windows)]{use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);}
-        let mut child=cmd.env("TEDR_RUST_HOME",dir).stdin(Stdio::null()).spawn()?;
-        for _ in 0..100{
+#![cfg(feature = "automation")]
+use anyhow::{Result, ensure};
+use serde_json::{Value as V, json};
+use std::{
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+use tedr_core::{machines::Target, storage::Store};
+use tedr_protocol::{endpoint::Endpoint, frame, wire};
+use tokio::{
+    io::AsyncWriteExt,
+    time::{sleep, timeout},
+};
+#[cfg(windows)]
+type Stream = tokio::net::windows::named_pipe::NamedPipeClient;
+#[cfg(unix)]
+type Stream = tokio::net::UnixStream;
+struct Backend {
+    child: Child,
+    s: Stream,
+    seq: u64,
+    events: Vec<V>,
+}
+impl Drop for Backend {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Backend {
+    async fn launch(dir: &Path) -> Result<Self> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tedr-core"));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd
+            .env("TEDR_RUST_HOME", dir)
+            .stdin(Stdio::null())
+            .spawn()?;
+        for _ in 0..100 {
             sleep(Duration::from_millis(25)).await;
-            ensure!(child.try_wait()?.is_none(),"Core exited");
-            if let Ok(b)=std::fs::read(dir.join("endpoint.json"))&&let Ok(e)=serde_json::from_slice::<Endpoint>(&b)&&e.pid==child.id(){
-                #[cfg(windows)]let s=tokio::net::windows::named_pipe::ClientOptions::new().open(&e.path);
-                #[cfg(unix)]let s=Stream::connect(&e.path).await;
-                if let Ok(mut s)=s{
-                    s.write_all(&frame(&json!({"method":"hello","token":e.token}))).await?;
-                    let mut backend=Self{child,s,seq:0,events:vec![]};let snap=backend.read().await?;
-                    assert_eq!(snap["type"],"snapshot");backend.events.push(snap);return Ok(backend);
+            ensure!(child.try_wait()?.is_none(), "Core exited");
+            if let Ok(b) = std::fs::read(dir.join("endpoint.json"))
+                && let Ok(e) = serde_json::from_slice::<Endpoint>(&b)
+                && e.pid == child.id()
+            {
+                #[cfg(windows)]
+                let s = tokio::net::windows::named_pipe::ClientOptions::new().open(&e.path);
+                #[cfg(unix)]
+                let s = Stream::connect(&e.path).await;
+                if let Ok(mut s) = s {
+                    s.write_all(&frame(&json!({"method":"hello","token":e.token})))
+                        .await?;
+                    let mut backend = Self {
+                        child,
+                        s,
+                        seq: 0,
+                        events: vec![],
+                    };
+                    let snap = backend.read().await?;
+                    assert_eq!(snap["type"], "snapshot");
+                    backend.events.push(snap);
+                    return Ok(backend);
                 }
             }
         }
-        let _=child.kill();let _=child.wait();anyhow::bail!("No IPC")
+        let _ = child.kill();
+        let _ = child.wait();
+        anyhow::bail!("No IPC")
     }
-    async fn read(&mut self)->Result<V>{let (_,_,b)=timeout(Duration::from_secs(6),wire::read_frame(&mut self.s)).await??.ok_or_else(||anyhow::anyhow!("disconnected"))?;Ok(serde_json::from_slice(&b)?)}
-    async fn send(&mut self,v:V)->Result<()>{self.s.write_all(&frame(&v)).await?;Ok(())}
-    async fn wait(&mut self,f:impl Fn(&V)->bool)->Result<V>{
-        loop{if let Some(i)=self.events.iter().position(&f){return Ok(self.events.remove(i));}let v=self.read().await?;if f(&v){return Ok(v)}self.events.push(v);}
+    async fn read(&mut self) -> Result<V> {
+        let (_, _, b) = timeout(Duration::from_secs(6), wire::read_frame(&mut self.s))
+            .await??
+            .ok_or_else(|| anyhow::anyhow!("disconnected"))?;
+        Ok(serde_json::from_slice(&b)?)
     }
-    async fn request(&mut self,method:&str,data:V)->Result<V>{self.seq+=1;let id=self.seq;self.send(json!({"method":method,"id":id,"data":data})).await?;Ok(self.wait(|v|v["id"]==id).await?["data"].take())}
-    async fn call(&mut self,mut data:V)->Result<V>{data["machineId"]=json!("local");data["requestId"]=json!(uuid::Uuid::new_v4().to_string());let r=self.request("control",data).await?;ensure!(r["ok"]==true,"failed: {r}");Ok(r)}
-    async fn watch(&mut self,id:&str,sub:u64)->Result<V>{self.send(json!({"method":"watch","sub":sub,"data":{"machineId":"local","sessionId":id}})).await?;self.wait(|v|v["sub"]==sub&&v["data"]["reset"]==true).await}
+    async fn send(&mut self, v: V) -> Result<()> {
+        self.s.write_all(&frame(&v)).await?;
+        Ok(())
+    }
+    async fn wait(&mut self, f: impl Fn(&V) -> bool) -> Result<V> {
+        loop {
+            if let Some(i) = self.events.iter().position(&f) {
+                return Ok(self.events.remove(i));
+            }
+            let v = self.read().await?;
+            if f(&v) {
+                return Ok(v);
+            }
+            self.events.push(v);
+        }
+    }
+    async fn request(&mut self, method: &str, data: V) -> Result<V> {
+        self.seq += 1;
+        let id = self.seq;
+        self.send(json!({"method":method,"id":id,"data":data}))
+            .await?;
+        Ok(self.wait(|v| v["id"] == id).await?["data"].take())
+    }
+    async fn call(&mut self, mut data: V) -> Result<V> {
+        data["machineId"] = json!("local");
+        data["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+        let r = self.request("control", data).await?;
+        ensure!(r["ok"] == true, "failed: {r}");
+        Ok(r)
+    }
+    async fn watch(&mut self, id: &str, sub: u64) -> Result<V> {
+        self.send(json!({"method":"watch","sub":sub,"data":{"machineId":"local","sessionId":id}}))
+            .await?;
+        self.wait(|v| v["sub"] == sub && v["data"]["reset"] == true)
+            .await
+    }
 }
-fn entries(v:&V)->&[V]{v["data"]["entries"].as_array().map(Vec::as_slice).unwrap_or_default()}
-fn has(v:&V,sub:u64,word:&str)->bool{v["sub"]==sub&&entries(v).iter().any(|e|e["text"].as_str().is_some_and(|t|t.contains(word)))}
+fn entries(v: &V) -> &[V] {
+    v["data"]["entries"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+fn has(v: &V, sub: u64, word: &str) -> bool {
+    v["sub"] == sub
+        && entries(v)
+            .iter()
+            .any(|e| e["text"].as_str().is_some_and(|t| t.contains(word)))
+}
 
 #[tokio::test]
 async fn cursor_cli_resume_and_codex_writer_conflict() -> Result<()> {
@@ -49,40 +135,75 @@ async fn cursor_cli_resume_and_codex_writer_conflict() -> Result<()> {
     let cursor = format!("local:cursor:{native}");
     let blocked = "local:codex:occupied";
     let db = Store::open(root)?;
-    for (agent, id, key) in [("cursor", native.as_str(), cursor.as_str()), ("codex", "occupied", blocked)] {
+    for (agent, id, key) in [
+        ("cursor", native.as_str(), cursor.as_str()),
+        ("codex", "occupied", blocked),
+    ] {
         let record = json!({"cwd":root,"agent":agent,"native":id,"cli":agent=="cursor"});
-        db.put("sessions", key, &tedr_core::runtime::fresh(&record)).await?;
+        db.put("sessions", key, &tedr_core::runtime::fresh(&record))
+            .await?;
     }
     drop(db);
     let mut b = Backend::launch(root).await?;
-    b.request("drafts",json!(["local",blocked,"未发送"])).await?;
-    ensure!(b.call(json!({"type":"check","sessionId":blocked})).await.is_err());
-    b.wait(|v| v["sessions"][0]["id"]==blocked && v["sessions"][0]["writeState"]=="occupied").await?;
-    ensure!(b.call(json!({"type":"send","sessionId":blocked,"text":"未发送"})).await.is_err());
-    ensure!(entries(&b.watch(blocked,1).await?).is_empty());
-    assert_eq!(b.request("drafts",V::Null).await?[0][2],"未发送");
-    b.watch(&cursor,2).await?;
+    b.request("drafts", json!(["local", blocked, "未发送"]))
+        .await?;
+    ensure!(
+        b.call(json!({"type":"check","sessionId":blocked}))
+            .await
+            .is_err()
+    );
+    b.wait(|v| v["sessions"][0]["id"] == blocked && v["sessions"][0]["writeState"] == "occupied")
+        .await?;
+    ensure!(
+        b.call(json!({"type":"send","sessionId":blocked,"text":"未发送"}))
+            .await
+            .is_err()
+    );
+    ensure!(entries(&b.watch(blocked, 1).await?).is_empty());
+    assert_eq!(b.request("drafts", V::Null).await?[0][2], "未发送");
+    b.watch(&cursor, 2).await?;
     b.call(json!({"type":"check","sessionId":cursor})).await?;
-    ensure!(b.call(json!({"type":"send","sessionId":cursor,"text":"reject"})).await.is_err());
-    ensure!(!has(&b.watch(&cursor,3).await?,3,"reject"));
+    ensure!(
+        b.call(json!({"type":"send","sessionId":cursor,"text":"reject"}))
+            .await
+            .is_err()
+    );
+    ensure!(!has(&b.watch(&cursor, 3).await?, 3, "reject"));
     for msg in ["第一轮", "第二轮"] {
-        b.call(json!({"type":"send","sessionId":cursor,"text":msg})).await?;
-        b.wait(|v|has(v,2,&format!("{native}:{msg}"))).await?;
+        b.call(json!({"type":"send","sessionId":cursor,"text":msg}))
+            .await?;
+        b.wait(|v| has(v, 2, &format!("{native}:{msg}"))).await?;
     }
     Ok(())
 }
 
 #[tokio::test]
-#[ignore="requires isolated LAN test hosts and the Linux automation binary"]
-async fn lan()->Result<()>{
-    let dir=tempfile::tempdir()?;let root=dir.path();
-    let run=uuid::Uuid::new_v4().simple().to_string();
+#[ignore = "requires isolated LAN test hosts and the Linux automation binary"]
+async fn lan() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let run = uuid::Uuid::new_v4().simple().to_string();
     // This ignored test runs alone in its own process; no endpoint uses the production home.
-    unsafe{std::env::set_var("TEDR_TEST_RUN",&run);}
-    let targets=[Target{id:"ubuntu26".into(),alias:"ubuntu26".into(),address:"192.168.5.121".parse()?},Target{id:"5.180".into(),alias:"180ubuntu".into(),address:"192.168.5.180".parse()?}];
+    unsafe {
+        std::env::set_var("TEDR_TEST_RUN", &run);
+    }
+    let targets = [
+        Target {
+            id: "ubuntu26".into(),
+            alias: "ubuntu26".into(),
+            address: "192.168.5.121".parse()?,
+        },
+        Target {
+            id: "5.180".into(),
+            alias: "180ubuntu".into(),
+            address: "192.168.5.180".parse()?,
+        },
+    ];
     eprintln!("isolated LAN run: {run}");
-    let db=Store::open(root)?;
-    for t in &targets{db.put("machines",&t.id,&serde_json::to_value(t)?).await?;}
+    let db = Store::open(root)?;
+    for t in &targets {
+        db.put("machines", &t.id, &serde_json::to_value(t)?).await?;
+    }
     drop(db);
     let result=async{
         let mut b=Backend::launch(root).await?;
@@ -128,6 +249,8 @@ async fn lan()->Result<()>{
             use sha2::{Digest,Sha256};
             for size in [1,10]{
                 let expected=format!("{:x}",Sha256::digest(vec![72;size<<20]));
+                let mut rounds=Vec::new();
+                for _ in 0..10 {
                 let start=Instant::now();
                 ensure!(b.request("begin",json!({"machineId":machine,"name":"test.bin","size":size<<20})).await?==true);
                 let packet=wire::encode(1,wire::DATA,&vec![72;32768]);
@@ -135,7 +258,9 @@ async fn lan()->Result<()>{
                 let receipt=b.request("commit",V::Null).await?;let ms=start.elapsed().as_secs_f64()*1000.;
                 ensure!(receipt.as_str().is_some_and(|s|s.starts_with(&path)),"attachment not on target");
                 let hash=b.request("control",json!({"machineId":machine,"type":"digest","path":receipt})).await?;
-                ensure!(hash==expected,"digest mismatch");uploads.push(ms);
+                ensure!(hash==expected,"digest mismatch");rounds.push(ms);
+                }
+                uploads.push(rounds);
             }
             let record=json!({"machine":machine,"idle":idle,"loaded":loaded,"after1s":after,"spawnUs":metrics["spawnUs"],"initUs":metrics["initUs"],"pingUs":ping,"responseUs":timings,"uploadsMs":uploads});
             eprintln!("{record}");samples.push(record);
@@ -144,63 +269,120 @@ async fn lan()->Result<()>{
         std::fs::write(output.join("lan.json"),serde_json::to_vec_pretty(&samples)?)?;
         Ok::<_,anyhow::Error>(())
     }.await;
-    let cleanup=tokio::join!(targets[0].cleanup_test(),targets[1].cleanup_test());
-    cleanup.0?;cleanup.1?;result
+    let cleanup = tokio::join!(targets[0].cleanup_test(), targets[1].cleanup_test());
+    cleanup.0?;
+    cleanup.1?;
+    result
 }
 
-#[tokio::test]async fn native_sessions_and_restart()->Result<()>{
-    let dir=tempfile::tempdir()?;let root=dir.path();let mut b=Backend::launch(root).await?;
-    let add=json!({"type":"project","op":"add","cwd":root,"name":"测试"});b.call(add.clone()).await?;b.call(add).await?;
-    let mut sessions=vec![];
-    for (i,(agent,model)) in [("codex","fixture"),("pi","fixture/deepseek-test"),("cursor","fixture")].into_iter().enumerate(){
-        let sub=i as u64+1;
-        b.call(json!({"type":"models","provider":agent,"cwd":root})).await?;
-        b.wait(|v|v["catalogs"].as_array().is_some_and(|rows|rows.iter().any(|r|r["agent"]==agent&&r["models"][0]["id"]==model))).await?;
-        b.call(json!({"type":"models","provider":agent,"model":model})).await?;
-        let start=Instant::now();let reply=b.call(json!({"type":"run","argv":[agent,"--model",model,"你好"],"cwd":root})).await?;
-        let id=reply["sessionId"].as_str().unwrap().to_owned();eprintln!("{agent} created {:?}",start.elapsed());
-        let first=b.watch(&id,sub).await?;
-        if !has(&first,sub,"模拟回复"){b.wait(|v|has(v,sub,"模拟回复")).await?;}
+#[tokio::test]
+async fn native_sessions_and_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut b = Backend::launch(root).await?;
+    let add = json!({"type":"project","op":"add","cwd":root,"name":"测试"});
+    b.call(add.clone()).await?;
+    b.call(add).await?;
+    let mut sessions = vec![];
+    for (i, (agent, model)) in [
+        ("codex", "fixture"),
+        ("pi", "fixture/deepseek-test"),
+        ("cursor", "fixture"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sub = i as u64 + 1;
+        b.call(json!({"type":"models","provider":agent,"cwd":root}))
+            .await?;
+        b.wait(|v| {
+            v["catalogs"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r["agent"] == agent && r["models"][0]["id"] == model)
+            })
+        })
+        .await?;
+        b.call(json!({"type":"models","provider":agent,"model":model}))
+            .await?;
+        let start = Instant::now();
+        let reply = b
+            .call(json!({"type":"run","argv":[agent,"--model",model,"你好"],"cwd":root}))
+            .await?;
+        let id = reply["sessionId"].as_str().unwrap().to_owned();
+        eprintln!("{agent} created {:?}", start.elapsed());
+        let first = b.watch(&id, sub).await?;
+        if !has(&first, sub, "模拟回复") {
+            b.wait(|v| has(v, sub, "模拟回复")).await?;
+        }
         let refused=b.request("control",json!({"type":"send","machineId":"local","sessionId":id,"requestId":"rejected-message","text":"reject"})).await?;
-        ensure!(refused["ok"]==false && refused["error"]=="rejected","{agent} rejection: {refused}");
-        ensure!(!has(&b.watch(&id,sub+100).await?,sub+100,"reject"));
-        if agent!="cursor"{b.call(json!({"type":"setting","op":"set_thinking","value":"high","sessionId":id})).await?;}
-        for n in 0..3{let msg=format!("中文对话 {n}");b.call(json!({"type":"send","text":msg,"sessionId":id})).await?;
-            b.wait(|v|has(v,sub,&format!("模拟回复 42：{msg}"))).await?;}
-        if agent=="codex"{
-            b.call(json!({"type":"send","text":"hold","sessionId":id})).await?;
-            let queued=b.call(json!({"type":"send","text":"queued","sessionId":id})).await?;assert_eq!(queued["delivery"],"queued");
+        ensure!(
+            refused["ok"] == false && refused["error"] == "rejected",
+            "{agent} rejection: {refused}"
+        );
+        ensure!(!has(&b.watch(&id, sub + 100).await?, sub + 100, "reject"));
+        if agent != "cursor" {
+            b.call(json!({"type":"setting","op":"set_thinking","value":"high","sessionId":id}))
+                .await?;
+        }
+        for n in 0..3 {
+            let msg = format!("中文对话 {n}");
+            b.call(json!({"type":"send","text":msg,"sessionId":id}))
+                .await?;
+            b.wait(|v| has(v, sub, &format!("模拟回复 42：{msg}")))
+                .await?;
+        }
+        if agent == "codex" {
+            b.call(json!({"type":"send","text":"hold","sessionId":id}))
+                .await?;
+            let queued = b
+                .call(json!({"type":"send","text":"queued","sessionId":id}))
+                .await?;
+            assert_eq!(queued["delivery"], "queued");
             b.call(json!({"type":"interrupt","sessionId":id})).await?;
-            b.wait(|v|v["sessions"][0]["actions"][0][0]=="resume").await?;
-            b.call(json!({"type":"choose","choice":"resume","sessionId":id})).await?;
-            b.wait(|v|has(v,sub,"模拟回复 42：queued")).await?;
-            b.call(json!({"type":"send","text":"approval","sessionId":id})).await?;
-            let ask=b.wait(|v|v["sessions"][0]["status"]=="blocked").await?;
+            b.wait(|v| v["sessions"][0]["actions"][0][0] == "resume")
+                .await?;
+            b.call(json!({"type":"choose","choice":"resume","sessionId":id}))
+                .await?;
+            b.wait(|v| has(v, sub, "模拟回复 42：queued")).await?;
+            b.call(json!({"type":"send","text":"approval","sessionId":id}))
+                .await?;
+            let ask = b.wait(|v| v["sessions"][0]["status"] == "blocked").await?;
             b.call(json!({"type":"choose","choice":ask["sessions"][0]["actions"][1][0],"sessionId":id})).await?;
-            b.call(json!({"type":"send","text":"question","sessionId":id})).await?;
-            let questions=b.wait(|v|v["sessions"][0]["questionnaire"]["questions"][2]["id"]=="note").await?;
-            let token=&questions["sessions"][0]["questionnaire"]["id"];
-            let mut answer=json!({"type":"answer","sessionId":id,"askId":token,"answers":{"q":["main"],"tests":["单元","窗口"],"note":["本地验证"]}});
-            answer["answers"]["extra"]=json!(["unexpected"]);
+            b.call(json!({"type":"send","text":"question","sessionId":id}))
+                .await?;
+            let questions = b
+                .wait(|v| v["sessions"][0]["questionnaire"]["questions"][2]["id"] == "note")
+                .await?;
+            let token = &questions["sessions"][0]["questionnaire"]["id"];
+            let mut answer = json!({"type":"answer","sessionId":id,"askId":token,"answers":{"q":["main"],"tests":["单元","窗口"],"note":["本地验证"]}});
+            answer["answers"]["extra"] = json!(["unexpected"]);
             ensure!(b.call(answer.clone()).await.is_err());
             answer["answers"].as_object_mut().unwrap().remove("extra");
             b.call(answer.clone()).await?;
-            b.wait(|v|has(v,sub,"已收到三项回答")).await?;
+            b.wait(|v| has(v, sub, "已收到三项回答")).await?;
             ensure!(b.call(answer).await.is_err());
-            b.call(json!({"type":"send","text":"rich","sessionId":id})).await?;
-            b.wait(|v|entries(v).iter().any(|e|e["kind"]=="diff")).await?;
+            b.call(json!({"type":"send","text":"rich","sessionId":id}))
+                .await?;
+            b.wait(|v| entries(v).iter().any(|e| e["kind"] == "diff"))
+                .await?;
         }
         sessions.push(id);
     }
-    b.request("drafts",json!(["local",sessions[0],"草稿"])).await?;
-    sleep(Duration::from_millis(100)).await;drop(b);let mut b=Backend::launch(root).await?;
-    assert_eq!(b.events[0]["projects"].as_array().unwrap().len(),1);
-    assert_eq!(b.request("drafts",V::Null).await?[0][2],"草稿");
-    for (i,id) in sessions.iter().enumerate(){let sub=10+i as u64;
-        eprintln!("resume {}",id.split(':').nth(1).unwrap());
-        assert!(has(&b.watch(id,sub).await?,sub,"中文对话 2"));
+    b.request("drafts", json!(["local", sessions[0], "草稿"]))
+        .await?;
+    sleep(Duration::from_millis(100)).await;
+    drop(b);
+    let mut b = Backend::launch(root).await?;
+    assert_eq!(b.events[0]["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(b.request("drafts", V::Null).await?[0][2], "草稿");
+    for (i, id) in sessions.iter().enumerate() {
+        let sub = 10 + i as u64;
+        eprintln!("resume {}", id.split(':').nth(1).unwrap());
+        assert!(has(&b.watch(id, sub).await?, sub, "中文对话 2"));
         b.call(json!({"type":"check","sessionId":id})).await?;
-        b.call(json!({"type":"send","sessionId":id,"text":"重启"})).await?;
-        b.wait(|v|has(v,sub,"模拟回复 42：重启")).await?;
-    }Ok(())
+        b.call(json!({"type":"send","sessionId":id,"text":"重启"}))
+            .await?;
+        b.wait(|v| has(v, sub, "模拟回复 42：重启")).await?;
+    }
+    Ok(())
 }

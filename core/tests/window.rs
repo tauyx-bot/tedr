@@ -140,6 +140,7 @@ fn hidden_gpui() -> Result<()> {
         w.click("new-session")?;
         w.click("agent-trigger")?;
         w.click(&format!("agent-{agent}"))?;
+        w.wait(|t|node(t,"agent-trigger").is_some_and(|n|n["text"].as_str().is_some_and(|label|label.eq_ignore_ascii_case(agent))) && node(t,"agent-pi").is_none())?;
         w.click("model-trigger")?;
         w.wait(|t| node(t, "model-option:0").is_some())?;
         w.shot(&format!("models-{agent}"))?;
