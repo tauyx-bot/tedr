@@ -127,8 +127,10 @@ impl Desk {
         let summary = matches!(r.kind.as_ref(),"process"|"tools");
         let diff = r.kind.as_ref() == "diff";
         let plan = matches!(r.kind.as_ref(), "user" | "plan");
+        let failure = r.kind.as_ref()=="error";
         use tedr_protocol::timeline::ToolClass;
         let (symbol, label) = match ToolClass::of(&r.title) {
+            _ if failure => (IconName::FileText, if r.expanded {"收起详情"} else {"查看详情"}.into()),
             _ if plan && r.expanded => (IconName::FileText, "收起计划".into()),
             _ if plan => (IconName::FileText, r.title.to_string()),
             _ if summary => (IconName::Terminal, r.title.to_string()),
@@ -178,7 +180,7 @@ impl Desk {
                     .when(r.failed && !summary, |v| v.text_color(rgb(0xba3434)))
                     .child(label.clone()),
             );
-        if !summary && !plan && r.kind.as_ref()!="thinking" {
+        if !summary && !plan && !failure && r.kind.as_ref()!="thinking" {
             let detail = chat_list::rows::file_name(&r.body).unwrap_or_else(|| {
                 if diff {
                     r.title.to_string()

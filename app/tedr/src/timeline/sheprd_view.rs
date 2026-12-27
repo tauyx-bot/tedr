@@ -244,6 +244,9 @@ impl Desk {
             .line_height(px(font * 1.6));
         let mut visible = row.body.clone();
         let disclosure = row.disclosure();
+        if k=="error" && disclosure && row.first {
+            body=body.child(gpui_component::alert::Alert::error(("failure",id),row.title.clone()));
+        }
         if matches!(k,"process"|"tools") || (disclosure && row.first) {
             body = body.child(self.disclosure(row, cx));
             if !row.expanded || matches!(k,"process"|"tools") {
@@ -254,10 +257,10 @@ impl Desk {
             use tedr_protocol::timeline::ContentBlock;
             let blocks=chat.data.content(row);
             // Sheprd chat/view/entries/previews.rs: one action per original, not per display chunk.
-            let copy_bar=if matches!(k,"tool"|"result"|"diff"|"approval_diff") && (index==0 || chat.data.rows[index-1].id!=row.id || chat.data.rows[index-1].kind!=row.kind) {
+            let copy_bar=if (matches!(k,"tool"|"result"|"diff"|"approval_diff") || (k=="error" && disclosure)) && (index==0 || chat.data.rows[index-1].id!=row.id || chat.data.rows[index-1].kind!=row.kind) {
                 let target=row.id.clone();
                 let key=format!("copy-tool:{target}");
-                let label=match k {"tool"=>"复制调用", "result"=>"复制输出",_=>"复制补丁"};
+                let label=match k {"tool"=>"复制调用", "result"=>"复制输出", "error"=>"复制错误详情",_=>"复制补丁"};
                 let action=self.chat_action(key.clone(),gpui_kit_assets::IconName::Copy,label,24.,cx,move |desk,_,cx| {
                     let Some(chat)=&desk.chat else {return};
                     if let Some(r)=chat.data.rows.iter().find(|r|r.id==target) {
@@ -271,7 +274,7 @@ impl Desk {
                 Some(bar.flex_none().child(action))
             } else {None};
             match k {
-                "error" => body=body.child(gpui_component::alert::Alert::error(("failure",id),row.body.clone())),
+                "error" if !disclosure => body=body.child(gpui_component::alert::Alert::error(("failure",id),row.body.clone())),
                 "resource" => {
                     for block in blocks {
                         if let ContentBlock::Resource{name,uri}=block {
@@ -335,7 +338,7 @@ impl Desk {
                     }
                     body = body.child(scope.plain(row.body.clone()));
                 }
-                "tool" | "result" => {
+                "tool" | "result" | "error" => {
                     body = body.child(
                         div()
                             .flex().items_start().gap_2()

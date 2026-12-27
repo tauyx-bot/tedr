@@ -47,7 +47,7 @@ pub(super) struct Row {
 impl Row {
     pub(super) fn disclosure(&self) -> bool {
         match self.kind.as_ref() {
-            "user" => !self.title.is_empty(),
+            "user" | "error" => !self.title.is_empty(),
             "thinking" => !self.nested,
             "plan" | "tool" | "result" | "diff" => true,
             _ => false,
@@ -105,7 +105,7 @@ fn update_blocks(entry: &Entry, previous: &mut Vec<SharedString>) {
         return;
     }
     if entry.kind != "assistant" {
-        *previous = blocks(&entry.text);
+        *previous = blocks(entry.failure_parts().map_or(entry.text.as_str(), |(_,details)|details));
         return;
     }
     // Revisit the last open block; a later line can turn it into a table or heading.
@@ -409,11 +409,13 @@ impl Transcript {
         let m = &self.messages[message];
         let e = &m.entry;
         let expanded = linked || self.expanded.contains(&e.id) || nested && e.kind == "thinking";
-        let fold = matches!(e.kind.as_str(), "thinking" | "tool" | "result" | "diff");
+        let failure = e.failure_parts().map(|(title,_)|title);
+        let fold = failure.is_some() || e.tool_activity() || e.kind == "thinking";
         let name = e.name.as_deref().unwrap_or("");
         let plan = e.implementation_plan().map(|heading| format!("计划 · {heading}"));
         let title: SharedString = match e.kind.as_str() {
             "user" => plan.as_deref().unwrap_or(""),
+            "error" => failure.as_deref().unwrap_or(""),
             "plan" => e.text.lines().next().and_then(|s| s.trim().strip_prefix("# "))
                 .map_or("计划", |heading| heading),
             "thinking" => "思考过程",

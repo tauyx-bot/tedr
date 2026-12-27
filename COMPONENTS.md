@@ -11,7 +11,7 @@
 | 正文、表格、代码、补丁、图片 | Message/Bubble、Sheprd 文档、代码框、Diff、图片预览 | 成熟库已覆盖：已有展示；生成图片导入另计 |
 | 计划步骤 | gpui-component 1.1.0 ListItem，沿用既有计划展开操作 | 成熟库已覆盖：只读状态列表 |
 | 资源 | Link 或不可执行的 ListItem | 成熟库已覆盖：HTTP(S) 和只读名称 |
-| 整轮失败、未知消息 | Alert::error、Alert::warning。未知帧不直接输出 | 成熟库已覆盖：简短提示；详细日志未完成 |
+| 整轮失败、未知消息 | Alert::error、Alert::warning。沿用现有 disclosure、Sheprd 详情和复制按钮，未知帧不直接输出 | 成熟库已覆盖：简短原因、默认收起的多行诊断及完整原文复制，见 structured_activity_rows |
 | 思考、命令、读写、搜索、MCP、子任务 | Zeron 分组、Sheprd 详情 | 未完成：缺参数分类、可点击来源和后台任务独立状态 |
 | 审批、提问、撤回、危险动作 | 既有输入接管、标准表单、Windows prompt | 未完成：逐项上游交互对照 |
 | 模型、目录、侧栏 | gpui-component 1.1.0 Slider、Popover、SearchableVec、PopupMenu；保留现有分组布局 | 强度滑块已验证动态档位、拖动提交、方向键预览、Enter 确认和 Esc 取消；侧栏完整组件对照未完成 |

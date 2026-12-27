@@ -74,6 +74,28 @@ fn unsupported_frame_is_never_a_selection_source(){
     assert_eq!(transcript.rows[0].body.as_ref(),"暂不支持此消息类型");
 }
 #[test]
+fn failure_details_are_virtualized_only_after_disclosure() {
+    let full=format!("编译失败\n{}结束", "诊断行\n".repeat(900));
+    let mut b=batch(&full);
+    b.entries[0].kind="error".into();
+    let mut t=Transcript::default();
+    t.apply(b);
+    assert_eq!(t.rows.len(),1);
+    assert!(t.rows[0].collapsed());
+    assert_eq!(t.rows[0].title.as_ref(),"编译失败");
+    let id=t.rows[0].id.clone();
+    let key=t.rows[0].key;
+    t.toggle(&id);
+    assert!(t.rows.len()>1);
+    assert_eq!(t.text(&t.rows[0]),full);
+    let details=t.rows.iter().map(|r|r.body.as_ref()).collect::<String>();
+    assert_eq!(format!("{}\n{details}",t.rows[0].title),full);
+    t.toggle(&id);
+    assert_eq!(t.rows.len(),1);
+    assert_eq!(t.rows[0].key,key);
+}
+
+#[test]
 fn visible_commentary_is_copyable(){
     let mut b=batch("用户追加前的答复");
     b.entries[0].turn.phase=tedr_protocol::timeline::MessagePhase::Commentary;

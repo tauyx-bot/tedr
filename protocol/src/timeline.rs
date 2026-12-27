@@ -102,6 +102,20 @@ pub enum StepState {
 }
 
 impl Entry {
+    /// Keep the original text intact for copy; display the first line only once.
+    pub fn failure_parts(&self) -> Option<(String, &str)> {
+        if self.kind != "error" {return None;}
+        let text = self.text.trim();
+        let first = text.lines().next()?;
+        let mut chars = first.chars();
+        let mut summary: String = chars.by_ref().take(120).collect();
+        if chars.next().is_some() {
+            summary.push('…');
+            return Some((summary,text));
+        }
+        let details = text[first.len()..].trim_start_matches(['\r','\n']);
+        (!details.is_empty()).then_some((summary,details))
+    }
     pub fn implementation_plan(&self) -> Option<&str> {
         if self.kind != "user" {
             return None;

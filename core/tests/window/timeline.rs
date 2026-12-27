@@ -135,7 +135,7 @@ fn seed(root: &Path) -> Result<()> {
         let typed=fresh(&json!({"agent":"cursor","native":"typed","title":"结构化消息","cwd":root,"updatedAt":1}));
         let typed_id=typed["id"].as_str().unwrap();
         db.put("sessions",typed_id,&typed).await?;
-        let mut activities=vec![row(1,"user","检查项目并整理结果"),row(2,"plan","计划步骤"),row(3,"resource","项目文档"),row(4,"error","远端连接中断，已保留现有结果。"),row(5,"unknown-test","DO_NOT_RENDER_RAW_FRAME")];
+        let mut activities=vec![row(1,"user","检查项目并整理结果"),row(2,"plan","计划步骤"),row(3,"resource","项目文档"),row(4,"error","远端连接中断，已保留现有结果。\n连接超时：等待远端响应 30 秒。"),row(5,"unknown-test","DO_NOT_RENDER_RAW_FRAME")];
         for r in &mut activities { r["turn"]=json!({"id":"typed","status":"failed"}); }
         activities[1]["blocks"]=json!([{"type":"plan_step","state":"completed","title":"读取项目配置"},{"type":"plan_step","state":"in_progress","title":"检查依赖"},{"type":"plan_step","state":"pending","title":"整理结果"}]);
         activities[2]["blocks"]=json!([{"type":"resource","uri":"https://example.org/","name":"项目文档"}]);
@@ -394,8 +394,17 @@ fn structured_activity_rows()->Result<()>{run(|w,_|{
     w.click("toggle:row-2")?;
     let tree=w.wait(|t|find_text(t,"暂不支持此消息类型").is_some() && find_text(t,"远端连接中断").is_some())?;
     ensure!(find_text(&tree,"DO_NOT_RENDER_RAW_FRAME").is_none());
+    ensure!(find_text(&tree,"连接超时").is_none());
+    ensure!(node(&tree,"copy-tool:row-4").is_none());
     pause(350);
     w.shot("structured-activities")?;
+    w.click("toggle:row-4")?;
+    let tree=w.wait(|t|find_text(t,"连接超时").is_some())?;
+    ensure!(visible(&tree).filter(|n|n["id"]=="copy-tool:row-4").count()==1);
+    pause(250);
+    w.shot("failure-details")?;
+    w.click("toggle:row-4")?;
+    w.wait(|t|find_text(t,"连接超时").is_none())?;
     Ok(())
 })}
 #[test]
