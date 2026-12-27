@@ -41,19 +41,19 @@ impl Live{
         self.ask=Some(json!({"method":m,"id":id,"params":p,"token":token,"choices":options}));self.row["status"]=json!("blocked");self.publish(core);
         self.record(core,json!({"id":format!("ask:{token}"),"kind":kind,"text":if title.is_empty(){"需要确认".to_string()}else{title}}),None).await
     }
-    pub(super) async fn answer(&mut self,core:&Core,r:&V)->Result<()>{
+    pub(super) async fn answer(&mut self,core:&Core,answer:Option<(&str,&std::collections::BTreeMap<String,Vec<String>>)>,selected:Option<&str>)->Result<()>{
         let ask=self.ask.as_ref().ok_or_else(||anyhow!("请求已结束"))?;
         let a=self.agent.as_ref().ok_or_else(||anyhow!("连接不可用"))?;
         let p=&ask["params"];let id=&ask["id"];let method=text(&ask["method"]);
-        let answers=&r["answers"];
-        let choice=if r["type"]=="answer"{
-            ensure!(r["askId"]==ask["token"]&&self.row["questionnaire"].is_object(),"问题已失效");
+        let answers=&json!(answer.map(|(_,values)|values));
+        let choice=if let Some((ask_id,_))=answer{
+            ensure!(ask["token"]==ask_id&&self.row["questionnaire"].is_object(),"问题已失效");
             ensure!(answers.as_object().is_some_and(|a|a.len()==items(&self.row["questionnaire"]["questions"]).len()),"回答数量错误");
             for q in items(&self.row["questionnaire"]["questions"]){
                 let v=items(&answers[text(&q["id"])]);ensure!(!v.is_empty()&&(q["multiSelect"]==true||v.len()==1)&&v.iter().all(|x|!text(x).trim().is_empty()&&(q["allowOther"]==true||items(&q["options"]).contains(x))),"回答无效");
             }""
         }else{
-            let i=items(&self.row["actions"]).iter().position(|v|v[0]==r["choice"]).ok_or_else(||anyhow!("选项已失效"))?;
+            let i=items(&self.row["actions"]).iter().position(|v|v[0].as_str()==selected).ok_or_else(||anyhow!("选项已失效"))?;
             text(&ask["choices"][i][0])
         };
         let reply=match method{

@@ -1,6 +1,14 @@
 use super::*;
 use std::path::PathBuf;
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct Request {
+    pub machine_id: MachineId,
+    pub session_id: Option<SessionId>,
+    pub request_id: Option<RequestId>,
+    #[serde(flatten)] pub action: Action,
+}
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "lowercase",
@@ -13,19 +21,22 @@ pub enum Action {
     Queue {queue_id:String,op:String},
     Answer {ask_id:String,answers:std::collections::BTreeMap<String,Vec<String>>},
     Models { provider:String,model:Option<String>,thinking:Option<String>,cwd:Option<String> },
-    Choose { choice:String, value:String },
+    Choose { choice:String, #[serde(default)] value:String },
     Run {
         thinking:Option<String>,
+        #[serde(default)]
         images: Vec<(PathBuf,String)>,
         argv: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
     },
     Send {
+        #[serde(default)]
         images: Vec<(PathBuf,String)>,
         text: String,
     },
     Interrupt {
+        #[serde(default)]
         confirm_unknown: bool,
     },
     Put {
@@ -116,10 +127,7 @@ fn decode(v: &Value) -> Reply {
             });
             return rx;
         }
-        let mut data = json!(action);
-        data["machineId"] = json!(machine);
-        data["sessionId"] = json!(session);
-        data["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+        let data = json!(Request {machine_id: MachineId(machine.to_owned()),session_id:session.map(|v|SessionId(v.into())),request_id:Some(RequestId(uuid::Uuid::new_v4().to_string())),action});
         thread::spawn(move || {
             let _ = tx.send(
                 call("control", data)

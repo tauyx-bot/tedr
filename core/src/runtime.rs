@@ -1,3 +1,5 @@
+mod projects;
+use tedr_protocol::control::{Action,Request};
 use crate::{history,providers::{Agent,items,text},storage::Store,sessions::Live};
 use anyhow::{Result,bail,ensure};
 use std::{collections::{HashMap,HashSet},path::{Path,PathBuf},sync::{Arc,RwLock},time::{SystemTime,UNIX_EPOCH,Duration}};
@@ -12,7 +14,7 @@ pub fn fresh(record:&V)->V{
     json!({"machineId":"local","id":id,"agent":agent,"title":text(&record["title"]),"cwd":text(&record["cwd"]),"updatedAt":record["updatedAt"],"status":"idle","writeState":"checking","writeReason":"","capabilities":["timeline"],"actions":[],"settings":record["settings"].as_object().cloned().unwrap_or_default(),"native":record["native"],"path":record["path"],"cli":record["cli"]})
 }
 #[derive(Default)]struct Book{
-    projects:Vec<V>,sessions:HashMap<String,V>,catalogs:HashMap<String,V>,
+    projects:Vec<tedr_protocol::drafts::Project>,sessions:HashMap<String,V>,catalogs:HashMap<String,V>,
     live:HashMap<String,Arc<Mutex<Live>>>,readers:HashMap<String,usize>,probes:HashSet<String>,
 }
 pub struct Core{
@@ -23,7 +25,7 @@ pub struct Core{
 impl Core{
     pub async fn start(root:PathBuf,home:PathBuf)->Result<Arc<Self>>{
         let db=Store::open(&root)?;let mut book=Book::default();
-        book.projects=items(&db.get("desktop","projects").await?).to_vec();
+        let projects=db.get("desktop","projects").await?;if !projects.is_null(){book.projects=serde_json::from_value(projects)?;}
         for row in db.list("sessions").await?{book.sessions.insert(text(&row["id"]).into(),fresh(&row));}
         for mut row in db.list("catalogs").await?{
             let agent=text(&row["agent"]).to_owned();row["refreshing"]=json!(false);row["stale"]=json!(now().saturating_sub(row["verified"].as_u64().unwrap_or_default())>=21600000);
@@ -126,69 +128,44 @@ impl Core{
             let _=this.update_catalog(&agent,row).await;this.state.write().unwrap().probes.remove(&agent);
         });
     }
-    pub async fn project(&self,r:&V)->Result<V>{
-        let _guard=self.project_lock.lock().await;let op=text(&r["op"]);let machine=text(&r["machineId"]);
-        let raw=text(&r["cwd"]).trim();ensure!(!raw.is_empty(),"请选择目录");
-        let path=if machine=="local"&&op=="add"{
-            ensure!(tokio::fs::metadata(raw).await?.is_dir(),"目录不可用");
-            tokio::fs::canonicalize(raw).await?.to_string_lossy().trim_start_matches(r"\\?\").to_string()
-        }else{raw.to_string()};
-        if op=="browse"{
-            let mut dirs=tokio::fs::read_dir(&path).await?;let mut paths=vec![];
-            while let Some(e)=dirs.next_entry().await?{if e.file_type().await?.is_dir(){paths.push(e.path());}}
-            paths.sort();return Ok(json!({"ok":true,"type":"directories","paths":paths}));
-        }
-        let mut projects=self.state.read().unwrap().projects.clone();
-        let pos=projects.iter().position(|p|p["machine"]==machine&&(p["path"]==path||machine=="local"&&cfg!(windows)&&text(&p["path"]).eq_ignore_ascii_case(&path)));
-        let mut actual=path.clone();
-        if let Some(i)=pos{
-            actual=text(&projects[i]["path"]).into();
-            if op=="remove"{projects.remove(i);}else if op=="add"{projects[i]["collapsed"]=json!(false);}else{
-                for (k,dst) in [("pinned","favorite"),("collapsed","collapsed"),("name","name")]{if !r[k].is_null(){projects[i][dst]=r[k].clone();}}
-            }
-        }else{
-            ensure!(op=="add","找不到项目");let name=text(&r["name"]).trim();
-            let name=if name.is_empty(){path.trim_end_matches(['/','\\']).rsplit(['/','\\']).next().unwrap_or(&path)}else{name};
-            projects.push(json!({"machine":machine,"path":path,"name":name,"favorite":false,"collapsed":false}));
-        }
-        self.db.put("desktop","projects",&json!(projects)).await?;self.state.write().unwrap().projects=projects.clone();
-        self.publish(json!({"type":"patch","sessions":[],"projects":projects}));Ok(json!({"ok":true,"type":"project","path":actual}))
-    }
     pub async fn control(self:&Arc<Self>,r:V)->Result<V>{
-        let op=text(&r["type"]);let model=text(&r["model"]);
-        let machine=text(&r["machineId"]);
-        if machine!="local"{
-            if op!="project"{return self.fleet.link(machine)?.control(r).await;}
-            if matches!(text(&r["op"]),"add"|"browse"){
-                let mut request=r.clone();request["op"]=json!("browse");
-                let result=self.fleet.link(machine)?.control(request).await?;
-                if result["ok"]!=true||r["op"]=="browse"{return Ok(result);}
+        #[cfg(feature="automation")]
+        if matches!(text(&r["type"]),"stats"|"probe"|"digest"){
+            let machine=text(&r["machineId"]);
+            if machine!="local"{return self.fleet.link(machine)?.control(r).await;}
+            match text(&r["type"]){
+                "stats"=>return Ok(crate::metrics::stats()?),
+                "probe"=>return Ok(json!({"ok":true})),
+                _=>{
+                    use sha2::{Digest,Sha256};
+                    let file=PathBuf::from(text(&r["path"]));ensure!(file.parent()==Some(self.root.join("attachments").as_path()));
+                    let bytes=tokio::fs::read(file).await?;return Ok(json!(format!("{:x}",Sha256::digest(bytes))))
+                }
             }
         }
-        match op{
-            "project"=>self.project(&r).await,
-            #[cfg(feature="automation")]
-            "stats"=>Ok(crate::metrics::stats()?),
-            #[cfg(feature="automation")]
-            "probe"=>Ok(json!({"ok":true})),
-            #[cfg(feature="automation")]
-            "digest"=>{
-                use sha2::{Digest,Sha256};
-                let file=PathBuf::from(text(&r["path"]));ensure!(file.parent()==Some(self.root.join("attachments").as_path()));
-                let bytes=tokio::fs::read(file).await?;Ok(json!(format!("{:x}",Sha256::digest(bytes))))
-            },
-            "models"=>{
-                let agent=text(&r["provider"]);ensure!(AGENTS.contains(&agent));
-                if model.is_empty(){self.probe(agent,text(&r["cwd"]),None);}else{
-                    ensure!(items(&self.catalog(agent)["models"]).iter().any(|m|m["id"]==model),"模型不可用");
-                    if r["thinking"].is_string(){ensure!(items(&self.levels(agent,model)).contains(&r["thinking"]),"无效推理等级");}
-                    self.remember(agent,model,r["thinking"].as_str(),true).await?;
+        let request:Request=serde_json::from_value(r)?;
+        let machine=request.machine_id.0.as_str();
+        if machine!="local" {
+            if let Action::Project{op,cwd,..}=&request.action {
+                if matches!(op.as_str(),"add"|"browse") {
+                    let result=self.fleet.link(machine)?.control(json!({"type":"project","op":"browse","cwd":cwd})).await?;
+                    if result["ok"]!=true||op=="browse"{return Ok(result);}
                 }
+            }else{return self.fleet.link(machine)?.control(json!(request)).await;}
+        }
+        match request.action {
+            action@Action::Project{..}=>self.project(machine,action).await,
+            Action::Models{provider,model,thinking,cwd}=>{
+                let agent=provider.as_str();ensure!(AGENTS.contains(&agent));
+                if let Some(model)=model.filter(|m|!m.is_empty()){
+                    ensure!(items(&self.catalog(agent)["models"]).iter().any(|m|m["id"]==model),"模型不可用");
+                    if let Some(level)=&thinking{ensure!(items(&self.levels(agent,&model)).iter().any(|v|v==level),"无效推理等级");}
+                    self.remember(agent,&model,thinking.as_deref(),true).await?;
+                }else{self.probe(agent,cwd.as_deref().unwrap_or_default(),None);}
                 Ok(json!({"ok":true,"type":"models"}))
             },
-            "run"=>Live::create(self,r).await,
-            "send"|"setting"|"choose"|"answer"|"interrupt"|"queue"|"check"=>Live::dispatch(self,r).await,
-            _=>bail!("不支持的操作")
+            Action::Run{argv,cwd,thinking,images}=>Live::create(self,argv,cwd.unwrap_or_default(),thinking,images,request.request_id).await,
+            action=>Live::dispatch(self,request.session_id.ok_or_else(||anyhow::anyhow!("缺少会话 ID"))?,request.request_id,action).await,
         }
     }
 }

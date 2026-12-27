@@ -1,4 +1,6 @@
 pub mod control;
+mod types;
+pub use types::*;
 #[path="../vendor/herdr/wire.rs"]
 pub mod wire;
 pub mod timeline;

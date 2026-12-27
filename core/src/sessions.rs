@@ -1,3 +1,14 @@
+use tedr_protocol::{control::Action,RequestId,SessionId,DeliveryState};
+type Images=Vec<(PathBuf,String)>;
+#[derive(Clone)]
+struct Submission {id:String,text:String,images:Images}
+impl Submission {
+    fn new(request:Option<RequestId>,text:String,images:Images)->Result<Self>{
+        let id=request.ok_or_else(||anyhow!("缺少请求 ID"))?.0;
+        ensure!(!id.is_empty(),"缺少请求 ID");
+        Ok(Self{id,text,images})
+    }
+}
 use crate::{runtime::{Core,now,fresh,AGENTS},providers::{Agent,text,items},history};
 use serde_json::{json,Value as V};
 use anyhow::{ensure,bail,Result,anyhow};
@@ -9,7 +20,7 @@ mod events;
 
 pub struct Live{
     row:V,agent:Option<Agent>,generation:u64,last:Instant,
-    queue:VecDeque<V>,sent:HashSet<String>,partial:HashMap<String,V>,
+    queue:VecDeque<Submission>,sent:HashSet<String>,partial:HashMap<String,V>,
     ask:Option<V>,turn:String,stopped:bool,
     cli:Option<Pipe>,streamed:bool,
 }
@@ -33,8 +44,8 @@ impl Live{
         self.row["settings"]["confirmed"]=json!(writable);
         core.patch(&self.row);
     }
-    fn delivery(&self,core:&Core,r:&V,state:&str){
-        core.publish(json!({"type":"delivery","machineId":"local","sessionId":self.id(),"requestId":r["requestId"],"delivery":state,"preview":text(&r["text"]).chars().take(96).collect::<String>()}));
+    fn delivery(&self,core:&Core,r:&Submission,state:DeliveryState){
+        core.publish(json!({"type":"delivery","machineId":"local","sessionId":self.id(),"requestId":r.id,"delivery":state,"preview":r.text.chars().take(96).collect::<String>()}));
     }
     fn timeline(&self,core:&Core,entries:Vec<V>,own:Option<&str>){
         core.publish(json!({"type":"entry","sessionId":self.id(),"data":{"reset":false,"entries":entries,"ownTurn":own,"stale":false}}));
@@ -94,32 +105,32 @@ impl Live{
             let entries=tokio::task::spawn_blocking(move||history::preview(&path)).await??;core.db.upsert(id,entries).await?;
         }Ok(())
     }
-    pub async fn create(core:&Arc<Core>,mut r:V)->Result<V>{
-        let args=items(&r["argv"]);ensure!(args.len()>=4,"缺少模型或任务");
-        let kind=match text(&args[0]){"cursor-agent"=>"cursor",v=>v}.to_string();ensure!(AGENTS.contains(&kind.as_str()));
+    pub async fn create(core:&Arc<Core>,args:Vec<String>,cwd:String,thinking:Option<String>,images:Images,request:Option<RequestId>)->Result<V>{
+        ensure!(args.len()>=4,"缺少模型或任务");
+        let kind=match args[0].as_str(){"cursor-agent"=>"cursor",v=>v}.to_string();ensure!(AGENTS.contains(&kind.as_str()));
         ensure!(kind!="cursor"||cfg!(feature="automation"),"Cursor 新建需要真实验证");
-        let cwd=PathBuf::from(text(&r["cwd"]));ensure!(cwd.is_absolute()&&cwd.is_dir(),"项目目录不可用");
-        let message=text(args.last().unwrap()).to_string();ensure!(!message.trim().is_empty(),"任务不能为空");
-        let model=args[..args.len()-1].windows(2).find(|a|a[0]=="--model").map(|a|text(&a[1])).unwrap_or_default().to_string();
+        let cwd=PathBuf::from(cwd);ensure!(cwd.is_absolute()&&cwd.is_dir(),"项目目录不可用");
+        let message=args.last().unwrap().clone();ensure!(!message.trim().is_empty(),"任务不能为空");
+        let model=args[..args.len()-1].windows(2).find(|a|a[0]=="--model").map(|a|a[1].as_str()).unwrap_or_default().to_string();
         let plan=args[..args.len()-1].iter().any(|v|v=="--plan");
         ensure!(items(&core.catalog(&kind)["models"]).iter().any(|m|m["id"]==model),"请选择可用模型");
         let (mut a,events)=Agent::start(&kind,&cwd).await?;a.open(&cwd,None).await?;
         if a.settings["model"]!=model{a.set("set_model",&model).await?;}
-        if let Some(level)=r["thinking"].as_str(){a.set("set_thinking",level).await?;}
+        if let Some(level)=thinking.as_deref(){a.set("set_thinking",level).await?;}
         if plan{a.set("set_permission_mode","plan").await?;}
         let mut row=fresh(&json!({"native":a.native,"agent":kind,"cwd":cwd,"title":message.chars().take(80).collect::<String>(),"updatedAt":now(),"settings":a.settings}));
         let id=text(&row["id"]).to_string();row["writeState"]=json!("writable");
         core.patch(&row);let slot=core.slot(&id)?;let mut s=slot.lock().await;
         ensure!(s.agent.is_none(),"Agent 返回了正在使用的会话");
-        s.row=row;s.agent=Some(a);s.listen(core,&slot,events);r["text"]=json!(message);
+        s.row=row;s.agent=Some(a);s.listen(core,&slot,events);let r=Submission::new(request,message,images)?;
         s.submit(core,r).await?;
         Ok(json!({"ok":true,"type":"run","sessionId":id}))
     }
-    async fn submit(&mut self,core:&Arc<Core>,r:V)->Result<()>{
-        let id=text(&r["requestId"]);ensure!(!id.is_empty()&&!self.sent.contains(id),"消息已提交");
+    async fn submit(&mut self,core:&Arc<Core>,r:Submission)->Result<()>{
+        let id=r.id.as_str();ensure!(!id.is_empty()&&!self.sent.contains(id),"消息已提交");
         let mut paths=vec![];
-        for pair in items(&r["images"]){let p=text(&pair[1]);ensure!(PathBuf::from(p).is_file(),"附件不可用");paths.push(p.to_string());}
-        let message=text(&r["text"]);ensure!(!message.trim().is_empty()||!paths.is_empty());
+        for (_,p) in &r.images{ensure!(PathBuf::from(p).is_file(),"附件不可用");paths.push(p.to_string());}
+        let message=r.text.as_str();ensure!(!message.trim().is_empty()||!paths.is_empty());
         let result=if self.row["cli"]==true{
             let (pipe,events)=Pipe::cli(std::path::Path::new(text(&self.row["cwd"])),text(&self.row["native"]),text(&self.row["settings"]["model"]))?;
             pipe.finish_input(&format!("{}\n{}\n",message,paths.join("\n"))).await?;
@@ -134,41 +145,41 @@ impl Live{
         self.record(core,json!({"kind":"user","id":id,"text":message}),Some(id)).await?;
         self.save(core).await
     }
-    pub async fn dispatch(core:&Arc<Core>,r:V)->Result<V>{
-        let id=text(&r["sessionId"]);let op=text(&r["type"]);
-        if op=="check"{Self::restore(core,id).await?;return Ok(json!({"ok":true,"type":op}));}
-        let slot=core.slot(id)?;let mut s=slot.lock().await;
+    pub async fn dispatch(core:&Arc<Core>,id:SessionId,request:Option<RequestId>,action:Action)->Result<V>{
+        if matches!(action,Action::Check){Self::restore(core,&id.0).await?;return Ok(json!({"ok":true,"type":"check"}));}
+        let slot=core.slot(&id.0)?;let mut s=slot.lock().await;
         ensure!((s.agent.is_some()||s.row["cli"]==true)&&s.row["writeState"]=="writable","会话不可写");s.last=Instant::now();
-        match op{
-            "send"=>{
+        let op=match action{
+            Action::Send{text,images}=>{
+                let r=Submission::new(request,text,images)?;
                 ensure!(s.ask.is_none(),"请先回答当前请求");
                 if s.row["status"]=="working"{
-                    ensure!(!s.queue.iter().any(|q|q["requestId"]==r["requestId"])&&!s.sent.contains(text(&r["requestId"])),"消息已经排队");
-                    s.delivery(core,&r,"queued");s.queue.push_back(r);return Ok(json!({"ok":true,"type":"send","delivery":"queued"}));
+                    ensure!(!s.queue.iter().any(|q|q.id==r.id)&&!s.sent.contains(&r.id),"消息已经排队");
+                    s.delivery(core,&r,DeliveryState::Queued);s.queue.push_back(r);return Ok(json!({"ok":true,"type":"send","delivery":"queued"}));
                 }
                 s.submit(core,r).await?;return Ok(json!({"ok":true,"type":"send","delivery":"submitted"}));
             },
-            "interrupt"=>{s.stopped=true;if s.cli.is_some(){s.finish(core,"").await?;}else{s.agent.as_ref().ok_or_else(||anyhow!("没有正在执行的任务"))?.interrupt().await?;}},
-            "setting"=>{
-                let action=text(&r["op"]);let value=text(&r["value"]);
-                let a=s.agent.as_mut().ok_or_else(||anyhow!("此会话不能更改设置"))?;a.set(action,value).await?;s.row["settings"]=a.settings.clone();
-                if action!="set_permission_mode"{core.remember(s.kind(),text(&s.row["settings"]["model"]),s.row["settings"]["thinking"].as_str(),action=="set_model").await?;}
-                s.publish(core);s.save(core).await?;
+            Action::Interrupt{..}=>{s.stopped=true;if s.cli.is_some(){s.finish(core,"").await?;}else{s.agent.as_ref().ok_or_else(||anyhow!("没有正在执行的任务"))?.interrupt().await?;}"interrupt"},
+            Action::Setting{op,value}=>{
+                let a=s.agent.as_mut().ok_or_else(||anyhow!("此会话不能更改设置"))?;a.set(&op,&value).await?;s.row["settings"]=a.settings.clone();
+                if op!="set_permission_mode"{core.remember(s.kind(),text(&s.row["settings"]["model"]),s.row["settings"]["thinking"].as_str(),op=="set_model").await?;}
+                s.publish(core);s.save(core).await?;"setting"
             },
-            "queue"=>{
-                let i=s.queue.iter().position(|q|q["requestId"]==r["queueId"]).ok_or_else(||anyhow!("排队消息不存在"))?;
-                match text(&r["op"]){"remove"=>{let old=s.queue.remove(i).unwrap();s.delivery(core,&old,"confirmed");},"up"=>s.queue.swap(i,i.saturating_sub(1)),"down"=>{let last=s.queue.len()-1;s.queue.swap(i,(i+1).min(last));},"promote"=>{let q=s.queue.remove(i).unwrap();s.queue.push_front(q);},_=>bail!("无效队列操作")}
-                for r in &s.queue{s.delivery(core,r,"queued");}
+            Action::Queue{queue_id,op}=>{
+                let i=s.queue.iter().position(|q|q.id==queue_id).ok_or_else(||anyhow!("排队消息不存在"))?;
+                match op.as_str(){"remove"=>{let old=s.queue.remove(i).unwrap();s.delivery(core,&old,DeliveryState::Confirmed);},"up"=>s.queue.swap(i,i.saturating_sub(1)),"down"=>{let last=s.queue.len()-1;s.queue.swap(i,(i+1).min(last));},"promote"=>{let q=s.queue.remove(i).unwrap();s.queue.push_front(q);},_=>bail!("无效队列操作")}
+                for r in &s.queue{s.delivery(core,r,DeliveryState::Queued);} "queue"
             },
-            "choose" if r["choice"]=="resume"&&s.ask.is_none()=>{ensure!(s.row["status"]!="working");s.stopped=false;s.next(core).await?;},
-            "choose"|"answer"=>s.answer(core,&r).await?,
+            Action::Choose{choice,..} if choice=="resume"&&s.ask.is_none()=>{ensure!(s.row["status"]!="working");s.stopped=false;s.next(core).await?;"choose"},
+            Action::Choose{choice,..}=>{s.answer(core,None,Some(&choice)).await?;"choose"},
+            Action::Answer{ask_id,answers}=>{s.answer(core,Some((&ask_id,&answers)),None).await?;"answer"},
             _=>bail!("未知操作"),
-        }
+        };
         Ok(json!({"ok":true,"type":op}))
     }
     async fn next(&mut self,core:&Arc<Core>)->Result<()>{
         if !self.stopped&&self.ask.is_none()&&let Some(r)=self.queue.pop_front(){
-            match self.submit(core,r.clone()).await{Ok(())=>self.delivery(core,&r,"submitted"),Err(e)=>{self.delivery(core,&r,"failed");return Err(e);}}
+            match self.submit(core,r.clone()).await{Ok(())=>self.delivery(core,&r,DeliveryState::Submitted),Err(e)=>{self.delivery(core,&r,DeliveryState::Failed);return Err(e);}}
         }Ok(())
     }
 }

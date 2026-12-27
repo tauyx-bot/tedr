@@ -1,0 +1,30 @@
+use serde::{Deserialize,Serialize};
+#[derive(Debug,Clone,PartialEq,Eq,Hash,Serialize,Deserialize)]
+pub struct MachineId(pub String);
+#[derive(Debug,Clone,PartialEq,Eq,Hash,Serialize,Deserialize)]
+pub struct SessionId(pub String);
+#[derive(Debug,Clone,PartialEq,Eq,Hash,Serialize,Deserialize)]
+pub struct RequestId(pub String);
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Hash,Serialize,Deserialize)]
+#[serde(rename_all="lowercase")]
+pub enum Provider {Codex,Pi,Cursor}
+impl Provider {
+    pub fn name(self)->&'static str {match self {Self::Codex=>"codex",Self::Pi=>"pi",Self::Cursor=>"cursor"}}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize,Default)]
+#[serde(rename_all="lowercase")]
+pub enum WriteState {#[default] Checking,Writable,Occupied,Unavailable}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize,Default)]
+#[serde(rename_all="lowercase")]
+pub enum SessionStatus {#[default] Idle,Working,Blocked,Error}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="lowercase")]
+pub enum DeliveryState {Queued,Submitted,Confirmed,Unconfirmed,Failed}
+
+#[test]
+fn control_requires_a_known_action_and_its_payload(){
+    for action in ["send","unknown","run","answer"]{
+        assert!(serde_json::from_value::<crate::control::Request>(serde_json::json!({"machineId":"local","type":action})).is_err());
+    }
+}
