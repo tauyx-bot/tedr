@@ -120,24 +120,25 @@ use std::{
     sync::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver},
     },
     thread,
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
-    sync::mpsc as queue,
+    sync::{mpsc as queue,oneshot},
 };
 use tokio_util::codec::{LengthDelimitedCodec,FramedRead};
 
 enum Command {
-    Call(u64, Value, mpsc::Sender<Value>),
+    Call(u64, Value, oneshot::Sender<Value>),
     Watch(u64, Value, mpsc::Sender<Batch>),
     Frame(Value),
-    Binary(Bytes, mpsc::Sender<()>),
+    Binary(Bytes, oneshot::Sender<()>),
     Stop(u64),
 }
+static WORKER: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 static BUS: OnceLock<queue::Sender<Command>> = OnceLock::new();
 fn id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -146,8 +147,8 @@ fn id() -> u64 {
 fn send(c: Command) -> bool {
     BUS.get().is_some_and(|tx| tx.try_send(c).is_ok())
 }
-fn call(method: &str, data: Value) -> io::Result<Value> {
-    let (tx, rx) = mpsc::channel();
+async fn call(method: &str, data: Value) -> io::Result<Value> {
+    let (tx, rx) = oneshot::channel();
     let n = id();
     if !send(Command::Call(
         n,
@@ -156,8 +157,8 @@ fn call(method: &str, data: Value) -> io::Result<Value> {
     )) {
         return Err(io::ErrorKind::NotConnected.into());
     }
-    rx.recv_timeout(Duration::from_secs(30))
-        .map_err(|_| io::ErrorKind::TimedOut.into())
+    tokio::time::timeout(Duration::from_secs(30),rx).await
+        .map_err(|_| io::ErrorKind::TimedOut)?.map_err(|_|io::ErrorKind::BrokenPipe.into())
 }
 pub fn frame(v:&Value)->Vec<u8>{wire::encode(0,wire::DATA,&serde_json::to_vec(v).unwrap())}
 pub fn reader<R:AsyncRead>(r:R)->FramedRead<R,LengthDelimitedCodec>{
@@ -173,17 +174,17 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     socket: S,
     token: String,
     rx: &mut queue::Receiver<Command>,
-    events: SyncSender<Update>,
+    events: queue::Sender<Update>,
 ) -> io::Result<()> {
     let (r,mut sink)=tokio::io::split(socket);let mut input=reader(r);
     sink.write_all(&frame(&json!({"method":"hello","token":token}))).await?;
-    let mut calls = HashMap::new();
+    let mut calls:HashMap<u64,oneshot::Sender<Value>> = HashMap::new();
     let mut streams = HashMap::new();
     let mut snapshot=Snapshot::default();
     loop {
         use futures::future::{Either, select};
         let next = Box::pin(rx.recv());
-        match select(input.next(), next).await {
+        let message=tokio::select!{v=select(input.next(),next)=>v, _=tokio::time::sleep(Duration::from_secs(1)), if !calls.is_empty()=>{calls.retain(|_,tx|!tx.is_closed());continue;}};match message {
             Either::Left((Some(msg), _)) => {
                 let buf = msg?;
                 if buf.first() != Some(&0) {
@@ -192,7 +193,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 let mut v: Value = serde_json::from_slice(&buf[wire::HEADER..])?;
                 if let Some(n) = v["id"].as_u64() {
                     if let Some(tx) = calls.remove(&n) {
-                        let tx: mpsc::Sender<Value> = tx;
+                        let tx: oneshot::Sender<Value> = tx;
                         let _ = tx.send(v["data"].take());
                     }
                 } else if let Some(n) = v["sub"].as_u64() {
@@ -216,7 +217,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         Some("delivery") => Update::Delivery(serde_json::from_value(v)?),
                         _ => continue,
                     };
-                    if events.send(update).is_err() {
+                    if events.send(update).await.is_err() {
                         return Ok(());
                     }
                 }
@@ -229,7 +230,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         continue;
                     }
                     Command::Call(n, v, tx) => {
-                        calls.insert(n, tx);
+                        if tx.is_closed(){continue;} calls.insert(n, tx);
                         v
                     }
                     Command::Watch(n, v, tx) => {
@@ -249,16 +250,17 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     }
 }
 pub mod endpoint;
-pub fn connect()->Receiver<Update>{
-    let (tx,events)=mpsc::sync_channel(32);
+pub fn connect()->queue::Receiver<Update>{
+    let (tx,events)=queue::channel(32);
     let (bus,mut rx)=queue::channel(256);assert!(BUS.set(bus).is_ok());
+    let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    WORKER.set(rt.handle().clone()).expect("only one desktop client");
     thread::spawn(move||{
-        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move{
             loop{
                 let result=endpoint::open().await;
                 if let Ok((sock,token))=result {let _=session(sock,token,&mut rx,tx.clone()).await;}
-                if tx.send(Update::Disconnected).is_err(){break;}
+                if tx.send(Update::Disconnected).await.is_err(){break;}
                 while rx.try_recv().is_ok(){}
                 tokio::time::sleep(Duration::from_millis(600)).await;
             }

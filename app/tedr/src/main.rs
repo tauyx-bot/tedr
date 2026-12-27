@@ -16,7 +16,7 @@ use drafts::{Key as DraftKey, Restore};
 use gpui::*;
 use multiline_input::{Changed, FontConfig, MultilineInput, Theme};
 use state::{Link, State};
-use std::{collections::HashMap, sync::mpsc::TryRecvError, time::Duration};
+use std::{collections::HashMap, time::Duration};
 use tedr_protocol::drafts::Drafts;
 use tedr_protocol::{Session, Snapshot, Update};
 use tedr_theme::{self as ui, Palette};
@@ -202,24 +202,11 @@ impl Desk {
             State::new(tedr_protocol::demo(), Link::Demo)
         } else {
             // connect starts the protocol's own socket worker. Never wait on the UI thread.
-            let rx = tedr_protocol::connect();
+            let mut rx = tedr_protocol::connect();
             cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(40))
-                        .await;
-                    let mut batch = Vec::new();
-                    let mut closed = false;
-                    for _ in 0..8 {
-                        match rx.try_recv() {
-                            Ok(u) => batch.push(u),
-                            Err(TryRecvError::Empty) => break,
-                            Err(TryRecvError::Disconnected) => {
-                                closed = true;
-                                break;
-                            }
-                        }
-                    }
+                    let mut batch = Vec::with_capacity(8);
+                    let closed = rx.recv_many(&mut batch, 8).await == 0;
                     if (!batch.is_empty() || closed)
                         && this
                             .update(cx, |desk, cx| {

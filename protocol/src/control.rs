@@ -87,57 +87,50 @@ fn decode(v: &Value) -> Reply {
     }
 }
 
-    fn upload(machine: &str, path: &std::path::Path) -> io::Result<Reply> {
-        use std::io::Read;
-        let mut file = std::fs::File::open(path)?;
-        let size = file.metadata()?.len();
-        if call("begin", json!({"machineId":machine,"size":size,"name":path.file_name().unwrap_or_default().to_string_lossy()}))? != true {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let result = (|| {
-            let mut chunk = [0u8; 32769];
-            chunk[0] = 1;
-            loop {
-                let len = file.read(&mut chunk[1..])?;
-                if len == 0 {
-                    break;
-                }
-                let (tx, rx) = mpsc::channel();
-                if !send(Command::Binary(Bytes::copy_from_slice(&chunk[..=len]), tx)) {
-                    return Err(io::ErrorKind::BrokenPipe.into());
-                }
-                rx.recv_timeout(Duration::from_secs(5))
-                    .map_err(|_| io::ErrorKind::TimedOut)?;
-            }
-            let digest = call("commit", Value::Null)?;
-            let hash = digest.as_str().ok_or(io::ErrorKind::InvalidData)?;
-            Ok(Reply::Uploaded(hash.into()))
-        })();
-        if result.is_err() {
-            let _ = call("abort", Value::Null);
-        }
-        result
+static UPLOAD:tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+async fn upload(machine:&str,path:&std::path::Path)->io::Result<Reply>{
+    use tokio::io::AsyncReadExt;
+    let _guard=UPLOAD.lock().await;
+    let mut file=tokio::fs::File::open(path).await?;
+    let size=file.metadata().await?.len();
+    if call("begin",json!({"machineId":machine,"size":size,"name":path.file_name().unwrap_or_default().to_string_lossy()})).await?!=true{
+        return Err(io::ErrorKind::InvalidInput.into());
     }
-    pub fn submit(machine: &str, session: Option<&str>, action: Action) -> Receiver<Reply> {
-        let (tx, rx) = mpsc::channel();
-        if let Action::Put { path } = action {
-            let machine = machine.to_owned();
-            thread::spawn(move || {
-                let _ = tx.send(upload(&machine, &path).unwrap_or(Reply::Unconfirmed));
-            });
-            return rx;
+    let result=async{
+        let mut chunk=vec![0u8;32769];
+        loop{
+            let len=file.read(&mut chunk[1..]).await?;
+            if len==0{break;}
+            let (tx,rx)=oneshot::channel();
+            if !send(Command::Binary(Bytes::copy_from_slice(&chunk[..=len]),tx)){return Err(io::ErrorKind::BrokenPipe.into());}
+            tokio::time::timeout(Duration::from_secs(5),rx).await.map_err(|_|io::ErrorKind::TimedOut)?.map_err(|_|io::ErrorKind::BrokenPipe)?;
         }
-        let data = json!(Request {machine_id: MachineId(machine.to_owned()),session_id:session.map(|v|SessionId(v.into())),request_id:Some(RequestId(uuid::Uuid::new_v4().to_string())),action});
-        thread::spawn(move || {
-            let _ = tx.send(
-                call("control", data)
-                    .map(|v| decode(&v))
-                    .unwrap_or(Reply::Unconfirmed),
-            );
-        });
-        rx
-    }
+        let v=call("commit",Value::Null).await?;
+        Ok(Reply::Uploaded(v.as_str().ok_or(io::ErrorKind::InvalidData)?.into()))
+    }.await;
+    if result.is_err(){let _=call("abort",Value::Null).await;}
+    result
+}
 
+pub type PendingReply=oneshot::Receiver<Reply>;
+pub fn submit(machine:&str,session:Option<&str>,action:Action)->PendingReply{
+    let (tx,rx)=oneshot::channel();
+    let Some(worker)=WORKER.get() else {return rx};
+    let machine=machine.to_owned();
+    let session_id=session.map(|s|SessionId(s.into()));
+    worker.spawn(async move{
+        if tx.is_closed(){return;}
+        let result=match action{
+            Action::Put{path}=>upload(&machine,&path).await,
+            action=>{
+                let request=Request{machine_id:MachineId(machine),session_id,request_id:Some(RequestId(uuid::Uuid::new_v4().to_string())),action};
+                call("control",json!(request)).await.map(|v|decode(&v))
+            }
+        };
+        let _=tx.send(result.unwrap_or(Reply::Unconfirmed));
+    });
+    rx
+}
 #[test]
 fn uncertain_delivery_is_not_a_failure_or_an_ack() {
     assert_eq!(

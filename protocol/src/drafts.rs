@@ -32,13 +32,13 @@ pub struct ReadingPosition{
 }
 
 pub struct Drafts {
-    tx: SyncSender<Row>,
+    tx: queue::Sender<Row>,
     rx: Receiver<ResultRows>,
     overflow: std::cell::Cell<bool>,
 }
 
-    fn request(channel: &str, row: Option<&Row>) -> io::Result<Vec<Row>> {
-        Ok(serde_json::from_value(call(channel, json!(row))?)?)
+    async fn request(channel: &str, row: Option<&Row>) -> io::Result<Vec<Row>> {
+        Ok(serde_json::from_value(call(channel, json!(row)).await?)?)
     }
 impl Drafts {
     pub fn open() -> Self {
@@ -66,11 +66,11 @@ impl Drafts {
         })
     }
     fn channel(channel: &'static str) -> Self {
-        let (tx, changes) = mpsc::sync_channel::<Row>(32);
-        let (events, rx) = mpsc::sync_channel(8);
-        thread::spawn(move || {
+        let (tx, mut changes) = queue::channel::<Row>(32);
+        let (events, rx) = mpsc::channel();
+        WORKER.get().expect("connect before loading drafts").spawn(async move {
             loop {
-                match request(channel, None) {
+                match request(channel, None).await {
                     Ok(rows) => {
                         if events.send(Ok(rows)).is_err() {
                             return;
@@ -81,17 +81,17 @@ impl Drafts {
                         if events.send(Err("草稿读取失败，正在重试".into())).is_err() {
                             return;
                         }
-                        thread::sleep(Duration::from_secs(2));
+                        tokio::time::sleep(Duration::from_secs(2)).await;
                     }
                 }
             }
-            while let Ok(first) = changes.recv() {
+            while let Some(first) = changes.recv().await {
                 let mut batch = std::collections::BTreeMap::new();
-                for (m, s, text) in std::iter::once(first).chain(changes.try_iter().take(31)) {
+                for (m, s, text) in std::iter::once(first).chain(std::iter::from_fn(||changes.try_recv().ok()).take(31)) {
                     batch.insert((m, s), text);
                 }
                 for ((m, s), text) in batch {
-                    if request(channel, Some(&(m, s, text))).is_err()
+                    if request(channel, Some(&(m, s, text))).await.is_err()
                         && events.send(Err("草稿未保存".into())).is_err()
                     {
                         return;

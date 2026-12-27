@@ -7,7 +7,7 @@ use gpui_component::{
 use multiline_input::{FontConfig, MultilineInput, Theme};
 use std::{
     collections::{HashMap, HashSet},
-    sync::mpsc::TryRecvError,
+
     time::Duration,
 };
 use tedr_protocol::control::{Action, Reply, submit};
@@ -406,16 +406,6 @@ impl Desk {
         .detach();
     }
 }
-async fn receive(rx: std::sync::mpsc::Receiver<Reply>, cx: &mut AsyncApp) -> Reply {
-    loop {
-        match rx.try_recv() {
-            Ok(r) => return r,
-            Err(TryRecvError::Disconnected) => return Reply::Unconfirmed,
-            Err(TryRecvError::Empty) => {
-                cx.background_executor()
-                    .timer(Duration::from_millis(25))
-                    .await
-            }
-        }
-    }
+async fn receive(rx: tedr_protocol::control::PendingReply, _: &mut AsyncApp) -> Reply {
+    rx.await.unwrap_or(Reply::Unconfirmed)
 }

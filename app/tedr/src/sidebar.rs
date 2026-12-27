@@ -825,12 +825,7 @@ impl Desk {
         self.nav.error = None;
         let rx = submit(&machine, None, action);
         cx.spawn(async move |this, cx| {
-            let reply = cx
-                .background_spawn(async move {
-                    rx.recv_timeout(Duration::from_secs(20))
-                        .unwrap_or(Reply::Unconfirmed)
-                })
-                .await;
+            let reply = rx.await.unwrap_or(Reply::Unconfirmed);
             let _ = this.update(cx, |desk, cx| {
                 if desk.state.machine.as_ref() != Some(&machine) {
                     return;
