@@ -3,6 +3,7 @@ use super::{events::Event, *};
 // Orca rpc-messages.ts: stamp, key and the per-message block set.
 #[derive(Default)]
 pub(crate) struct Messages {
+    pub(crate) custom_ordinal: usize,
     seen: std::collections::HashMap<u64, usize>,
     ordinal: usize,
     active: Option<String>,
@@ -89,12 +90,15 @@ pub(super) fn event(v: &V) -> Event {
         "agent_end" | "agent_settled" if v["willRetry"] != true => {
             Event::Settling(text(&v["error"]).into())
         }
-        "agent_start"
-        | "turn_start"
-        | "auto_retry_start"
-        | "auto_compaction_start"
-        | "compaction_start" => Event::RunResumed,
+        "agent_start" | "turn_start" | "auto_retry_start" => Event::RunResumed,
+        "auto_compaction_start" | "compaction_start" => Event::CompactionStart,
         "auto_compaction_end" | "compaction_end" => Event::CompactionDone,
+        "message_start" | "message_update" | "message_end"
+            if matches!(text(&v["message"]["role"]), "custom" | "hookMessage") => {
+            if method == "message_end" && v["message"]["display"] == true {
+                Event::Notice(crate::history::content(&v["message"]["content"]))
+            } else { Event::Ignore }
+        }
         "message_update" => {
             let x = &v["assistantMessageEvent"];
             let kind = match text(&x["type"]) {
@@ -150,12 +154,14 @@ pub(super) fn event(v: &V) -> Event {
 impl Agent {
     pub(crate) async fn pi_idle(pipe: &Pipe) -> Result<bool> {
         for attempt in 0..3 {
-            match pipe.call("pi:get_state", json!({})).await {
-                Ok(state) => {
-                    return Ok(state["isStreaming"] != true
-                        && state["isCompacting"] != true
-                        && state["pendingMessageCount"].as_u64().unwrap_or(0) == 0);
-                }
+            match pipe.call("pi:get_state", json!({})).await.and_then(|state| {
+                let streaming = state["isStreaming"].as_bool();
+                let compacting = state["isCompacting"].as_bool();
+                let pending = state.get("pendingMessageCount").map_or(Some(0), V::as_u64);
+                ensure!(streaming.is_some() && compacting.is_some() && pending.is_some(), "Pi 空闲状态无效");
+                Ok(streaming == Some(false) && compacting == Some(false) && pending == Some(0))
+            }) {
+                Ok(idle) => return Ok(idle),
                 Err(e) if attempt == 2 => return Err(e),
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             }

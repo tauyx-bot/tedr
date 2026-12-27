@@ -253,7 +253,8 @@ impl Live {
             && self.queue.is_empty()
             && now.saturating_duration_since(self.last) >= Duration::from_secs(900)
     }
-    fn listen(&mut self, core: &Arc<Core>, slot: &Arc<Slot>, mut rx: mpsc::Receiver<V>) {
+    fn listen(&mut self, core: &Arc<Core>, slot: &Arc<Slot>, mut rx: crate::process::Notifications) {
+        use crate::process::Incoming;
         self.generation += 1;
         let gen_id = self.generation;
         let core = Arc::downgrade(core);
@@ -276,7 +277,18 @@ impl Live {
                 }
                 let result = match msg {
                     None => s.tick(&core).await,
-                    Some(Some(msg)) => s.event(&core, msg).await,
+                    Some(Some(Incoming::Notification(msg))) => s.event(&core, msg).await,
+                    Some(Some(Incoming::Idle(revision, idle))) => {
+                        if revision != s.stream.revision { continue; }
+                        match idle {
+                            Ok(true) => match s.stream.settling.take() {
+                                Some(error) => s.finish(&core, &error).await,
+                                None => Ok(()),
+                            },
+                            Ok(false) => Ok(()),
+                            Err(e) => Err(e),
+                        }
+                    }
                     Some(None) => Err(AgentError::Disconnected.into()),
                 };
                 if let Err(err) = result {

@@ -13,7 +13,6 @@ pub(crate) mod orca_codex_image;
 mod orca_pi_failure;
 pub(crate) mod pi;
 use base64::Engine;
-use tokio::sync::mpsc;
 
 pub fn text(v: &V) -> &str {
     v.as_str().unwrap_or("")
@@ -37,7 +36,7 @@ pub struct Agent {
     pub resume_method: &'static str,
 }
 impl Agent {
-    pub async fn start(kind: &str, cwd: &Path) -> Result<(Self, mpsc::Receiver<V>)> {
+    pub async fn start(kind: &str, cwd: &Path) -> Result<(Self, crate::process::Notifications)> {
         let start = std::time::Instant::now();
         let (pipe, events) = Pipe::spawn(kind, cwd)?;
         let kind: Provider = kind.parse().map_err(|_| anyhow::anyhow!("未知 Agent"))?;

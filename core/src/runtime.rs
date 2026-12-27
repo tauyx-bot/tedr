@@ -42,7 +42,7 @@ struct Book {
     readers: HashMap<String, usize>,
     probes: HashSet<String>,
 }
-type ReadyAgent = (Agent, tokio::sync::mpsc::Receiver<V>);
+type ReadyAgent = (Agent, crate::process::Notifications);
 struct Warm {
     provider: String,
     cwd: PathBuf,

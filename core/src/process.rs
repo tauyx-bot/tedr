@@ -20,7 +20,13 @@ use tokio::{
 };
 
 type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<V>>>>;
+pub enum Incoming {
+    Notification(V),
+    Idle(u64, Result<bool>),
+}
+pub type Notifications = mpsc::Receiver<Incoming>;
 pub struct Pipe {
+    pub(crate) notifications: mpsc::WeakSender<Incoming>,
     replay: Option<Arc<Mutex<crate::providers::orca_acp_replay::Replay>>>,
     pub(crate) acceptance: crate::providers::cursor::Acceptance,
     input: tokio::sync::Mutex<Option<ChildStdin>>,
@@ -117,7 +123,7 @@ fn cursor_bundle(launcher: &Path) -> Option<Command> {
 }
 
 impl Pipe {
-    pub fn spawn(agent: &str, cwd: &Path) -> Result<(Self, mpsc::Receiver<V>)> {
+    pub fn spawn(agent: &str, cwd: &Path) -> Result<(Self, Notifications)> {
         let mut cmd = program(agent)?;
         cmd.current_dir(cwd)
             .stdin(Stdio::piped())
@@ -150,6 +156,7 @@ impl Pipe {
         let acceptance = crate::providers::cursor::Acceptance::default();
         let observer = acceptance.clone();
         let (tx, events) = mpsc::channel(256);
+        let notifications = tx.downgrade();
         let replay = (agent == "cursor").then(|| {
             Arc::new(Mutex::new(
                 crate::providers::orca_acp_replay::Replay::default(),
@@ -180,7 +187,7 @@ impl Pipe {
                         continue;
                     }
                 }
-                if tx.send(v).await.is_err() {
+                if tx.send(Incoming::Notification(v)).await.is_err() {
                     break;
                 }
             }
@@ -189,6 +196,7 @@ impl Pipe {
         });
         Ok((
             Self {
+                notifications,
                 replay,
                 acceptance,
                 input: Some(input).into(),

@@ -351,6 +351,29 @@ async fn slow_agents_block_neither_the_connection_nor_stop() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn pi_extension_before_idle_reply() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut b = Backend::launch(root).await?;
+    ready(&mut b, root, "pi").await?;
+    let id = create(&mut b, root, "pi", 1).await?;
+    for (n, prompt) in ["pi-note", "pi-resume"].into_iter().enumerate() {
+        say(&mut b, &id, prompt).await?;
+        idle(&mut b, &id).await?;
+        let page = b.watch(&id, 50 + n as u64).await?;
+        let all = entries(&page);
+        let start = all.iter().rposition(|e| e["text"] == prompt).unwrap();
+        let turn = &all[start..];
+        assert_eq!(turn.len(), n + 2, "{turn:?}");
+        assert_eq!(turn[1]["kind"], "notice");
+        assert_eq!(turn[1]["text"], "Indexed");
+        assert_eq!(turn[0]["turn"]["status"], "completed");
+        assert!(turn.iter().all(|e| e["turn"]["id"] == turn[0]["turn"]["id"]));
+        if n == 1 { assert_eq!(turn[2]["text"], "resumed"); }
+    }
+    Ok(())
+}
+#[tokio::test]
 async fn pi_turn_failure_survives_until_settlement() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

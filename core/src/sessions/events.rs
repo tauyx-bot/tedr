@@ -96,7 +96,7 @@ impl Live {
         self.save(core).await?;
         self.next(core).await
     }
-    fn check_idle(&mut self, core: &Arc<Core>) -> Result<()> {
+    fn check_idle(&mut self) -> Result<()> {
         if self.turn.is_empty() || self.stream.settling.is_none() {
             return Ok(());
         }
@@ -108,26 +108,11 @@ impl Live {
             .clone();
         self.stream.revision += 1;
         let revision = self.stream.revision;
-        let generation = self.generation;
-        let slot = core.slot(self.id())?;
-        let core = Arc::downgrade(core);
         tokio::spawn(async move {
             let idle = Agent::pi_idle(&pipe).await;
-            let Some(core) = core.upgrade() else { return };
-            let mut session = slot.lock().await;
-            if session.generation != generation || session.stream.revision != revision {
-                return;
-            }
-            match idle {
-                Ok(true) => {
-                    if let Some(error) = session.stream.settling.take() {
-                        if let Err(e) = session.finish(&core, &error).await {
-                            session.fail(&core, &e).await;
-                        }
-                    }
-                }
-                Ok(false) => {}
-                Err(e) => session.fail(&core, &e).await,
+            // A control response must not overtake notifications already read from stdout.
+            if let Some(tx) = pipe.notifications.upgrade() {
+                let _ = tx.send(crate::process::Incoming::Idle(revision, idle)).await;
             }
         });
         Ok(())
@@ -137,6 +122,12 @@ impl Live {
             return Ok(());
         };
         let event = Event::decode(agent, &v);
+        if self.stream.settling.is_some() && matches!(event,
+            Event::RunResumed | Event::MessageStart(_) | Event::BlockDelta { .. } |
+            Event::BlockEnd { .. } | Event::MessageEnd(_) | Event::Tool(_)) {
+            self.stream.settling = None;
+            self.stream.revision += 1;
+        }
         if !matches!(
             event,
             Event::Delta { .. } | Event::BlockDelta { .. } | Event::Ignore
@@ -187,13 +178,22 @@ impl Live {
             Event::Boundary => self.stream.open = None,
             Event::Settling(error) => {
                 self.stream.settling = Some(error);
-                self.check_idle(core)?;
+                self.check_idle()?;
             }
-            Event::RunResumed => {
+            Event::Notice(body) => {
+                if !body.trim().is_empty() {
+                    self.stream.messages.custom_ordinal += 1;
+                    let id = if self.turn.is_empty() { uuid::Uuid::new_v4().to_string() }
+                        else { format!("{}:custom:{}", self.turn, self.stream.messages.custom_ordinal) };
+                    self.record(core,json!({"id":id,"kind":"notice","text":body}),None).await?;
+                }
+            }
+            Event::RunResumed => self.stream.open = None,
+            Event::CompactionStart => {
                 self.stream.revision += 1;
                 self.stream.open = None;
             }
-            Event::CompactionDone => self.check_idle(core)?,
+            Event::CompactionDone => self.check_idle()?,
             Event::MessageStart(timestamp) => {
                 self.stream.open = None;
                 self.stream.messages.start(timestamp, self.generation);

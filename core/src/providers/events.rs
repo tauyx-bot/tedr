@@ -22,6 +22,8 @@ pub(crate) enum Event {
     Boundary,
     Settling(String),
     RunResumed,
+    Notice(String),
+    CompactionStart,
     CompactionDone,
     MessageStart(Option<u64>),
     BlockEnd {

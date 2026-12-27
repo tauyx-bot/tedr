@@ -9,6 +9,7 @@ fn emit(v: V) {
 pub fn run() -> Result<()> {
     let mut native = uuid::Uuid::new_v4().to_string();
     let mut effort = "medium".to_string();
+    let mut extension = None;
     for line in io::stdin().lock().lines() {
         let r: V = serde_json::from_str(&line?)?;
         let p = &r["params"];
@@ -65,9 +66,21 @@ pub fn run() -> Result<()> {
                 native = text(&r["sessionPath"]).into();
                 reply(json!({}));
             }
-            "get_state" => reply(
-                json!({"sessionFile":native,"model":{"provider":"fixture","id":"deepseek-test"},"thinkingLevel":effort}),
-            ),
+            "get_state" => {
+                let resume=extension.take();
+                if let Some(restart)=resume {
+                    if restart { emit(json!({"type":"agent_start"})); }
+                    for kind in ["message_start","message_end"] {
+                        emit(json!({"type":kind,"message":{"role":"custom","customType":"note","content":"Indexed","display":true,"timestamp":7}}));
+                    }
+                }
+                reply(json!({"sessionFile":native,"model":{"provider":"fixture","id":"deepseek-test"},"thinkingLevel":effort,"isStreaming":false,"isCompacting":false}));
+                if resume==Some(true) {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    emit(json!({"type":"message_end","message":{"role":"assistant","content":"resumed"}}));
+                    emit(json!({"type":"agent_settled"}));
+                }
+            }
             "session/new" | "session/load" => {
                 if let Some(id) = p["sessionId"].as_str() {
                     native = id.to_owned();
@@ -104,6 +117,12 @@ pub fn run() -> Result<()> {
                     reply(json!({"turn":{"id":uuid::Uuid::new_v4().to_string()}}));
                 } else if pi {
                     reply(json!({}));
+                }
+                if pi && matches!(msg,"pi-note"|"pi-resume") {
+                    extension=Some(msg=="pi-resume");
+                    emit(json!({"type":"agent_start"}));
+                    emit(json!({"type":"agent_settled"}));
+                    continue;
                 }
                 if pi && matches!(msg,"pi-recovered"|"pi-failed"|"pi-aborted"|"pi-error") {
                     emit(json!({"type":"agent_start"}));

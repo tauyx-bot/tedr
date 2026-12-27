@@ -1,5 +1,7 @@
 # Rust 回归入口
 
+`pi_extension_before_idle_reply`：模拟 `get_state` 返回前插入可见扩展通知，分别验证仅通知时当前轮结束、扩展启动新执行时旧响应无效且后续回答保留。对应 Orca `rpc-turns.test.ts` 的两个竞争场景。
+
 消息协调：`replay_scopes_named_channels_and_marked_followups` 验证同文、跨轮同 ID、迟到文本及隐藏帧；`late_replay_extends_native_stream_without_replacing_local_tail` 验证本地尾部保护和幂等；`rebuild_joins_exact_native_item_without_crossing_turns` 连续重建两次。`three_protocols_preserve_turns_across_restart` 包含 Codex 与 Pi 完整快照后迟到增量；`commentary_is_not_part_of_the_final_answer` 验证连续最终回答与单段降级。均为隔离测试，不代表真实模型验证。
 
 历史保护：`ancestor_prefixes_oldest_first_exclude_later_turns`、`rejects_cycles_missing_parents_and_invalid_boundaries` 覆盖三层物理前缀及异常。`broken_parent_keeps_cached_rows_then_recovers` 验证真实 IPC 只读订阅、失败时保留缓存和游标以及原地恢复。`equal_length_replacement_invalidates_cursor` 覆盖普通 JSONL 已读前缀中间等长替换；`partial_line_waits_and_corrupt_line_rejects_the_batch` 区分半行和损坏整行。`output_image_preview` 检查生成图位置、点击和 Esc。Pi 终态与外部补入、Cursor 资源与 WAL 补入见协议覆盖表。
