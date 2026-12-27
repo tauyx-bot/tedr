@@ -2,6 +2,8 @@
 
 ## Orca 轮次规则
 
+`providers/orca_acp_replay.rs` 局部适配 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/acp/history/acp-history-replay.ts` 的标记输入边界及 `src/main/acp/timeline/acp-turn-messages.ts` 的具名通道归属。限定于单次有界重放，未引入跨连接 owner 缓存或其他 Agent 的正文匹配策略。测试为本地组合样例。
+
 同一固定提交的新增适配（Lovecast Inc., MIT）：
 
 - `src/main/native-chat/transcript-history/codex/{codex-local-history,codex-rollout-history-source}.ts`、`src/main/native-chat/agent-session-journal/history-import/{journal-codex-history.test,codex-history-test-fixture}.ts` → `src/history/orca_lineage.rs`。只在同一会话根内解析物理前缀；比较首行字节代替存储首行摘要。

@@ -2,6 +2,8 @@
 
 ## 消息组件映射（Orca bab3c9a4）
 
+连续说明与最终回答的边界由 `protocol/src/timeline/fold.rs` 判定，既有 GPUI 过程入口和回答复制共用投影；不在富文本组件中再次判断 Agent 或正文。
+
 输出图片和用户附件共用 Sheprd Picture 与查看器，`ContentBlock::OutputImage` 决定归属，左侧为 Agent 输出、右侧为输入附件。没有新增图片控件。生成图内嵌预览采用上游 8 KiB 引用上限，损坏数据不进入正文。
 
 | 阅读语义 | 当前组件与交互 | 覆盖状态 |
