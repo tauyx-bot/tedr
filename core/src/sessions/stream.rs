@@ -345,7 +345,8 @@ impl Live {
         }
         let mut mark: history::Mark =
             serde_json::from_value::<Option<_>>(stored)?.unwrap_or_default();
-        mark.sent(&r.id, &r.text);
+        let turn = (self.kind() == "codex").then_some(self.stream.turn_id.as_str());
+        mark.sent(&r.id, turn, &r.text);
         core.db.put("native", self.id(), &json!(mark)).await
     }
 }

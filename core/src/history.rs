@@ -184,29 +184,31 @@ pub struct Mark {
 #[derive(Serialize, Deserialize)]
 struct Sent {
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     text: String,
 }
 impl Mark {
-    pub fn sent(&mut self, id: &str, text: &str) {
-        if self.offset==0{self.version=2;}
+    pub fn sent(&mut self, id: &str, turn: Option<&str>, text: &str) {
         self.sent.push(Sent {
             id: id.into(),
-            text: text.trim().into(),
+            turn: turn.map(str::to_owned),
+            text: if turn.is_some() { String::new() } else { text.trim().into() },
         });
-        if self.sent.len() > 256 {
-            self.sent.remove(0);
-        }
     }
     fn user(&mut self, client: Option<&str>, body: &str) {
         let body = body.trim();
         let found = self.sent.iter().position(|s| match client {
-            Some(id) => s.id == id,
+            Some(id) => s.id == id && (!self.native_turn || s.turn.as_ref().is_none_or(|t| *t == self.turn)),
+            None if self.native_turn => s.turn.as_ref() == Some(&self.turn),
+            None if s.turn.is_some() || s.text.is_empty() => false,
             // Image attachments may add their own text.
             None => s.text == body || body.lines().next() == Some(s.text.as_str()),
         });
         self.own = found.is_some();
         if let Some(i) = found {
-            self.sent.drain(..=i);
+            self.sent.remove(i);
         }
     }
 }
@@ -303,6 +305,12 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
         _=>false,
     };
     let mut mark=mark.unwrap_or_default();
+    if agent == "codex" {
+        // Legacy cursors stored prompt text without a native turn identity.
+        for sent in &mut mark.sent {
+            sent.text.clear();
+        }
+    }
     if !valid {mark=Mark{sent:std::mem::take(&mut mark.sent),..Default::default()};}
     let mut reader = Reader {
         replace: !valid,
@@ -370,7 +378,7 @@ impl Reader {
         if !self.mark.own {
             row["origin"]=json!("native");
             if !self.mark.turn.is_empty(){
-                row["turn"]=json!({"id":self.mark.turn});
+                row["turn"]["id"]=json!(self.mark.turn);
                 if row["callId"].is_string() {
                     row["id"]=json!(tedr_protocol::timeline::tool_row_id(&self.mark.turn,text(&row["id"])));
                 }
@@ -664,6 +672,45 @@ mod tests {
         )
     }
     #[test]
+    fn legacy_codex_cursor_does_not_claim_external_input_by_first_line() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("rollout.jsonl");
+        let mark = serde_json::from_value(json!({"sent":[{"id":"local","text":"same"}]}))?;
+        let row = json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":"same\nexternal"}]}});
+        fs::write(&path, format!("{row}\n"))?;
+        let news = read(&path, "codex", Some(mark))?;
+        assert_eq!(show(&news.rows), ["user:same\nexternal"]);
+        assert_eq!(news.mark.sent[0].id, "local");
+        assert!(news.mark.sent[0].text.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn codex_claims_survive_reopen_and_out_of_order_turns() -> Result<()> {
+        let mut mark = Mark::default();
+        for i in 0..257 {
+            mark.sent(&format!("c{i}"), Some(&format!("t{i}")), "重复输入");
+        }
+        let saved = serde_json::to_string(&mark)?;
+        assert!(!saved.contains("重复输入"));
+        let mut mark: Mark = serde_json::from_str(&saved)?;
+        mark.native_turn = true;
+        mark.turn = "external".into();
+        mark.user(None, "重复输入\n附件");
+        assert!(!mark.own);
+        mark.user(Some("c0"), "重复输入");
+        assert!(!mark.own);
+        for i in [256, 0] {
+            mark.turn = format!("t{i}");
+            mark.user(None, "原生包装后的输入");
+            assert!(mark.own);
+            mark.user(None, "重复输入");
+            assert!(!mark.own);
+        }
+        assert_eq!(mark.sent.len(), 255);
+        Ok(())
+    }
+    #[test]
     fn codex_record_keeps_tools_and_skips_own_turns_and_added_context() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("rollout.jsonl");
@@ -703,7 +750,7 @@ mod tests {
         assert_eq!(first.rows[1]["status"], "failed");
 
         let mut mark = first.mark;
-        mark.sent("mine", "同样的话");
+        mark.sent("mine", Some("native-turn"), "同样的话");
         let mut f = fs::File::options().append(true).open(&path)?;
         let answer = |t: &str| item(json!({"type":"AgentMessage","id":"m","content":[{"text":t}]}));
         write!(f, "{}{}", user("mine", "同样的话"), answer("tedr 已显示"))?;
@@ -858,7 +905,7 @@ mod tests {
         let news = read(&path, "cursor", None)?;
         assert_eq!(show(&news.rows), ["user:问", "tool:ls", "result:a.txt"]);
         let mut mark = news.mark;
-        mark.sent("r", "继续");
+        mark.sent("r", None, "继续");
         add(json!({"role":"user","content":"<user_query>继续\nC:/a.png</user_query>"}))?;
         add(json!({"role":"assistant","content":[{"type":"text","text":"自己的"}]}))?;
         assert!(read(&path, "cursor", Some(mark))?.rows.is_empty());

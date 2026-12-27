@@ -155,6 +155,7 @@ impl Reader {
             self.mark.segment = text(&p["id"]).into();
             self.mark.native_turn = false;
             self.mark.turn.clear();
+            self.mark.own = false;
             self.mark.journal = Journal::default();
             return;
         }
@@ -195,6 +196,7 @@ impl Reader {
         let turn = p["turn_id"].as_str().or(p["turnId"].as_str());
         if let Some(turn) = turn.filter(|s| !s.is_empty()) {
             if self.mark.turn != turn {
+                self.mark.own = false;
                 self.mark.started = None;
                 self.mark.journal = Journal::default();
             }
