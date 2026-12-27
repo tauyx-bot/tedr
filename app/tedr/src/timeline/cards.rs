@@ -127,18 +127,21 @@ impl Desk {
         let summary = matches!(r.kind.as_ref(),"process"|"tools");
         let diff = r.kind.as_ref() == "diff";
         let plan = matches!(r.kind.as_ref(), "user" | "plan");
-        let (symbol, label) = match r.title.as_ref() {
+        use tedr_protocol::timeline::ToolClass;
+        let (symbol, label) = match ToolClass::of(&r.title) {
             _ if plan && r.expanded => (IconName::FileText, "收起计划".into()),
             _ if plan => (IconName::FileText, r.title.to_string()),
-            "subagent" => (IconName::Terminal, "子任务".into()),
             _ if summary => (IconName::Terminal, r.title.to_string()),
             _ if diff => (IconName::Pencil, "修改了文件".into()),
-            "Read" | "read" => (IconName::FileText, "读取了文件".into()),
-            "Edit" | "edit" | "apply_patch" => (IconName::Pencil, "修改了文件".into()),
-            "Search" | "search" | "grep" => (IconName::Search, "搜索了".into()),
-            "Bash" | "bash" | "commandExecution" | "exec_command" | "shell" => (IconName::Terminal, "命令".into()),
-            "思考过程" => (IconName::Sparkles, r.title.to_string()),
-            _ => (IconName::Wrench, r.title.to_string()),
+            _ if r.kind.as_ref()=="thinking" => (IconName::Sparkles, r.title.to_string()),
+            ToolClass::SubAgent => (IconName::Terminal, "子任务".into()),
+            ToolClass::Read => (IconName::FileText, "读取了文件".into()),
+            ToolClass::Edit => (IconName::Pencil, "修改了文件".into()),
+            ToolClass::Search => (IconName::Search, "搜索了".into()),
+            ToolClass::Command => (IconName::Terminal, "命令".into()),
+            ToolClass::Fetch => (IconName::Search, "获取网页".into()),
+            ToolClass::Tasks => (IconName::FileText, "更新任务".into()),
+            ToolClass::Other(_) => (IconName::Wrench, r.title.to_string()),
         };
         let target = r.id.clone();
         let item =

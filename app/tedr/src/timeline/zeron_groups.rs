@@ -3,6 +3,7 @@
 use super::model::Message;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use tedr_protocol::timeline::ToolClass;
 
 pub(super) struct Group {
     pub visible: Vec<usize>,
@@ -79,23 +80,23 @@ pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>, done:bool
                 edited.insert(e.name.clone().unwrap_or_else(|| e.id.clone()));
             }
             _ if !paths.is_empty() => edited.extend(paths.into_iter().map(str::to_owned)),
-            _ => match name.to_ascii_lowercase().as_str() {
-                "exec" | "execute" | "bash" | "shell" | "exec_command" | "commandexecution" => commands += 1,
-                "write" | "edit" | "write_file" | "edit_file" | "apply_patch" | "filechange" => {
+            _ => match e.tool_class() {
+                ToolClass::Command => commands += 1,
+                ToolClass::Edit => {
                     edited.insert(
                         chat_list::rows::file_name(&e.text).unwrap_or_else(|| e.text.clone()),
                     );
                 }
-                "read" | "read_file" => reads += 1,
-                "search" | "grep" | "glob" | "websearch" | "web_search" => searches += 1,
-                "fetch" | "webfetch" | "web_fetch" => fetches += 1,
-                "todo" | "todowrite" | "update_plan" => todos += 1,
-                _ => other += 1,
+                ToolClass::Read => reads += 1,
+                ToolClass::Search => searches += 1,
+                ToolClass::Fetch => fetches += 1,
+                ToolClass::Tasks => todos += 1,
+                ToolClass::SubAgent | ToolClass::Other(_) => other += 1,
             },
         }
     }
     let mut segments = Vec::new();
-    if visible.iter().all(|&i| entry(i).name.as_deref() == Some("subagent")) {
+    if visible.iter().all(|&i| entry(i).tool_class() == ToolClass::SubAgent) {
         let label = if running.is_some() { "正在执行" } else if failed > 0 { "已结束" } else { "已完成" };
         segments.push(format!("{label} {} 个子任务", visible.len()));
         other = 0;

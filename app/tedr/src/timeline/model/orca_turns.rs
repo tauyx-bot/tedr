@@ -3,23 +3,6 @@
 use super::*;
 use tedr_protocol::timeline::{TurnStatus, visible_replies};
 
-fn tool_class(e: &Entry) -> &str {
-    match e.name.as_deref().unwrap_or("") {
-        "commandExecution" | "exec_command" | "exec" | "bash" | "Bash" | "shell" => "exec",
-        "read" | "Read" | "read_file" => "read",
-        "search" | "grep" | "glob" | "web_search" => "search",
-        "write" | "edit" | "apply_patch" | "fileChange" => "edit",
-        name => name,
-    }
-}
-fn work(e: &Entry) -> bool {
-    matches!(e.kind.as_str(), "thinking" | "tool" | "result" | "diff")
-        || (e.kind == "plan" && e.status.as_deref() != Some("removed"))
-}
-fn tools(e: &Entry) -> bool {
-    matches!(e.kind.as_str(), "tool" | "result" | "diff")
-}
-
 impl Transcript {
     pub fn process(&mut self, key: &str) {
         if self.groups.remove(key) || self.auto_open.remove(key) {
@@ -90,7 +73,7 @@ impl Transcript {
             let boundary = answer.unwrap_or(end);
             let foldable = |i: usize| {
                 let e = entry(i);
-                work(e) || (e.kind == "assistant" && !replies.contains(&(i - start)))
+                e.process_activity() || (e.kind == "assistant" && !replies.contains(&(i - start)))
             };
             let process = (first..end).find(|&i| foldable(i));
             let key = format!("turn:{}", if native.is_empty() { &head.id } else { native });
@@ -157,12 +140,12 @@ impl Transcript {
                         i += 1;
                         continue;
                     }
-                    if tools(entry(i)) {
+                    if entry(i).tool_activity() {
                         let begin = i;
                         let mut class = None;
-                        while i < end && tools(entry(i)) {
+                        while i < end && entry(i).tool_activity() {
                             if entry(i).kind == "tool" {
-                                let next = tool_class(entry(i));
+                                let next = entry(i).tool_class();
                                 if class.is_some_and(|c| c != next) {
                                     break;
                                 }

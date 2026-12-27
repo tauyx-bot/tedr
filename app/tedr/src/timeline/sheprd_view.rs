@@ -24,7 +24,7 @@ impl Desk {
         let mut jobs = Vec::new();
         for row in data.rows[top..].iter().take(88).chain(data.rows[top.saturating_sub(8)..top].iter().rev()) {
             if !matches!(row.kind.as_ref(), "assistant" | "user" | "plan")
-                || (matches!(row.kind.as_ref(), "user" | "plan") && !row.title.is_empty() && !row.expanded)
+                || row.collapsed()
                 || !row.body.contains([
                     '#', '*', '_', '`', '|', '~', '$', '\\', '[', '>', '\n', '-', '+', '.', ')',
                 ])
@@ -243,8 +243,7 @@ impl Desk {
             .text_size(px(font))
             .line_height(px(font * 1.6));
         let mut visible = row.body.clone();
-        let disclosure =
-            (k == "user" && !row.title.is_empty()) || matches!(k, "plan" | "tool" | "result" | "diff") || (k == "thinking" && !row.nested);
+        let disclosure = row.disclosure();
         if matches!(k,"process"|"tools") || (disclosure && row.first) {
             body = body.child(self.disclosure(row, cx));
             if !row.expanded || matches!(k,"process"|"tools") {

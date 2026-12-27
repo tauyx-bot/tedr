@@ -10,7 +10,7 @@ impl Chat {
     pub(super) fn sync_from(&mut self,rich:&Cache,first:usize) {
         self.reading.sync(first,self.data.rows[first..].iter().map(|r| {
             let kind = r.kind.as_ref();
-            let hidden = !r.expanded && ((kind == "user" && !r.title.is_empty()) || matches!(kind, "plan" | "thinking" | "tool" | "result" | "diff"));
+            let hidden = r.collapsed();
             let text = if hidden || kind == "image" {
                 ""
             } else {

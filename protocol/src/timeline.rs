@@ -6,6 +6,36 @@ pub use fold::visible_replies;
 pub fn tool_row_id(turn: &str, local: &str) -> String {
     format!("activity:{}:{turn}:{local}", turn.len())
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolClass<'a> {
+    Command,
+    Read,
+    Search,
+    Edit,
+    Fetch,
+    Tasks,
+    SubAgent,
+    Other(&'a str),
+}
+impl<'a> ToolClass<'a> {
+    pub fn of(name: &'a str) -> Self {
+        match name.to_ascii_lowercase().as_str() {
+            "exec" | "execute" | "bash" | "shell" | "commandexecution" | "exec_command" => {
+                Self::Command
+            }
+            "read" | "read_file" => Self::Read,
+            "search" | "grep" | "glob" | "websearch" | "web_search" => Self::Search,
+            "write" | "edit" | "write_file" | "edit_file" | "apply_patch" | "filechange" => {
+                Self::Edit
+            }
+            "fetch" | "webfetch" | "web_fetch" => Self::Fetch,
+            "todo" | "todowrite" | "update_plan" => Self::Tasks,
+            "subagent" => Self::SubAgent,
+            _ => Self::Other(name),
+        }
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum MessagePhase {
@@ -72,6 +102,32 @@ pub enum StepState {
 }
 
 impl Entry {
+    pub fn implementation_plan(&self) -> Option<&str> {
+        if self.kind != "user" {
+            return None;
+        }
+        let mut lines = self.text.trim_start().lines();
+        if lines.next()?.trim() != "PLEASE IMPLEMENT THIS PLAN:" {
+            return None;
+        }
+        let heading = lines
+            .find(|s| !s.trim().is_empty())?
+            .trim()
+            .trim_start_matches('#')
+            .trim();
+        (!heading.is_empty()).then_some(heading)
+    }
+    pub fn tool_class(&self) -> ToolClass<'_> {
+        ToolClass::of(self.name.as_deref().unwrap_or(""))
+    }
+    pub fn tool_activity(&self) -> bool {
+        matches!(self.kind.as_str(), "tool" | "result" | "diff")
+    }
+    pub fn process_activity(&self) -> bool {
+        self.tool_activity()
+            || self.kind == "thinking"
+            || (self.kind == "plan" && self.status.as_deref() != Some("removed"))
+    }
     /// Only an explicitly settled snapshot can shorten a streamed reply.
     pub fn reconcile_replay(&self, previous: &Self) -> Option<Self> {
         if self.id != previous.id

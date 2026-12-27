@@ -44,6 +44,20 @@ pub(super) struct Row {
     pub expanded: bool,
 }
 
+impl Row {
+    pub(super) fn disclosure(&self) -> bool {
+        match self.kind.as_ref() {
+            "user" => !self.title.is_empty(),
+            "thinking" => !self.nested,
+            "plan" | "tool" | "result" | "diff" => true,
+            _ => false,
+        }
+    }
+    pub(super) fn collapsed(&self) -> bool {
+        !self.expanded && self.disclosure()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Transcript {
     pub generation: u64,
@@ -188,7 +202,7 @@ impl Transcript {
                 self.process(&key);
             }
         }
-        if self.rows.iter().any(|r|r.message==index && !r.expanded && matches!(r.kind.as_ref(),"tool"|"plan"|"result"|"diff"|"thinking"|"user")) && self.expanded.insert(id.into()) {self.prepare(false);}
+        if self.rows.iter().any(|r|r.message==index && r.collapsed()) && self.expanded.insert(id.into()) {self.prepare(false);}
         if let Some(i)=self.rows.iter().position(|r|r.message==index).or_else(||self.rows.iter().position(|r|r.message>=index)) {
             self.feed.list.scroll_to(gpui::ListOffset{item_ix:i,offset_in_item:gpui::px(0.)});
             return true;
@@ -397,12 +411,7 @@ impl Transcript {
         let expanded = linked || self.expanded.contains(&e.id) || nested && e.kind == "thinking";
         let fold = matches!(e.kind.as_str(), "thinking" | "tool" | "result" | "diff");
         let name = e.name.as_deref().unwrap_or("");
-        let plan = (e.kind == "user").then(|| {
-            let mut lines = e.text.trim_start().lines();
-            if lines.next()?.trim() != "PLEASE IMPLEMENT THIS PLAN:" { return None; }
-            let heading = lines.find(|s| !s.trim().is_empty())?.trim().trim_start_matches('#').trim();
-            (!heading.is_empty()).then(|| format!("计划 · {heading}"))
-        }).flatten();
+        let plan = e.implementation_plan().map(|heading| format!("计划 · {heading}"));
         let title: SharedString = match e.kind.as_str() {
             "user" => plan.as_deref().unwrap_or(""),
             "plan" => e.text.lines().next().and_then(|s| s.trim().strip_prefix("# "))
