@@ -74,7 +74,6 @@ impl Live {
             },
         )
         .await?;
-        self.turn.clear();
         self.waiting.clear();
         self.clear_ask();
         self.last = Instant::now();
@@ -92,6 +91,7 @@ impl Live {
             )
             .await?;
         }
+        self.turn.clear();
         self.publish(core);
         self.save(core).await?;
         self.next(core).await

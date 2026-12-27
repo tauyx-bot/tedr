@@ -192,6 +192,17 @@ impl Event {
     }
 }
 #[test]
+fn codex_terminal_status_without_diagnostic() {
+    for status in ["failed", "completed", "interrupted"] {
+        let frame = json!({"method":"turn/completed","params":{"turn":{"id":"t","status":status}}});
+        let Event::Completed { interrupted, error } = codex::event(&frame, "thread", "t") else {
+            panic!("missing completion: {status}");
+        };
+        assert_eq!(interrupted, status == "interrupted");
+        assert_eq!(error.is_empty(), status != "failed");
+    }
+}
+#[test]
 fn foreign_session_and_previous_turn_are_ignored() {
     let event =
         json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"old"}}});

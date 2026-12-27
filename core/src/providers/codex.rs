@@ -19,7 +19,11 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
         }
         "turn/completed" => Event::Completed {
             interrupted: p["turn"]["status"] == "interrupted",
-            error: text(&p["turn"]["error"]["message"]).into(),
+            error: match text(&p["turn"]["error"]["message"]) {
+                message if !message.trim().is_empty() => message.into(),
+                _ if p["turn"]["status"] == "failed" => "Codex 请求失败".into(),
+                _ => String::new(),
+            },
         },
         "thread/tokenUsage/updated" => {
             let u = &p["tokenUsage"];
