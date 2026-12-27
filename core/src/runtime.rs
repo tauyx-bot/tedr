@@ -39,8 +39,7 @@ impl Core{
         let weak=Arc::downgrade(&core);
         tokio::spawn(async move{loop{
             tokio::time::sleep(Duration::from_secs(30)).await;let Some(core)=weak.upgrade()else{break};
-            let live=core.state.read().unwrap().live.clone();
-            for (key,slot) in live {if !core.reading(&key)&&let Ok(mut s)=slot.try_lock(){s.expire(&core).await;}}
+            core.reap(std::time::Instant::now());
         }});
         Ok(core)
     }
@@ -67,7 +66,37 @@ impl Core{
     pub fn snapshot(&self)->V{
         let b=self.state.read().unwrap();self.fleet.merge(json!({"type":"snapshot","machines":[{"id":"local","name":"本机","online":true}],"sessions":b.sessions.values().collect::<Vec<_>>(),"projects":b.projects,"catalogs":b.catalogs.values().collect::<Vec<_>>()}))
     }
-    pub fn mark_reader(&self,id:&str,add:bool){let mut b=self.state.write().unwrap();let n=b.readers.entry(id.into()).or_default();if add{*n+=1}else{*n=n.saturating_sub(1)}}
+    pub fn mark_reader(&self,id:&str,add:bool){
+        let mut b=self.state.write().unwrap();
+        if add{*b.readers.entry(id.into()).or_default()+=1;}
+        else if let Some(n)=b.readers.get_mut(id){
+            *n-=1;
+            if *n==0{
+                b.readers.remove(id);
+                if let Some(slot)=b.live.get(id) && let Ok(mut s)=slot.try_lock(){s.touch();}
+            }
+        }
+    }
+    fn reap(&self,now:std::time::Instant){
+        let mut expired=Vec::new();
+        let mut release=Vec::new();
+        {
+            let mut book=self.state.write().unwrap();
+            let Book{live,readers,sessions,..}=&mut *book;
+            live.retain(|id,slot|{
+                // A cloned slot may be between lookup and lock acquisition.
+                if readers.contains_key(id)||Arc::strong_count(slot)!=1{return true;}
+                let Ok(mut session)=slot.try_lock() else{return true};
+                if !session.can_expire(now){return true;}
+                session.invalidate();
+                release.push(slot.clone());
+                if let Some(row)=sessions.get_mut(id){*row=fresh(row);expired.push(row.clone());}
+                false
+            });
+        }
+        drop(release);
+        if !expired.is_empty(){self.publish(json!({"type":"patch","sessions":expired}));}
+    }
     pub fn reading(&self,id:&str)->bool{self.state.read().unwrap().readers.get(id).is_some_and(|n|*n>0)}
     pub fn slot(&self,id:&str)->Result<Arc<Mutex<Live>>>{
         let mut b=self.state.write().unwrap();let row=b.sessions.get(id).ok_or_else(||anyhow::anyhow!("会话不存在"))?.clone();
@@ -167,5 +196,37 @@ impl Core{
             Action::Run{argv,cwd,thinking,images}=>Live::create(self,argv,cwd.unwrap_or_default(),thinking,images,request.request_id).await,
             action=>Live::dispatch(self,request.session_id.ok_or_else(||anyhow::anyhow!("缺少会话 ID"))?,request.request_id,action).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    #[tokio::test]
+    async fn idle_reaping_releases_index_and_preserves_readers()->Result<()>{
+        let dir=tempfile::tempdir()?;
+        let core=Core::start(dir.path().into(),dir.path().into()).await?;
+        let id="local:codex:old";
+        let mut record=json!({"agent":"codex","native":"old","updatedAt":1,"title":"first"});
+        core.index(vec![record.clone()]).await;
+        let slot=core.slot(id)?;
+        let now=std::time::Instant::now();
+        let later=now+Duration::from_secs(901);
+        core.reap(later);
+        assert!(core.state.read().unwrap().live.contains_key(id));
+        drop(slot);
+        core.mark_reader(id,true);
+        core.reap(later);
+        assert!(core.state.read().unwrap().live.contains_key(id));
+        core.mark_reader(id,false);
+        core.reap(now+Duration::from_secs(899));
+        assert!(core.state.read().unwrap().live.contains_key(id));
+        core.reap(later);
+        assert!(core.state.read().unwrap().live.is_empty());
+        assert!(core.state.read().unwrap().readers.is_empty());
+        record["updatedAt"]=json!(2);record["title"]=json!("updated");
+        core.index(vec![record]).await;
+        assert_eq!(core.snapshot()["sessions"][0]["title"],"updated");
+        Ok(())
     }
 }

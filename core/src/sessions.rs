@@ -61,10 +61,11 @@ impl Live{
         self.cli=None;
         self.row["status"]=json!("error");self.agent=None;self.generation+=1;self.clear_ask();self.publish(core);
     }
-    pub async fn expire(&mut self,core:&Core){
-        if self.agent.is_some()&&self.row["status"]!="working"&&self.ask.is_none()&&self.queue.is_empty()&&self.last.elapsed()>=Duration::from_secs(900){
-            self.agent=None;self.generation+=1;self.row["writeState"]=json!("checking");self.publish(core);
-        }
+    pub(crate) fn touch(&mut self){self.last=Instant::now();}
+    pub(crate) fn invalidate(&mut self){self.generation+=1;}
+    pub(crate) fn can_expire(&self,now:Instant)->bool{
+        self.cli.is_none() && self.row["status"]!="working" && self.ask.is_none()
+            && self.queue.is_empty() && now.saturating_duration_since(self.last)>=Duration::from_secs(900)
     }
     fn listen(&mut self,core:&Arc<Core>,slot:&Arc<Mutex<Live>>,mut rx:mpsc::Receiver<V>){
         self.generation+=1;let gen_id=self.generation;
