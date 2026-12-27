@@ -7,18 +7,21 @@ use gpui_component::{
 use multiline_input::{FontConfig, MultilineInput, Theme};
 use std::{
     collections::{HashMap, HashSet},
-
     time::Duration,
 };
 use tedr_protocol::control::{Action, Reply, submit};
+mod approval;
 mod attachments;
 mod composer;
+mod editor;
 mod launch;
 mod menus;
 mod questions;
+mod queue;
 mod sheprd_composer;
 #[cfg(test)]
 mod tests;
+mod toolbar;
 mod view;
 mod zeron_chips;
 mod zeron_wizard;
@@ -257,11 +260,10 @@ impl Desk {
     pub(crate) fn resend(&mut self, text: String, cx: &mut Context<Self>) {
         if self.is_home()
             || text.trim().is_empty()
-            || self
-                .state
-                .current
-                .as_ref()
-                .is_none_or(|s| s.write_state != tedr_protocol::WriteState::Writable || !s.capabilities.iter().any(|v|v=="send"))
+            || self.state.current.as_ref().is_none_or(|s| {
+                s.write_state != tedr_protocol::WriteState::Writable
+                    || !s.capabilities.iter().any(|v| v == "send")
+            })
         {
             return;
         }
