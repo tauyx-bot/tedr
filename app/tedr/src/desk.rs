@@ -24,6 +24,8 @@ impl Desk {
                                     desk.state.apply(Update::Disconnected);
                                 }
                                 desk.sync(cx);
+                                #[cfg(all(windows,not(feature="automation")))]
+                                crate::tray::refresh(&desk.state.data.sessions);
                             })
                             .is_err()
                     {

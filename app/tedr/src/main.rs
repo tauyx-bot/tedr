@@ -13,6 +13,8 @@ mod rich;
 mod sidebar;
 mod state;
 mod timeline;
+#[cfg(all(windows,not(feature="automation")))]
+mod tray;
 use drafts::{Key as DraftKey, Restore};
 use gpui::*;
 use multiline_input::{Changed, FontConfig, MultilineInput, Theme};
@@ -73,6 +75,7 @@ fn main() {
             return;
         };
         if file.try_lock().is_err() {
+            #[cfg(windows)] tray::activate_existing();
             return;
         }
         file
@@ -151,6 +154,8 @@ fn main() {
                     border: color(theme.border),
                 };
                 let desk = cx.new(|cx| Desk::new(demo, palette, cx));
+                #[cfg(all(windows,not(feature="automation")))]
+                tray::install(window,cx,&desk);
                 #[cfg(feature = "automation")]
                 if auto {
                     desk.update(cx, |d, _| d.layout = Some(Default::default()));

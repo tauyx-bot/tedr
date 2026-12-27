@@ -6690,6 +6690,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chat-list",
+ "embed-resource",
+ "futures",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
@@ -6697,11 +6699,13 @@ dependencies = [
  "image",
  "multiline-input",
  "pulldown-cmark",
+ "raw-window-handle",
  "serde_json",
  "shlex",
  "tedr-protocol",
  "tedr-theme",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

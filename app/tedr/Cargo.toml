@@ -22,3 +22,11 @@ gpui_platform.workspace = true
 tedr-protocol = { path = "../../protocol" }
 tedr-theme = { path = "../tedr-theme" }
 multiline-input = { path = "../vendor/multiline-input" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version="0.61",features=["Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_System_LibraryLoader","Win32_Graphics_Gdi","Win32_System_Registry"]}
+raw-window-handle = "0.6"
+futures = "0.3"
+
+[build-dependencies]
+embed-resource = "3"
