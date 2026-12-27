@@ -108,6 +108,32 @@ impl Store {
             tx.commit()?;Ok(())
         }).await
     }
+    pub(crate) async fn catch_up(&self,key:&str,entries:Vec<tedr_protocol::timeline::Entry>)->Result<bool>{
+        let key=key.to_owned();
+        self.query(move|c|{
+            let tx=c.transaction()?;
+            // Never append an unanchored replay over a native SQLite or local journal.
+            let latest:Option<(String,String)>=tx.query_row("SELECT id,body FROM messages WHERE session=? ORDER BY seq DESC LIMIT 1",[&key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            let start=match latest {
+                None=>0,
+                Some((anchor,old))=>match entries.iter().position(|e|e.id==anchor){
+                    Some(i)=>{
+                        let prior:V=serde_json::from_str(&old)?;
+                        if anchor.starts_with("cursor:replay:") && prior["origin"]=="native" && entries[i].text.starts_with(prior["text"].as_str().unwrap_or_default()) && prior["text"]!=entries[i].text {i} else {i+1}
+                    },None=>return Ok(false)
+                },
+            };
+            if start==entries.len(){return Ok(false);}
+            {
+                let mut stmt=tx.prepare_cached("INSERT INTO messages(session,id,body) VALUES(?,?,?) ON CONFLICT(session,id) DO UPDATE SET body=excluded.body WHERE json_extract(messages.body,'$.origin')='native'")?;
+                for batch in entries[start..].chunks(256){
+                    for row in batch {let mut v=json!(row);v["origin"]=json!("native");stmt.execute(params![key,row.id,v.to_string()])?;}
+                }
+            }
+            tx.commit()?;
+            Ok(true)
+        }).await
+    }
     pub async fn forget(&self,key:&str)->Result<()>{
         let key=key.to_owned();
         self.query(move|c|{

@@ -9,6 +9,7 @@ Source paths below are relative to `crates/sheprd-gpui/src`. For local `src/` pa
 - The desktop viewport instead adapts `StickSpring`, `diff_rows`, `ViewportAnchor` and spring regression tests from [Zeron](https://github.com/zeronsh/zeron/blob/b0e62255daa56530ddb00ba8f9994c13b5d65c10/crates/ui/src/transcript.rs) in `app/tedr/src/timeline/zeron_viewport.rs`. MIT, Copyright (c) 2026 Wing; full license in the root THIRD_PARTY_NOTICES.md.
 - `chat/view/layout.rs`, `chat/view/layout/bubbles.rs`, `chat/prepared.rs`, `chat/view/entries.rs`, `chat/view/rich/code.rs`: `src/rows.rs` adapts bubble layout, disclosure headers, thought preview and diff tint for plain text.
 - `chat/view/entries/questions.rs`: read-only presentation. No terminal attachment or automatic decisions.
+- `chat/view/entries/previews.rs`, `chat/tests/tool_previews.rs`: host adaptation in `timeline/sheprd_view.rs`, one copy action per plain tool payload, independent path and patch actions. Uses existing GPUI buttons and the original stored message rather than copying each visible chunk.
 
 ## Rich text
 

@@ -21,6 +21,7 @@ use tokio::{
 
 type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<V>>>>;
 pub struct Pipe {
+    replay: Option<Arc<Mutex<crate::providers::orca_acp_replay::Replay>>>,
     pub(crate) acceptance: crate::providers::cursor::Acceptance,
     input: tokio::sync::Mutex<Option<ChildStdin>>,
     group: ExecGroup,
@@ -30,10 +31,7 @@ pub struct Pipe {
 }
 
 fn program(agent: &str) -> Result<Command> {
-    ensure!(
-        matches!(agent, "codex" | "pi" | "cursor"),
-        "不支持的 Agent"
-    );
+    ensure!(matches!(agent, "codex" | "pi" | "cursor"), "不支持的 Agent");
     #[cfg(feature = "automation")]
     {
         let mut cmd = Command::new(std::env::current_exe()?);
@@ -62,15 +60,20 @@ fn program(agent: &str) -> Result<Command> {
             })
             .find(|p| p.is_file())
             .or_else(|| {
-                if !cfg!(windows) || bin != "cursor-agent" { return None; }
+                if !cfg!(windows) || bin != "cursor-agent" {
+                    return None;
+                }
                 let path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-                    .join("cursor-agent").join("cursor-agent.cmd");
+                    .join("cursor-agent")
+                    .join("cursor-agent.cmd");
                 (path.is_absolute() && path.is_file()).then_some(path)
             })
             .ok_or_else(|| anyhow::anyhow!("未找到 {bin}"))?;
         #[cfg(windows)]
-        if bin == "cursor-agent" && file.ends_with("cursor-agent.cmd")
-            && let Some(mut cmd) = cursor_bundle(&file) {
+        if bin == "cursor-agent"
+            && file.ends_with("cursor-agent.cmd")
+            && let Some(mut cmd) = cursor_bundle(&file)
+        {
             cmd.args(args);
             return Ok(cmd);
         }
@@ -83,17 +86,33 @@ fn program(agent: &str) -> Result<Command> {
 #[cfg(all(windows, not(feature = "automation")))]
 fn cursor_bundle(launcher: &Path) -> Option<Command> {
     let root = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("cursor-agent");
-    if launcher.parent()? != root { return None; }
-    let (_, dir) = std::fs::read_dir(root.join("versions")).ok()?.flatten().filter_map(|entry| {
-        let name = entry.file_name().into_string().ok()?;
-        let (stamp, hash) = name.rsplit_once('-')?;
-        if hash.is_empty() || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {return None;}
-        let parts = stamp.split(['.', '-']).map(str::parse::<u32>).collect::<Result<Vec<_>,_>>().ok()?;
-        let dir = entry.path();
-        (matches!(parts.len(), 3 | 6) && dir.join("node.exe").is_file() && dir.join("index.js").is_file()).then_some((parts,dir))
-    }).max()?;
+    if launcher.parent()? != root {
+        return None;
+    }
+    let (_, dir) = std::fs::read_dir(root.join("versions"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let (stamp, hash) = name.rsplit_once('-')?;
+            if hash.is_empty() || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let parts = stamp
+                .split(['.', '-'])
+                .map(str::parse::<u32>)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            let dir = entry.path();
+            (matches!(parts.len(), 3 | 6)
+                && dir.join("node.exe").is_file()
+                && dir.join("index.js").is_file())
+            .then_some((parts, dir))
+        })
+        .max()?;
     let mut cmd = Command::new(dir.join("node.exe"));
-    cmd.arg(dir.join("index.js")).env("CURSOR_INVOKED_AS", "cursor-agent.cmd");
+    cmd.arg(dir.join("index.js"))
+        .env("CURSOR_INVOKED_AS", "cursor-agent.cmd");
     Some(cmd)
 }
 
@@ -131,9 +150,21 @@ impl Pipe {
         let acceptance = crate::providers::cursor::Acceptance::default();
         let observer = acceptance.clone();
         let (tx, events) = mpsc::channel(256);
+        let replay = (agent == "cursor").then(|| {
+            Arc::new(Mutex::new(
+                crate::providers::orca_acp_replay::Replay::default(),
+            ))
+        });
+        let capture = replay.clone();
         tokio::spawn(async move {
             let mut records = pi_rpc::codec::JsonlReader::new(output, 16 << 20);
             while let Ok(Some((v, _))) = records.next().await {
+                if capture
+                    .as_ref()
+                    .is_some_and(|r| r.lock().unwrap().route(&v))
+                {
+                    continue;
+                }
                 observer.observe(&v);
                 if v.get("method").is_none()
                     && (v.get("result").is_some()
@@ -158,6 +189,7 @@ impl Pipe {
         });
         Ok((
             Self {
+                replay,
                 acceptance,
                 input: Some(input).into(),
                 group,
@@ -186,8 +218,21 @@ impl Pipe {
         .map_err(|_| AgentError::Disconnected)?;
         Ok(())
     }
+    pub(crate) fn take_replay(&self) -> crate::providers::orca_acp_replay::Replay {
+        self.replay
+            .as_ref()
+            .map(|r| std::mem::take(&mut *r.lock().unwrap()))
+            .unwrap_or_default()
+    }
     pub async fn call(&self, method: &str, mut params: V) -> Result<V> {
         let id = self.seq.fetch_add(1, Ordering::Relaxed);
+        if matches!(method, "initialize" | "session/load" | "session/resume")
+            && let Some(r) = &self.replay
+        {
+            r.lock()
+                .unwrap()
+                .begin(id, params["sessionId"].as_str().unwrap_or_default());
+        }
         let msg = if let Some(name) = method.strip_prefix("pi:") {
             params["id"] = json!(id.to_string());
             params["type"] = json!(name);

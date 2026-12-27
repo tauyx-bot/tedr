@@ -218,12 +218,7 @@ impl Live {
             && self.queue.is_empty()
             && now.saturating_duration_since(self.last) >= Duration::from_secs(900)
     }
-    fn listen(
-        &mut self,
-        core: &Arc<Core>,
-        slot: &Arc<Slot>,
-        mut rx: mpsc::Receiver<V>,
-    ) {
+    fn listen(&mut self, core: &Arc<Core>, slot: &Arc<Slot>, mut rx: mpsc::Receiver<V>) {
         self.generation += 1;
         let gen_id = self.generation;
         let core = Arc::downgrade(core);
@@ -278,6 +273,11 @@ impl Live {
             ensure!(cwd.is_dir(), "原工作目录不可用");
             let (mut a, events) = Agent::start(&kind, &cwd).await?;
             a.open(&cwd, Some(&native)).await?;
+            let replay = a.pipe.take_replay();
+            let entries = replay.project()?;
+            if !entries.is_empty() && core.db.catch_up(id, entries).await? {
+                core.publish(json!({"type":"reload","sessionId":id}));
+            }
             Ok::<_, anyhow::Error>((a, events))
         })
         .await
@@ -378,8 +378,12 @@ impl Live {
             eprintln!("读取 {} 的原生记录失败: {e}", self.id());
         }
         let stop = self.stop.clone();
-        let result = self.agent.as_mut().ok_or_else(||anyhow!("连接不可用"))?
-            .prompt(message, &paths, id, &stop).await;
+        let result = self
+            .agent
+            .as_mut()
+            .ok_or_else(|| anyhow!("连接不可用"))?
+            .prompt(message, &paths, id, &stop)
+            .await;
         if let Err(e) = result {
             return Err(match AgentError::of(&e) {
                 Some(AgentError::Timeout | AgentError::Disconnected) => {
@@ -436,8 +440,7 @@ impl Live {
             _ => slot.lock().await,
         };
         ensure!(
-            s.agent.is_some()
-                && s.row.view.write_state == WriteState::Writable,
+            s.agent.is_some() && s.row.view.write_state == WriteState::Writable,
             "会话不可写"
         );
         s.last = Instant::now();
@@ -459,7 +462,11 @@ impl Live {
             }
             Action::Interrupt { .. } => {
                 s.stopped = true;
-                s.agent.as_ref().ok_or_else(||anyhow!("没有正在执行的任务"))?.interrupt().await?;
+                s.agent
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("没有正在执行的任务"))?
+                    .interrupt()
+                    .await?;
                 "interrupt"
             }
             Action::Setting { op, value } => {

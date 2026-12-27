@@ -203,10 +203,10 @@ impl Desk {
             r.expanded,
         )
     }
-    pub(super) fn diff_card(&self, row: &Row, cx: &Context<Self>) -> Div {
+    pub(super) fn diff_card(&self, row: &Row, copy: Option<Div>, cx: &Context<Self>) -> Div {
         let p = self.p;
         let mut body = div().min_w_0();
-        if row.first || row.nested {
+        if row.first || copy.is_some() {
             let (plus, minus) = chat_list::rows::counts(&row.body);
             let file =
                 chat_list::rows::file_name(&row.body).unwrap_or_else(|| row.title.to_string());
@@ -229,7 +229,7 @@ impl Desk {
                     cx,
                     move |d, _, cx| d.copy_chat(key.clone(), file.clone(), cx),
                 ));
-            body = body.child(bar);
+            body = body.child(bar.children(copy));
         }
         body.child(
             chat_list::rows::diff(&row.body, self.block_fill(), p.online, 0xc93a3a, p.muted)

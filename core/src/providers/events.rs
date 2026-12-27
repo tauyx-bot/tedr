@@ -5,6 +5,11 @@ use tedr_protocol::Provider;
 use tedr_protocol::timeline::Entry;
 
 pub(crate) enum Event {
+    Steps {
+        item: String,
+        blocks: Vec<tedr_protocol::timeline::ContentBlock>,
+    },
+    Media(Entry),
     Plan {
         item: String,
         body: String,
@@ -51,7 +56,7 @@ impl Event {
         let (native, turn) = (&agent.native, &agent.turn);
         match agent.kind {
             Provider::Codex => codex::event(raw, native, turn),
-            Provider::Pi => pi::event(raw),
+            Provider::Pi => agent.pi_failure.observe(raw,pi::event(raw)),
             Provider::Cursor => agent
                 .notice
                 .observe(&raw["params"]["update"], cursor::event(raw, native, turn)),
@@ -106,6 +111,21 @@ impl Event {
                 }
             };
         let mut rows = vec![Entry {
+            blocks: vec![tedr_protocol::timeline::ContentBlock::ToolCall {
+                name: name.into(),
+                input: it
+                    .get("rawInput")
+                    .or(it.get("arguments"))
+                    .or(it.get("args"))
+                    .or(it.get("command"))
+                    .map(|input| {
+                        input
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| input.to_string())
+                    }),
+                exit_code: it["exitCode"].as_i64(),
+            }],
             id: call.into(),
             call_id: Some(call.into()),
             kind: "tool".into(),

@@ -54,6 +54,7 @@ impl Transcript {
             let mut prompt = (head.kind == "user").then_some(start);
             let mut first = start + usize::from(prompt.is_some());
             while first < end
+                && !self.messages[first].entry.output_image()
                 && matches!(
                     self.messages[first].entry.kind.as_str(),
                     "image" | "attachment"
@@ -111,7 +112,10 @@ impl Transcript {
                     prompt = Some(i);
                     let user = i;
                     i += 1;
-                    while i < end && matches!(entry(i).kind.as_str(), "image" | "attachment") {
+                    while i < end
+                        && !entry(i).output_image()
+                        && matches!(entry(i).kind.as_str(), "image" | "attachment")
+                    {
                         self.push(&mut rows, i, false, false, None, None);
                         i += 1;
                     }

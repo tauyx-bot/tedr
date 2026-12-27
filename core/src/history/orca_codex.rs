@@ -5,9 +5,12 @@ use super::*;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Journal {
+    opener: Option<V>,
+    completed: std::collections::HashSet<String>,
     ids: HashMap<String, String>,
     pending: Vec<Observation>,
     image_source: Option<(u64, Vec<String>)>,
+    image_prompt: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 struct Observation {
@@ -161,10 +164,22 @@ impl Reader {
                 && matches!(kind, "message" | "reasoning" | "image_generation_call")
             {
                 if kind == "message" && p["role"] == "user" {
+                    self.mark.journal.image_prompt = request(
+                        &items(&p["content"])
+                            .iter()
+                            .filter_map(|b| b["text"].as_str())
+                            .filter(|s| {
+                                !s.trim_start().starts_with("<image name=")
+                                    && s.trim() != "</image>"
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    )
+                    .map(|(body, _)| body);
                     self.mark.journal.image_source = v["ordinal"].as_u64().and_then(|n| {
                         let images: Vec<_> = items(&p["content"])
                             .iter()
-                            .filter_map(|b| b["image_url"].as_str())
+                            .filter_map(|b| b["image_url"].as_str().or(b["url"].as_str()))
                             .filter(|s| s.starts_with("data:image/") && s.len() <= 8 * 1024 * 1024)
                             .map(str::to_owned)
                             .collect();
@@ -206,6 +221,14 @@ impl Reader {
                     .or_else(|| millis(&v["timestamp"]))?
                     .checked_sub(self.mark.started?)
             });
+            if let Some(mut opener) = self.mark.journal.opener.take()
+                && !self.mark.own
+                && !self.rows.iter().any(|r| r["id"] == opener["id"])
+            {
+                opener["turn"]["status"] = json!(status);
+                opener["turn"]["durationMs"] = json!(elapsed);
+                self.rows.push(opener);
+            }
             if !self.mark.turn.is_empty() {
                 for row in self
                     .rows
@@ -222,8 +245,48 @@ impl Reader {
             self.mark.journal = Journal::default();
             return;
         }
-        let typed = source == "event_msg" && kind == "item_completed";
+        let started = source == "event_msg" && kind == "item_started";
+        let typed = started || (source == "event_msg" && kind == "item_completed");
         let it = if typed { &p["item"] } else { p };
+        let mut id = id;
+        if typed
+            && self.mark.paginated
+            && let Some(key) = it["id"].as_str().filter(|s| !s.is_empty())
+        {
+            if started && self.mark.journal.completed.contains(key) {
+                return;
+            }
+            if !started {
+                self.mark.journal.completed.insert(key.into());
+            }
+            id = format!(
+                "native:{}:{}:{}:{key}",
+                self.mark.segment,
+                self.mark.turn.len(),
+                self.mark.turn
+            );
+        }
+        if (typed && matches!(text(&it["type"]), "ImageGeneration" | "imageGeneration"))
+            || (source == "response_item" && kind == "image_generation_call")
+        {
+            if source == "response_item" && v["ordinal"].is_number() {
+                return;
+            }
+            if !self.mark.own
+                && let Some(mut image) = crate::providers::orca_codex_image::generation(it)
+            {
+                image.turn.id.clone_from(&self.mark.turn);
+                image.id = format!("native:{}:media:{}", self.mark.turn, image.id);
+                let mut row = json!(image);
+                row["origin"] = json!("native");
+                if let Some(old) = self.rows.iter_mut().rev().find(|r| r["id"] == row["id"]) {
+                    *old = row;
+                } else {
+                    self.rows.push(row);
+                }
+            }
+            return;
+        }
         let role = match (source, text(&it["type"])) {
             ("event_msg", "UserMessage" | "userMessage" | "user_message") => "user",
             ("event_msg", "AgentMessage" | "agentMessage" | "agent_message") => "assistant",
@@ -231,6 +294,9 @@ impl Reader {
             _ => "",
         };
         if matches!(role, "user" | "assistant") {
+            if started && role == "user" {
+                return;
+            }
             let raw = it["text"]
                 .as_str()
                 .or(it["message"].as_str())
@@ -292,25 +358,51 @@ impl Reader {
             };
             if let Some(saved) = observed {
                 if let Some(row) = self.rows.iter_mut().rev().find(|r| r["id"] == saved) {
+                    if self.mark.paginated && role == "assistant" && !started && !body.is_empty() {
+                        row["text"] = json!(body);
+                    }
                     if let Some(phase) = phase {
                         row["turn"]["phase"] = json!(phase);
                     }
                     if typed {
                         row["turn"]["itemId"] = json!(item_id);
                     }
+                    return;
                 }
-                return;
+                if !self.mark.paginated || role != "assistant" || started {
+                    return;
+                }
             }
             let before = self.rows.len();
             if role == "user" {
                 self.user(id.clone(), client, &body);
                 let mut count = 0;
+                let same_prompt =
+                    self.mark.journal.image_prompt.take().as_deref() == Some(body.as_str());
+                let slots = items(&it["content"])
+                    .iter()
+                    .filter(|b| {
+                        matches!(
+                            text(&b["type"]),
+                            "local_image"
+                                | "LocalImage"
+                                | "localImage"
+                                | "image"
+                                | "Image"
+                                | "input_image"
+                        )
+                    })
+                    .count();
                 let inline = self
                     .mark
                     .journal
                     .image_source
                     .take()
-                    .filter(|(n, _)| n.checked_add(1) == v["ordinal"].as_u64())
+                    .filter(|(n, images)| {
+                        same_prompt
+                            && slots == images.len()
+                            && v["ordinal"].as_u64().is_some_and(|ordinal| ordinal > *n)
+                    })
                     .map(|(_, images)| images)
                     .unwrap_or_default();
                 for block in items(&it["content"]).iter().chain(items(&it["images"])) {
@@ -319,7 +411,10 @@ impl Reader {
                         .or(block["image_url"].as_str())
                         .or(block["url"].as_str())
                         .or_else(|| {
-                            if matches!(text(&block["type"]), "local_image" | "LocalImage") {
+                            if matches!(
+                                text(&block["type"]),
+                                "local_image" | "LocalImage" | "localImage"
+                            ) {
                                 inline.get(count).map(String::as_str)
                             } else {
                                 None
@@ -348,12 +443,22 @@ impl Reader {
                     if let Some(phase) = phase {
                         row["turn"]["phase"] = json!(phase);
                     }
+                    if role == "user" && self.mark.native_turn && self.mark.journal.opener.is_none()
+                    {
+                        self.mark.journal.opener = Some(row.clone());
+                    }
                 }
             }
             return;
         }
         if typed {
-            self.item(id, it);
+            if started {
+                let mut running = it.clone();
+                running["status"] = json!("running");
+                self.item(id, &running);
+            } else {
+                self.item(id, it);
+            }
             return;
         }
         if source != "response_item" {
@@ -381,6 +486,82 @@ impl Reader {
             _ => {}
         }
     }
+}
+#[test]
+fn paginated_generation_has_one_preview_and_corrupt_data_stays_private() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("images.jsonl");
+    let png = "iVBORw0KGgo=";
+    let lines = [
+        json!({"ordinal":0,"type":"response_item","payload":{"type":"image_generation_call","id":"ig_2","status":"completed","result":png}}),
+        json!({"ordinal":1,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"ImageGeneration","id":"ig_2","status":"completed","result":png}}}),
+        json!({"type":"response_item","payload":{"type":"image_generation_call","id":"big","status":"completed","result":"A".repeat(9000)}}),
+        json!({"type":"response_item","payload":{"type":"image_generation_call","id":"bad","status":"completed","result":"%%%"}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"ImageGeneration","id":"g","result":png}}}),
+    ];
+    fs::write(
+        &path,
+        lines.iter().map(|v| format!("{v}\n")).collect::<String>(),
+    )?;
+    let rows = read(&path, "codex", None)?.rows;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["turn"]["itemId"], "ig_2");
+    assert_eq!(rows[0]["image"], format!("data:image/png;base64,{png}"));
+    for row in &rows[1..] {
+        assert_eq!(row["text"], "图片已生成，预览不可用");
+        assert!(row["image"].is_null());
+    }
+    Ok(())
+}
+
+#[test]
+fn split_lifecycle_replaces_started_and_keeps_terminal() -> Result<()> {
+    use std::io::Write;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("history.jsonl");
+    let mut out = fs::File::create(&path)?;
+    let event = |kind, body| json!({"type":"event_msg","payload":{"turn_id":"t","type":kind,"item":{"type":"AgentMessage","id":"answer","text":body}}});
+    let mut mark = None;
+    let mut saved = std::collections::BTreeMap::new();
+    for (i,v) in [
+        json!({"type":"session_meta","payload":{"history_mode":"paginated","id":"session"}}),
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"t","started_at":100}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"t","item":{"type":"UserMessage","id":"user","client_id":"client","text":"question"}}}),
+        event("item_started","part"), event("item_completed","complete"), event("item_started","late"),
+        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t","completed_at":108}}),
+    ].into_iter().enumerate() {
+        writeln!(out,"{v}")?;
+        let news=read(&path,"codex",mark)?;
+        for row in news.rows {saved.insert(text(&row["id"]).to_owned(),row);}
+        mark=serde_json::from_value(json!(news.mark))?;
+        if i==3 {assert!(saved.values().any(|r|r["text"]=="part"));}
+    }
+    assert_eq!(saved.len(), 2);
+    assert!(saved.values().any(|r| r["text"] == "complete"));
+    assert_eq!(saved["client"]["turn"]["durationMs"], 8000);
+    assert_eq!(saved["client"]["turn"]["status"], "completed");
+    assert_eq!(read(&path, "codex", None)?.rows.len(), 2);
+    Ok(())
+}
+#[test]
+fn intervening_usage_does_not_detach_local_image() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("rollout.jsonl");
+    let events = [
+        json!({"type":"session_meta","payload":{"id":"history","history_mode":"paginated"}}),
+        json!({"type":"turn_context","payload":{"turn_id":"t"}}),
+        json!({"ordinal":12,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"图片"},{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}}),
+        json!({"ordinal":13,"type":"event_msg","payload":{"type":"token_count"}}),
+        json!({"ordinal":14,"type":"event_msg","payload":{"type":"item_completed","turn_id":"t","item":{"type":"UserMessage","id":"u","content":[{"type":"text","text":"图片"},{"type":"local_image","path":"tmp/test.png"}]}}}),
+    ];
+    fs::write(
+        &path,
+        events.iter().map(|v| format!("{v}\n")).collect::<String>(),
+    )?;
+    let rows = read(&path, "codex", None)?.rows;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["kind"], "image");
+    Ok(())
 }
 #[test]
 fn paginated_steer_mirrors_across_reads() -> Result<()> {

@@ -108,14 +108,12 @@ pub(super) fn event(v: &V) -> Event {
                     kind,
                     body: text(&x["content"]).into(),
                 }
-            } else if x["contentIndex"].is_number() || v["message"]["role"] == "assistant" {
+            } else {
                 Event::BlockDelta {
                     index: x["contentIndex"].as_u64().unwrap_or_default() as usize,
                     kind,
                     text: text(&x["delta"]).into(),
                 }
-            } else {
-                Event::delta(kind == "thinking", text(&x["delta"]), "")
             }
         }
         "message_start" if v["message"]["role"] == "assistant" || v["message"].is_null() => {

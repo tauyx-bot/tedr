@@ -133,7 +133,14 @@ fn update_blocks(entry: &Entry, previous: &mut Vec<SharedString>) {
     }
 }
 fn bytes(e: &Entry) -> usize {
+    use tedr_protocol::timeline::ContentBlock;
     e.text.len()
+        + e.blocks.iter().map(|b|match b {
+            ContentBlock::OutputImage=>0,
+            ContentBlock::PlanStep{title,..}=>title.len(),
+            ContentBlock::ToolCall{name,input,..}=>name.len()+input.as_ref().map_or(0,String::len),
+            ContentBlock::Resource{name,uri}=>name.len()+uri.len(),
+        }).sum::<usize>()
         + e.image.as_ref().map_or(0, String::len)
         + e.id.len()
         + e.kind.len()
@@ -151,13 +158,16 @@ impl Transcript {
     pub fn answer(&self, range: (usize, usize)) -> String {
         self.messages[range.0..=range.1]
             .iter()
-            .filter(|m| m.entry.kind == "assistant" && m.entry.turn.phase!=tedr_protocol::timeline::MessagePhase::Commentary)
+            .filter(|m| m.entry.kind == "assistant")
             .map(|m| m.entry.text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n")
     }
     pub fn source(&self, row: &Row) -> Option<&str> {
         self.messages.get(row.message)?.entry.image.as_deref()
+    }
+    pub fn content(&self,row:&Row)->&[tedr_protocol::timeline::ContentBlock] {
+        self.messages.get(row.message).map_or(&[],|m|m.entry.blocks.as_slice())
     }
     pub fn begin_prompt(&mut self, local_id: u64, text: String) {
         let id = format!("local-prompt:{local_id}");
@@ -189,6 +199,7 @@ impl Transcript {
                 Some("unknown_session") => "当前会话不可用",
                 Some("offline") => "机器离线",
                 Some("record_replaced") => "记录文件已更换",
+                Some("history_refresh_failed") => "历史刷新失败，已保留上次可读内容",
                 _ => "暂时无法读取聊天记录",
             }
             .to_owned()
@@ -218,6 +229,7 @@ impl Transcript {
             .collect();
         let mut changed = reset;
         for mut entry in batch.entries {
+            entry.prepare_for_reading();
             if entry.id.is_empty() {
                 continue;
             }
@@ -348,6 +360,7 @@ impl Transcript {
             "result" => "执行结果",
             "question" => "提问",
             "approval" => "等待审批",
+            "image" if e.output_image() => "输出图片",
             "image" => "图片附件",
             _ => "",
         }
@@ -359,6 +372,7 @@ impl Transcript {
             rows.push(Row {
                 revision: fingerprint((
                     body.as_ref(),
+                    &e.blocks,
                     &title,
                     &e.status,
                     expanded,

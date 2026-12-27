@@ -19,6 +19,23 @@ fn pending_prompt_survives_empty_window_and_is_reconciled_once() {
 }
 
 #[test]
+fn unsupported_frame_is_never_a_selection_source(){
+    let mut b=batch("PRIVATE_FRAME");
+    b.entries[0].kind="unknown".into();
+    let mut transcript=Transcript::default();
+    transcript.apply(b);
+    assert_eq!(transcript.text(&transcript.rows[0]),"暂不支持此消息类型");
+    assert_eq!(transcript.rows[0].body.as_ref(),"暂不支持此消息类型");
+}
+#[test]
+fn visible_commentary_is_copyable(){
+    let mut b=batch("用户追加前的答复");
+    b.entries[0].turn.phase=tedr_protocol::timeline::MessagePhase::Commentary;
+    let mut transcript=Transcript::default();
+    transcript.apply(b);
+    assert_eq!(transcript.answer(transcript.rows.last().unwrap().answer.unwrap()),"用户追加前的答复");
+}
+#[test]
 fn steer_keeps_previous_and_first_split_reply() {
     let mut b=batch("");
     let seed=b.entries.pop().unwrap();
@@ -115,6 +132,7 @@ fn batch(text: &str) -> Batch {
         stale: false,
         reason: None,
         entries: vec![Entry {
+            blocks:vec![],
             turn:Default::default(),
             status: None,
             time: None,

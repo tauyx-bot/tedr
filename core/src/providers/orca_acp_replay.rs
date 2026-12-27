@@ -1,0 +1,230 @@
+//! Orca bab3c9a4 main/acp/history/acp-history-replay.ts, Lovecast Inc., MIT.
+use super::*;
+use tedr_protocol::timeline::Entry;
+
+#[derive(Default)]
+pub(crate) struct Replay {
+    request: Option<u64>,
+    session: String,
+    bytes: usize,
+    frames: Vec<V>,
+    overflow: bool,
+}
+
+impl Replay {
+    pub fn begin(&mut self, request: u64, session: &str) {
+        *self = Self {
+            request: Some(request),
+            session: session.into(),
+            ..Default::default()
+        };
+    }
+    pub fn route(&mut self, v: &V) -> bool {
+        let Some(request) = self.request else {
+            return false;
+        };
+        if v.get("method").is_none() && (v["id"] == request || v["id"] == request.to_string()) {
+            self.request = None;
+            return false;
+        }
+        if v.get("id").is_some() || v["method"] != "session/update" {
+            return false;
+        }
+        let p = &v["params"];
+        if self.overflow || self.session.is_empty() || p["sessionId"] != self.session {
+            return true;
+        }
+        self.bytes += p.to_string().len();
+        if self.frames.len() >= 20_000 || self.bytes > 16 * 1024 * 1024 {
+            self.overflow = true;
+            self.frames = Vec::new();
+        } else {
+            self.frames.push(p.clone());
+        }
+        true
+    }
+
+    pub fn project(self) -> Result<Vec<Entry>> {
+        ensure!(!self.overflow, "Cursor 历史重放超过上限，已保留本地记录");
+        let mut rows: Vec<Entry> = Vec::new();
+        let mut turn = String::new();
+        let mut events = std::collections::HashSet::new();
+        let mut positions = std::collections::HashMap::<String, usize>::new();
+        let mut occurrences = std::collections::HashMap::<String, usize>::new();
+        let mut identity = |turn: &str, kind: &str, message: &str| {
+            let key = format!(
+                "cursor:replay:{}:{turn}:{kind}:{}:{message}",
+                turn.len(),
+                message.len()
+            );
+            let index = occurrences.entry(key.clone()).or_default();
+            let id = format!("{key}:{index}");
+            *index += 1;
+            id
+        };
+        for p in self.frames {
+            let u = &p["update"];
+            if let Some(id) = p["_meta"]["eventId"].as_str().filter(|s| !s.is_empty())
+                && !events.insert(id.to_owned())
+            {
+                continue;
+            }
+            if !turn.is_empty()
+                && matches!(
+                    text(&u["sessionUpdate"]),
+                    "tool_call" | "tool_call_update" | "plan" | "plan_update" | "plan_removed"
+                )
+            {
+                let event = cursor::event(
+                    &json!({"method":"session/update","params":p}),
+                    &self.session,
+                    "",
+                );
+                let changes = match event {
+                    events::Event::Tool(entries) => entries,
+                    events::Event::Steps { item, blocks } => vec![Entry {
+                        id: format!("plan:{item}"),
+                        kind: "plan".into(),
+                        status: blocks.is_empty().then(|| "removed".into()),
+                        text: "计划步骤".into(),
+                        blocks,
+                        ..Default::default()
+                    }],
+                    _ => continue,
+                };
+                for mut change in changes {
+                    change.turn.id.clone_from(&turn);
+                    change.id = tedr_protocol::timeline::tool_row_id(&turn, &change.id);
+                    if let Some(&i) = positions.get(&change.id) {
+                        if change.kind == "tool" {
+                            change.inherit_tool(&rows[i]);
+                        }
+                        rows[i] = change;
+                    } else {
+                        positions.insert(change.id.clone(), rows.len());
+                        rows.push(change);
+                    }
+                }
+                continue;
+            }
+            let kind = match text(&u["sessionUpdate"]) {
+                "user_message_chunk" => "user",
+                "agent_message_chunk" => "assistant",
+                "agent_thought_chunk" => "thinking",
+                _ => continue,
+            };
+            let message = text(&u["messageId"]);
+            if kind == "user" && u["_meta"]["interjection"] != true {
+                turn = p["_meta"]["promptId"].as_str().unwrap_or(message).into();
+            }
+            if turn.is_empty() || u["_meta"]["hideFromScrollback"] == true {
+                continue;
+            }
+            let content = &u["content"];
+            if let Some(mut entry) = cursor::media(content) {
+                if kind == "user" && entry.output_image() {
+                    entry.blocks.clear();
+                }
+                entry.id = identity(&turn, &entry.kind, message);
+                entry.turn.id.clone_from(&turn);
+                entry.turn.item_id = Some(message.into());
+                rows.push(entry);
+                continue;
+            }
+            let body = match text(&content["type"]) {
+                "text" if kind == "user" => content["_meta"]["displayText"]
+                    .as_str()
+                    .unwrap_or(text(&content["text"])),
+                "text" => text(&content["text"]),
+                "resource" => text(&content["resource"]["text"]),
+                _ => continue,
+            };
+            if body.is_empty() {
+                continue;
+            }
+            if let Some(last) = rows.last_mut()
+                && last.turn.id == turn
+                && last.kind == kind
+                && last.turn.item_id.as_deref() == Some(message)
+            {
+                last.text.push_str(body);
+                continue;
+            }
+            let mut entry = Entry {
+                kind: kind.into(),
+                text: body.into(),
+                ..Default::default()
+            };
+            entry.turn.id = turn.clone();
+            entry.turn.item_id = Some(message.into());
+            entry.id = identity(&turn, kind, message);
+            rows.push(entry);
+        }
+        Ok(rows)
+    }
+}
+
+#[test]
+fn replay_keeps_visible_prompt_and_rich_output() {
+    let mut r = Replay::default();
+    r.begin(1, "s");
+    let frames = [
+        json!({"type":"text","text":"INTERNAL","_meta":{"displayText":"read"}}),
+        json!({"type":"resource_link","name":"notes","uri":"https://example.org/notes"}),
+        json!({"type":"resource","resource":{"text":"notes body","uri":"file:///notes"}}),
+        json!({"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}),
+    ];
+    for (i, content) in frames.iter().enumerate() {
+        let v = json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":if i==0{"user_message_chunk"}else{"agent_message_chunk"},"messageId":format!("m{i}"),"content":content}}});
+        assert!(r.route(&v));
+        if i > 0 {
+            let event = cursor::event(&v, "s", "t");
+            assert!(!matches!(event, events::Event::Ignore));
+            assert!(!matches!(event,events::Event::Delta{text,..} if text.is_empty()));
+        }
+    }
+    let rows = r.project().unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(),
+        ["user", "resource", "assistant", "image"]
+    );
+    assert_eq!(rows[0].text, "read");
+    assert_eq!(rows[1].text, "notes");
+    assert_eq!(rows[2].text, "notes body");
+    assert!(
+        rows[3]
+            .image
+            .as_ref()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+}
+
+#[test]
+fn inserting_an_earlier_turn_preserves_ids() {
+    let replay = |ids: &[&str]| {
+        let mut r = Replay::default();
+        r.begin(1, "s");
+        for id in ids {
+            for kind in ["user_message_chunk", "agent_message_chunk"] {
+                assert!(r.route(&json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":kind,"messageId":id,"content":{"type":"text","text":"same"}}}})));
+            }
+        }
+        r.project().unwrap()
+    };
+    assert_eq!(replay(&["a"]), replay(&["before", "a"])[2..]);
+}
+
+#[test]
+fn load_is_scoped_and_bounded() {
+    let mut r = Replay::default();
+    r.begin(2, "s");
+    let update = json!({"method":"session/update","params":{"sessionId":"s"}});
+    assert!(r.route(&json!({"method":"session/update","params":{"sessionId":"foreign"}})));
+    assert!(r.frames.is_empty());
+    r.bytes = 16 * 1024 * 1024;
+    assert!(r.route(&update));
+    assert!(!r.route(&json!({"id":2,"result":{}})));
+    assert!(!r.route(&update));
+    assert!(r.project().is_err());
+}

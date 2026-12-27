@@ -2,6 +2,15 @@
 
 ## Orca 轮次规则
 
+同一固定提交的新增适配（Lovecast Inc., MIT）：
+
+- `src/main/native-chat/transcript-history/codex/{codex-local-history,codex-rollout-history-source}.ts`、`src/main/native-chat/agent-session-journal/history-import/{journal-codex-history.test,codex-history-test-fixture}.ts` → `src/history/orca_lineage.rs`。只在同一会话根内解析物理前缀；比较首行字节代替存储首行摘要。
+- `src/main/codex/structured/items/codex-image-item-translation.ts`、`src/main/native-chat/transcript-decoding/transcript-line-decoders-codex.test.ts` → `src/providers/orca_codex_image.rs`、`src/history/orca_codex.rs`。只保留内嵌预览，不按记录路径读取本机文件。
+- `src/main/pi/rpc/prompts/rpc-assistant-failure.ts` → `src/providers/orca_pi_failure.rs`。保留重试终态，不查询凭据。`src/main/pi/rpc/history/rpc-history-import.ts` 的 completedPiHistory 和 `rpc-history-catch-up.test.ts` → Pi 分支读取器的增量游标规则。
+- `src/main/ai-vault/scanners/cursor/session-scanner-cursor-acp-sessions.ts` 为活动时间参考。tedr 同时检查 WAL，保留本机项目历史发现；不扫描终端记录。
+
+`src/main/acp/history/acp-history-replay.ts` → `core/src/providers/orca_acp_replay.rs`，局部移植 AcpLoadHistory 的同会话过滤、20,000 帧或 16 MiB 限额及重放内容归属。Rust 适配将控制响应作为边界，SQLite 按 256 行分批提交到同一事务。未移植完整 Journal Overlay。`src/shared/native-chat/native-chat-types.ts` 为内容块语义参考。许可与版本见下。
+
 新增局部 Rust 适配：`codex-local-history.ts`、`transcript-line-decoders-codex.ts` 的分页来源选择，`native-chat-turn-fold.ts` 的追加回复保留，`rpc-messages.ts` 的时间戳编号，`rpc-idle-check.ts` 的空闲确认，以及 `cursor-dialect.ts`、`acp-reply-notice-failure.ts` 的独立错误帧判断。原始路径、关联测试、差异见 [覆盖矩阵](../docs/PROTOCOL-COVERAGE.md)。
 
 新增分支读取参考 `src/main/native-chat/agent-session-journal/history-import/journal-pi-active-branch.ts`，Rust 对应 `src/history/pi_branch.rs`，用文件偏移代替临时 SQLite 保存原始行，分支切换触发重投影。ACP 标准计划更新参考 `src/main/acp/timeline/acp-plan-update.ts`，Cursor 请求差异参考 `src/main/acp/acp-dialects/cursor-dialect.ts`。详见[覆盖与差异](../docs/PROTOCOL-COVERAGE.md)。

@@ -14,6 +14,9 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
         return Event::interaction(method, &v["id"], p);
     }
     match method {
+        "item/started" | "item/completed" if p["item"]["type"] == "imageGeneration" => {
+            orca_codex_image::generation(&p["item"]).map_or(Event::Ignore, Event::Media)
+        }
         "turn/completed" => Event::Completed {
             interrupted: p["turn"]["status"] == "interrupted",
             error: text(&p["turn"]["error"]["message"]).into(),

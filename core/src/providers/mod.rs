@@ -8,6 +8,9 @@ pub(crate) mod cursor;
 pub(crate) mod events;
 pub(crate) mod interactions;
 mod models;
+pub(crate) mod orca_acp_replay;
+pub(crate) mod orca_codex_image;
+mod orca_pi_failure;
 pub(crate) mod pi;
 use base64::Engine;
 use tokio::sync::mpsc;
@@ -19,6 +22,7 @@ pub fn items(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 pub struct Agent {
+    pi_failure: orca_pi_failure::Failure,
     pub(crate) notice: cursor::ReplyNotice,
     pub init_us: u128,
     pub pipe: std::sync::Arc<Pipe>,
@@ -52,6 +56,7 @@ impl Agent {
             .saturating_sub(pipe.spawn_us.iter().sum());
         Ok((
             Self {
+                pi_failure: Default::default(),
                 notice: Default::default(),
                 pipe: pipe.into(),
                 init_us,
@@ -113,7 +118,8 @@ impl Agent {
         stop: &tokio::sync::Notify,
     ) -> Result<()> {
         self.turn = id.into();
-        self.notice=Default::default();
+        self.pi_failure = Default::default();
+        self.notice = Default::default();
         let mut input = vec![json!({"type":"text","text":message})];
         let mut images = vec![];
         for path in files {

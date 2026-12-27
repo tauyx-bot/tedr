@@ -237,7 +237,45 @@ impl Desk {
             }
         }
         if !disclosure || row.expanded {
+            use tedr_protocol::timeline::ContentBlock;
+            let blocks=chat.data.content(row);
+            // Sheprd chat/view/entries/previews.rs: one action per original, not per display chunk.
+            let copy_bar=if matches!(k,"tool"|"result"|"diff"|"approval_diff") && (index==0 || chat.data.rows[index-1].id!=row.id || chat.data.rows[index-1].kind!=row.kind) {
+                let target=row.id.clone();
+                let key=format!("copy-tool:{target}");
+                let label=match k {"tool"=>"复制调用", "result"=>"复制输出",_=>"复制补丁"};
+                let action=self.chat_action(key.clone(),gpui_kit_assets::IconName::Copy,label,24.,cx,move |desk,_,cx| {
+                    let Some(chat)=&desk.chat else {return};
+                    if let Some(r)=chat.data.rows.iter().find(|r|r.id==target) {
+                        desk.copy_chat(key.clone(),chat.data.text(r).to_owned(),cx);
+                    }
+                });
+                let mut bar=div().flex().items_center().gap_2().justify_end().text_size(px(12.)).text_color(rgb(p.muted));
+                if let Some(ContentBlock::ToolCall{exit_code:Some(code),..})=blocks.first() {
+                    bar=bar.child(format!("退出码 {code}"));
+                }
+                Some(bar.flex_none().child(action))
+            } else {None};
             match k {
+                "error" => body=body.child(gpui_component::alert::Alert::error(("failure",id),row.body.clone())),
+                "resource" => {
+                    for block in blocks {
+                        if let ContentBlock::Resource{name,uri}=block {
+                            if uri.starts_with("https://") || uri.starts_with("http://") {
+                                body=body.child(gpui_component::link::Link::new(("resource",id)).href(uri.clone()).child(name.clone()));
+                            } else {body=body.child(gpui_component::list::ListItem::new(("resource",id)).child(name.clone()));}
+                        }
+                    }
+                }
+                "plan" if !blocks.is_empty() => {
+                    for (index,block) in blocks.iter().enumerate() {
+                        if let ContentBlock::PlanStep{title,state}=block {
+                            let label=state.label();
+                            body=body.child(gpui_component::list::ListItem::new(SharedString::from(format!("step:{id}:{index}")))
+                                .child(div().flex().gap_2().child(div().flex_none().text_color(rgb(p.muted)).child(label)).child(title.clone())));
+                        }
+                    }
+                }
                 "process"|"tools" => {}
                 "process-end" => {
                     let target = row.id.clone();
@@ -271,7 +309,7 @@ impl Desk {
                         false,
                     ));
                 }
-                "diff" | "approval_diff" => body = body.child(self.diff_card(row, cx)),
+                "diff" | "approval_diff" => body = body.child(self.diff_card(row, copy_bar, cx)),
                 "approval" | "question" => {
                     if row.first {
                         body = body.child(
@@ -286,14 +324,16 @@ impl Desk {
                 "tool" | "result" => {
                     body = body.child(
                         div()
-                            .px(px(12.))
-                            .py(px(6.))
+                            .flex().items_start().gap_2()
+                            .pl(px(12.)).pr(px(4.))
+                            .py(px(4.))
                             .rounded(px(8.))
                             .bg(rgb(self.block_fill()))
                             .font_family("Consolas")
                             .text_size(px(13.))
                             .line_height(px(20.))
-                            .child(scope.plain(row.body.clone())),
+                            .child(div().flex_1().min_w_0().py(px(2.)).child(scope.plain(row.body.clone())))
+                            .children(copy_bar),
                     )
                 }
                 "thinking" | "notice" | "attachment" => {
@@ -320,7 +360,10 @@ impl Desk {
                         body = body.child(scope.plain(row.body.clone()));
                     }
                 }
-                _ => body = body.child(scope.plain(row.body.clone())),
+                _ => {
+                    visible="暂不支持此消息类型".into();
+                    body=body.child(gpui_component::alert::Alert::warning(("unknown",id),visible.clone()));
+                }
             }
         }
         let mut lane = div()

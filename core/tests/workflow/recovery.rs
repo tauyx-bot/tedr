@@ -27,7 +27,14 @@ async fn three_protocols_preserve_turns_across_restart() -> Result<()> {
         for turn in turns.chunks_exact(size) {
             if agent != "pi" {
                 assert_eq!(turn[1]["kind"], "plan");
-                assert!(turn[1]["text"].as_str().unwrap().ends_with("检查并验证"));
+                if agent == "cursor" {
+                    assert_eq!(
+                        turn[1]["blocks"],
+                        json!([{"type":"plan_step","title":"检查并验证","state":"completed"}])
+                    );
+                } else {
+                    assert!(turn[1]["text"].as_str().unwrap().ends_with("检查并验证"));
+                }
                 assert!(!turn[1]["text"].as_str().unwrap().contains("草稿"));
             }
             let rows = turn
@@ -136,6 +143,36 @@ fn indexed(root: &Path, agent: &str, native: &str) -> V {
     tedr_core::runtime::fresh(&json!({"cwd":root,"agent":agent,"native":native}))
 }
 
+#[tokio::test]
+async fn acp_load_drains_before_response_and_reopens_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let id = "local:cursor:long-replay";
+    Store::open(root)?
+        .put("sessions", id, &indexed(root, "cursor", "long-replay"))
+        .await?;
+    for _ in 0..2 {
+        let mut b = Backend::launch(root).await?;
+        timeout(
+            Duration::from_secs(5),
+            b.call(json!({"type":"check","sessionId":id})),
+        )
+        .await??;
+        let page = b.watch(id, 9).await?;
+        assert_eq!(entries(&page).last().unwrap()["text"], "replay-299");
+        let count = Store::open(root)?
+            .query(move |db| {
+                Ok(
+                    db.query_row("SELECT count(*) FROM messages WHERE session=?", [id], |r| {
+                        r.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .await?;
+        assert_eq!(count, 300);
+    }
+    Ok(())
+}
 #[tokio::test]
 async fn order_and_partial_replies_survive_crash_and_restart() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -311,6 +348,85 @@ async fn slow_agents_block_neither_the_connection_nor_stop() -> Result<()> {
     let sent = b.wait(|v| v["id"] == "slow").await?;
     assert_eq!(sent["data"]["ok"], true);
     idle(&mut b, &id).await?;
+    Ok(())
+}
+#[tokio::test]
+async fn pi_turn_failure_survives_until_settlement() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut b = Backend::launch(root).await?;
+    ready(&mut b, root, "pi").await?;
+    let id = create(&mut b, root, "pi", 1).await?;
+    for (n, (prompt, expected, reason)) in [
+        ("pi-error", "failed", "initial failure"),
+        ("pi-recovered", "completed", ""),
+        ("pi-failed", "failed", "retry exhausted"),
+        ("pi-aborted", "interrupted", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        say(&mut b, &id, prompt).await?;
+        state(&mut b, &id, |s| {
+            s["status"] == "idle" || s["status"] == "error"
+        })
+        .await?;
+        let page = b.watch(&id, 60 + n as u64).await?;
+        let all = entries(&page);
+        let i = all.iter().rposition(|r| r["text"] == prompt).unwrap();
+        assert_eq!(all[i]["turn"]["status"], expected, "{prompt}");
+        assert!(all[i..].iter().any(|r| r["text"] == "部分结果"));
+        assert_eq!(
+            all[i..]
+                .iter()
+                .find(|r| r["kind"] == "error")
+                .and_then(|r| r["text"].as_str())
+                .unwrap_or(""),
+            reason
+        );
+    }
+    Ok(())
+}
+#[tokio::test]
+async fn broken_parent_keeps_cached_rows_then_recovers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let folder = root.join("sessions");
+    std::fs::create_dir_all(&folder)?;
+    let parent = uuid::Uuid::new_v4().to_string();
+    let path = folder.join("child.jsonl");
+    let key = "local:codex:child";
+    let prefix = format!(
+        "{}\n",
+        json!({"ordinal":0,"type":"session_meta","payload":{"id":parent,"history_mode":"paginated"}})
+    );
+    let head = json!({"ordinal":1,"type":"session_meta","payload":{"id":"child","history_mode":"paginated","history_base":{"thread_id":parent,"end_byte_offset":prefix.len(),"end_ordinal_exclusive":1}}});
+    let answer = json!({"ordinal":2,"type":"event_msg","payload":{"type":"item_completed","turn_id":"new","item":{"type":"AgentMessage","id":"a","text":"recovered"}}});
+    std::fs::write(&path, format!("{head}\n{answer}\n"))?;
+    let db = Store::open(root)?;
+    let mut record = indexed(root, "codex", "child");
+    record["path"] = json!(path);
+    db.put("sessions", key, &record).await?;
+    db.upsert(
+        key,
+        vec![json!({"id":"native:cached","origin":"native","kind":"assistant","text":"cached"})],
+    )
+    .await?;
+    db.put("native", key, &json!({"version":1,"offset":1}))
+        .await?;
+    let mut b = Backend::launch(root).await?;
+    b.send(json!({"method":"watch","sub":71,"data":{"machineId":"local","sessionId":key,"mode":tedr_protocol::WatchMode::ReadOnly}})).await?;
+    b.wait(|v| has(v, 71, "cached")).await?;
+    b.wait(|v| v["sub"] == 71 && v["data"]["reason"] == "history_refresh_failed")
+        .await?;
+    assert_eq!(db.get("native", key).await?["version"], 1);
+    assert_eq!(db.page(key, i64::MAX).await?.0[0]["text"], "cached");
+    std::fs::write(
+        folder.join(format!("rollout-2026-10-27T00-00-00-{parent}.jsonl")),
+        prefix,
+    )?;
+    b.wait(|v| has(v, 71, "recovered")).await?;
+    assert_eq!(db.page(key, i64::MAX).await?.0.len(), 1);
     Ok(())
 }
 #[tokio::test]

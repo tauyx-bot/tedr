@@ -144,6 +144,38 @@ impl Live {
             self.flush(core);
         }
         match event {
+            Event::Steps { item, blocks } => {
+                if !self.turn.is_empty() {
+                    let removed = blocks.is_empty();
+                    let row = tedr_protocol::timeline::Entry {
+                        id: format!("{}:plan:{item}", self.turn),
+                        kind: "plan".into(),
+                        blocks,
+                        text: if removed {
+                            String::new()
+                        } else {
+                            "计划步骤".into()
+                        },
+                        status: removed.then(|| "removed".into()),
+                        turn: tedr_protocol::timeline::TurnMeta {
+                            id: self.stream.turn_id.clone(),
+                            item_id: Some(item),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    self.stream.open = None;
+                    self.record(core, json!(row), None).await?;
+                }
+            }
+            Event::Media(mut row) => {
+                if !self.turn.is_empty() {
+                    row.id=format!("{}:media:{}",self.turn,row.id);
+                    row.turn.id.clone_from(&self.stream.turn_id);
+                    self.stream.open = None;
+                    self.record(core, json!(row), None).await?;
+                }
+            }
             Event::TextItem { item, body, phase } => {
                 self.complete_text(core, "assistant", item, body, phase)
                     .await?
@@ -223,6 +255,7 @@ impl Live {
                     .await?
             }
             Event::Tool(rows) => {
+                self.stream.messages.end();
                 self.tools(core, rows).await?;
             }
             Event::Delta {

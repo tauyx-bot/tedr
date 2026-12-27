@@ -1,6 +1,6 @@
 # Third-party notices
 
-Orca turn folding, Codex history, Pi RPC and ACP rules and adapted tests, Copyright (c) 2026 Lovecast Inc. [MIT license](core/vendor/orca/LICENSE), [adaptation notes](core/UPSTREAM.md).
+Orca turn folding, Codex history, Pi RPC, ACP replay and adapted tests, Copyright (c) 2026 Lovecast Inc. [MIT license](core/vendor/orca/LICENSE), [adaptation notes](core/UPSTREAM.md).
 
 Herdr Core `b7a5ad18`, Apache-2.0. Framing and process management: [license](core/vendor/herdr/LICENSE), [sources and modifications](core/UPSTREAM.md).
 

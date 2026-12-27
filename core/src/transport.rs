@@ -56,9 +56,9 @@ async fn follow(core: Arc<Core>, id: String, mode: tedr_protocol::WatchMode, sub
     if shown {
         let _ = first.send((sub, false)).await;
     }
-    let read = Live::refresh(&core, &id).await;
-    if !shown {
-        let _ = first.send((sub, read.is_err())).await;
+    let mut stale = Live::refresh(&core, &id).await.is_err();
+    if !shown || stale {
+        let _ = first.send((sub, stale)).await;
     }
     sleep(Duration::from_millis(150)).await;
     if mode == tedr_protocol::WatchMode::Interactive && core.reading(&id) {
@@ -70,7 +70,11 @@ async fn follow(core: Arc<Core>, id: String, mode: tedr_protocol::WatchMode, sub
     }
     loop {
         sleep(Duration::from_secs(3)).await;
-        let _ = Live::refresh(&core, &id).await;
+        let failed = Live::refresh(&core, &id).await.is_err();
+        if failed != stale {
+            stale = failed;
+            if first.send((sub, stale)).await.is_err() { return; }
+        }
     }
 }
 async fn write_frames(c: Arc<Conn>, mut w: impl AsyncWrite + Unpin) -> Result<()> {
@@ -137,7 +141,13 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     }else{send(&c,&event);}
                 },
                 Some((sub,stale))=firsts.recv()=>{
-                    if let Some(watch)=watches.get_mut(&sub){page(&c,&core,sub,watch,stale).await?;}
+                    if let Some(watch)=watches.get_mut(&sub){
+                        if watch.ready {
+                            send(&c,&json!({"sub":sub,"data":{"reset":false,"stale":stale,"entries":[],"reason":stale.then_some("history_refresh_failed")}}));
+                        } else {
+                            page(&c,&core,sub,watch,stale).await?;
+                        }
+                    }
                 },
                 next=input.next()=>{
                     let Some(buf)=next else{break};let buf=buf?;

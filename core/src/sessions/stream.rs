@@ -113,6 +113,7 @@ impl Live {
             let mut tail = self.stream.tail.lock().unwrap();
             let removed = kind == "plan" && body.is_empty();
             let entry = Entry {
+                blocks: vec![],
                 id: id.clone(),
                 kind: kind.into(),
                 text: body,
@@ -169,6 +170,7 @@ impl Live {
                 Some(part) => part.entry.text.push_str(text),
                 None => tail.push(Part {
                     entry: Entry {
+                        blocks: vec![],
                         turn: tedr_protocol::timeline::TurnMeta {
                             id: self.stream.turn_id.clone(),
                             item_id: Some(item.clone()),
@@ -253,17 +255,10 @@ impl Live {
         for row in rows.iter_mut().filter(|r| r.kind == "tool") {
             let id = row.id.clone();
             // Later updates may leave out what the first one said.
-            if row.name.as_deref() == Some("")
-                && let Some(first) = self.stream.tools.get(&id)
-            {
-                row.name.clone_from(&first.name);
-                row.text.clone_from(&first.text);
+            if let Some(first) = self.stream.tools.get(&id) {
+                row.inherit_tool(first);
             }
-            if row.status.as_deref() == Some("running") {
-                self.stream.tools.insert(id, row.clone());
-            } else {
-                self.stream.tools.remove(&id);
-            }
+            self.stream.tools.insert(id, row.clone());
         }
         let rows = rows.into_iter().map(|r| json!(r)).collect::<Vec<_>>();
         core.db.upsert(self.id(), rows.clone()).await?;
@@ -282,6 +277,7 @@ impl Live {
         self.stream.settling = None;
         let left = std::mem::take(&mut self.stream.tools)
             .into_values()
+            .filter(|row| row.status.as_deref() == Some("running"))
             .map(|mut row| {
                 row.status = Some("interrupted".into());
                 json!(row)

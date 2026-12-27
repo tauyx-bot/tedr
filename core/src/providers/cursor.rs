@@ -4,6 +4,51 @@ use crate::error::AgentError;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
+pub(super) fn media(content: &V) -> Option<tedr_protocol::timeline::Entry> {
+    use tedr_protocol::timeline::{ContentBlock, Entry};
+    match text(&content["type"]) {
+        "image" => {
+            let mime = text(&content["mimeType"]);
+            let data = text(&content["data"]);
+            if !matches!(mime, "image/png" | "image/jpeg" | "image/webp")
+                || data.is_empty()
+                || data.len() > 8 * 1024 * 1024
+            {
+                return None;
+            }
+            Some(Entry {
+                kind: "image".into(),
+                blocks: vec![ContentBlock::OutputImage],
+                image: Some(format!("data:{mime};base64,{data}")),
+                ..Default::default()
+            })
+        }
+        "resource_link" | "resource" => {
+            let link = if content["type"] == "resource" {
+                &content["resource"]
+            } else {
+                content
+            };
+            if link["text"].is_string() {
+                return None;
+            }
+            let uri = link["uri"].as_str()?.to_owned();
+            let name = link["name"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("资源")
+                .to_owned();
+            Some(Entry {
+                kind: "resource".into(),
+                text: name.clone(),
+                blocks: vec![ContentBlock::Resource { name, uri }],
+                ..Default::default()
+            })
+        }
+        _ => None,
+    }
+}
+
 // Orca cursor-dialect.ts + acp-reply-notice-failure.ts: only an entire notice chunk counts.
 #[derive(Default)]
 pub(crate) struct ReplyNotice(Option<String>);
@@ -121,36 +166,46 @@ pub(super) fn event(v: &V, native: &str, request: &str) -> Event {
                 };
                 (format!("named:{id}"), entries)
             };
-            Event::Plan {
+            use tedr_protocol::timeline::{ContentBlock, StepState};
+            Event::Steps {
                 item,
-                body: entries
+                blocks: entries
                     .iter()
                     .filter(|e| !text(&e["content"]).trim().is_empty())
                     .filter_map(|e| {
                         let state = match text(&e["status"]) {
-                            "completed" => "已完成",
-                            "in_progress" => "进行中",
-                            _ => "待处理",
+                            "completed" => StepState::Completed,
+                            "in_progress" => StepState::InProgress,
+                            _ => StepState::Pending,
                         };
-                        Some(format!("- {state}：{}", e["content"].as_str()?))
+                        Some(ContentBlock::PlanStep {
+                            title: e["content"].as_str()?.into(),
+                            state,
+                        })
                     })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
+                    .collect(),
             }
         }
-        "agent_message_chunk" if u["content"]["type"] == "resource_link" => {
-            let link = &u["content"];
-            Event::delta(
-                false,
-                link["name"].as_str().unwrap_or(text(&link["uri"])),
-                text(&u["messageId"]),
-            )
+        "agent_message_chunk" if u["content"]["type"] != "text" => {
+            let content = &u["content"];
+            if let Some(mut entry) = media(content) {
+                entry.turn.item_id = u["messageId"].as_str().map(str::to_owned);
+                entry.id = p["_meta"]["eventId"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                Event::Media(entry)
+            } else if content["type"] == "resource" && content["resource"]["text"].is_string() {
+                Event::delta(
+                    false,
+                    text(&content["resource"]["text"]),
+                    text(&u["messageId"]),
+                )
+            } else {
+                Event::Ignore
+            }
         }
-        "agent_message_chunk" if u["content"]["type"] == "resource" => Event::delta(
-            false,
-            text(&u["content"]["resource"]["text"]),
-            text(&u["messageId"]),
-        ),
         "agent_message_chunk" | "agent_thought_chunk" => Event::delta(
             u["sessionUpdate"] == "agent_thought_chunk",
             text(&u["content"]["text"]),
@@ -169,12 +224,16 @@ fn named_plan_replaces_and_clears_same_item() {
         ("plan_removed", ""),
     ] {
         let v = json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":op,"planId":"a","plan":{"type":"items","planId":"a","entries":[{"content":title}]}}}});
-        let Event::Plan { item, body } = event(&v, "s", "t") else {
+        let Event::Steps { item, blocks } = event(&v, "s", "t") else {
             panic!("expected plan")
         };
         assert_eq!(item, "named:a");
-        assert_eq!(body.is_empty(), title.is_empty());
-        assert!(body.ends_with(title));
+        assert_eq!(blocks.is_empty(), title.is_empty());
+        if !title.is_empty() {
+            assert!(
+                matches!(&blocks[0],tedr_protocol::timeline::ContentBlock::PlanStep{title:t,..} if t==title)
+            );
+        }
     }
 }
 

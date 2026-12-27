@@ -1,5 +1,9 @@
 # Rust 回归入口
 
+历史保护：`ancestor_prefixes_oldest_first_exclude_later_turns`、`rejects_cycles_missing_parents_and_invalid_boundaries` 覆盖三层物理前缀及异常。`broken_parent_keeps_cached_rows_then_recovers` 验证真实 IPC 只读订阅、失败时保留缓存和游标以及原地恢复。`equal_length_replacement_invalidates_cursor` 校验普通 JSONL 头部与已读末尾各 4 KiB，不能据此断言任意中间字节改动一定被发现。`output_image_preview` 检查生成图位置、点击和 Esc。Pi 终态与外部补入、Cursor 资源与 WAL 补入见协议覆盖表。
+
+`acp_load_drains_before_response_and_reopens_once` 在 load 响应之前发送 300 条重放及一条异会话事件，验证两次启动均为 300 条。`load_is_scoped_and_bounded`、`inserting_an_earlier_turn_preserves_ids` 验证重放上限与身份。`structured_activity_rows` 展开计划并检查链接、失败与未知记录；`unsupported_frame_is_never_a_selection_source` 检查复制来源。以上为隔离模拟用例。
+
 `paginated_steer_mirrors_across_reads` 逐条读取脱敏 ordinal 34697/34698 和 34951/34952，比较全量与增量结果。`paginated_steer_layout` 在 1800、1920、2560 三种宽度下验证两个问题、一张缩略图、前后回复与附件相对位置。`concurrent_blocks_and_repeated_stamps`、`compaction_precedes_kept_messages`、`transport_notice_after_work_or_recovery` 和 `named_plan_replaces_and_clears_same_item` 分别覆盖 Pi 与 ACP 的特定行为。
 
 `three_protocols_preserve_turns_across_restart` 连续两次提交同文，验证跨轮工具 ID、计划快照、Pi 完整块校正及重启复读。`excludes_terminal_history_and_respects_codex_writer` 验证终端缓存不可见、不可订阅、不可发送且未删除。`plan_and_helpers` 检查双层折叠、计划正文和子任务。`whole_turn_is_one_disclosure_after_pagination_and_settle` 校验分页、折叠、正文复制及身份。`complete_turn_disclosure` 验证 3/2/2 命令组、失败日志、原生日志图片与请求正文。默认隐藏窗口 1920×1182，可设置 `TEDR_TEST_DEFAULT_WINDOW=1` 检查 1800×1170，`startup_resize` 另覆盖 2560×1334。跨协议样例不替代真实模型验证。

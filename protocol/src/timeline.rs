@@ -6,35 +6,158 @@ pub use fold::visible_replies;
 pub fn tool_row_id(turn: &str, local: &str) -> String {
     format!("activity:{}:{turn}:{local}", turn.len())
 }
-#[derive(Clone,Debug,Default,Serialize,Deserialize,PartialEq,Eq,Hash)]
-#[serde(rename_all="snake_case")]
-pub enum MessagePhase {Commentary,FinalAnswer,#[default] #[serde(other)] Unknown}
-#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
-#[serde(rename_all="snake_case")]
-pub enum TurnStatus {Running,Waiting,Completed,Interrupted,Failed,Unconfirmed}
-#[derive(Clone,Debug,Default,Serialize,Deserialize,PartialEq)]
-#[serde(default,rename_all="camelCase")]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum MessagePhase {
+    Commentary,
+    FinalAnswer,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStatus {
+    Running,
+    Waiting,
+    Completed,
+    Interrupted,
+    Failed,
+    Unconfirmed,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
 pub struct TurnMeta {
-    pub id:String,
-    pub phase:MessagePhase,
-    pub status:Option<TurnStatus>,
-    pub duration_ms:Option<u64>,
-    pub item_id:Option<String>,
+    pub id: String,
+    pub phase: MessagePhase,
+    pub status: Option<TurnStatus>,
+    pub duration_ms: Option<u64>,
+    pub item_id: Option<String>,
 }
 impl TurnMeta {
-    pub fn label(&self)->String{
-        match self.duration_ms.map(|ms|ms.div_ceil(1000)){
-            Some(s) if s>=60 && s%60==0=>format!("用时 {}分钟",s/60),
-            Some(s) if s>=60=>format!("用时 {}分钟{}秒",s/60,s%60),
-            Some(s) if s>0=>format!("用时 {s}秒"),
-            _=>"查看过程".into(),
+    pub fn label(&self) -> String {
+        match self.duration_ms.map(|ms| ms.div_ceil(1000)) {
+            Some(s) if s >= 60 && s % 60 == 0 => format!("用时 {}分钟", s / 60),
+            Some(s) if s >= 60 => format!("用时 {}分钟{}秒", s / 60, s % 60),
+            Some(s) if s > 0 => format!("用时 {s}秒"),
+            _ => "查看过程".into(),
         }
     }
 }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentBlock {
+    OutputImage,
+    PlanStep {
+        title: String,
+        state: StepState,
+    },
+    ToolCall {
+        name: String,
+        input: Option<String>,
+        exit_code: Option<i64>,
+    },
+    Resource {
+        name: String,
+        uri: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+impl Entry {
+    pub fn output_image(&self) -> bool {
+        self.kind == "image" && self.blocks.contains(&ContentBlock::OutputImage)
+    }
+    /// Keep selection, clipboard and rendering on the same safe projection.
+    pub fn prepare_for_reading(&mut self) {
+        match self.kind.as_str() {
+            "plan" if !self.blocks.is_empty() => {
+                self.text = self
+                    .blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::PlanStep { title, state } => {
+                            Some(format!("{}：{title}", state.label()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            "assistant" | "user" | "plan" | "resource" | "error" | "approval" | "question"
+            | "approval_diff" | "diff" | "tool" | "result" | "thinking" | "notice"
+            | "attachment" | "image" => {}
+            _ => {
+                self.kind = "unsupported".into();
+                self.text = "暂不支持此消息类型".into();
+                self.blocks.clear();
+                self.image = None;
+                self.name = None;
+                self.offset = None;
+            }
+        }
+    }
+    pub fn inherit_tool(&mut self, previous: &Self) {
+        if self.text.is_empty() || self.name.as_deref() == Some(self.text.as_str()) {
+            self.text.clone_from(&previous.text);
+        }
+        if self.name.as_deref().is_none_or(str::is_empty) {
+            self.name.clone_from(&previous.name);
+        }
+        if previous.status.as_deref() != Some("running")
+            && self.status.as_deref() == Some("running")
+        {
+            self.status.clone_from(&previous.status);
+        }
+        if let (
+            Some(ContentBlock::ToolCall {
+                name,
+                input,
+                exit_code,
+            }),
+            Some(ContentBlock::ToolCall {
+                name: old,
+                input: args,
+                exit_code: code,
+            }),
+        ) = (self.blocks.first_mut(), previous.blocks.first())
+        {
+            if name.is_empty() {
+                name.clone_from(old);
+            }
+            if input.is_none() {
+                input.clone_from(args);
+            }
+            if exit_code.is_none() {
+                *exit_code = *code;
+            }
+        }
+    }
+}
+impl StepState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Completed => "已完成",
+            Self::InProgress => "进行中",
+            Self::Pending => "待处理",
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
-    #[serde(default)] pub turn:TurnMeta,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<ContentBlock>,
+    #[serde(default)]
+    pub turn: TurnMeta,
     pub status: Option<String>,
     pub time: Option<String>,
     pub id: String,
@@ -50,8 +173,8 @@ pub struct Entry {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Batch {
-    #[serde(rename="ownTurn")]
-    pub own_turn:Option<String>,
+    #[serde(rename = "ownTurn")]
+    pub own_turn: Option<String>,
     #[serde(default)]
     pub prepend: bool,
     #[serde(rename = "hasMore")]
@@ -66,7 +189,11 @@ impl Batch {
     /// Folds a later update into this one; hands it back when it has to be applied alone.
     fn absorb(&mut self, next: Batch) -> Option<Batch> {
         let alone = |b: &Batch| b.prepend || b.stale;
-        if alone(self) || alone(&next) || next.reset || (self.own_turn.is_some() && next.own_turn.is_some()) {
+        if alone(self)
+            || alone(&next)
+            || next.reset
+            || (self.own_turn.is_some() && next.own_turn.is_some())
+        {
             return Some(next);
         }
         self.own_turn = self.own_turn.take().or(next.own_turn);
@@ -84,58 +211,90 @@ impl Batch {
     }
 }
 
-    pub struct Timeline {
-        n: u64,
-        rx: Receiver<Batch>,
-        held: std::cell::Cell<Option<Batch>>,
+pub struct Timeline {
+    n: u64,
+    rx: Receiver<Batch>,
+    held: std::cell::Cell<Option<Batch>>,
+}
+impl Timeline {
+    pub fn open(machine: &str, session: &str, mode: WatchMode) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let n = id();
+        send(Command::Watch(
+            n,
+            json!({"method":"watch","sub":n,"data":{"machineId":machine,"sessionId":session,"mode":mode}}),
+            tx,
+        ));
+        Self {
+            n,
+            rx,
+            held: Default::default(),
+        }
     }
-    impl Timeline {
-        pub fn open(machine: &str, session: &str,mode:WatchMode) -> Self {
-            let (tx, rx) = mpsc::channel();
-            let n = id();
-            send(Command::Watch(
-                n,
-                json!({"method":"watch","sub":n,"data":{"machineId":machine,"sessionId":session,"mode":mode}}),
-                tx,
-            ));
-            Self { n, rx, held: Default::default() }
-        }
-        pub fn history(&self) -> bool {
-            send(Command::Frame(json!({"method":"history","sub":self.n})))
-        }
-        /// Everything that arrived since the last call, so a slow frame never builds a backlog.
-        pub fn poll(&self) -> Option<Batch> {
-            let mut batch = self.held.take().or_else(|| self.rx.try_recv().ok())?;
-            while let Ok(next) = self.rx.try_recv() {
-                if let Some(next) = batch.absorb(next) {
-                    self.held.set(Some(next));
-                    break;
-                }
+    pub fn history(&self) -> bool {
+        send(Command::Frame(json!({"method":"history","sub":self.n})))
+    }
+    /// Everything that arrived since the last call, so a slow frame never builds a backlog.
+    pub fn poll(&self) -> Option<Batch> {
+        let mut batch = self.held.take().or_else(|| self.rx.try_recv().ok())?;
+        while let Ok(next) = self.rx.try_recv() {
+            if let Some(next) = batch.absorb(next) {
+                self.held.set(Some(next));
+                break;
             }
-            Some(batch)
         }
+        Some(batch)
     }
-    impl Drop for Timeline {
-        fn drop(&mut self) {
-            send(Command::Stop(self.n));
-        }
+}
+impl Drop for Timeline {
+    fn drop(&mut self) {
+        send(Command::Stop(self.n));
     }
+}
 
 #[test]
 fn waiting_updates_merge_in_order() {
     let entry = |id: &str, text: &str, offset| Entry {
-        turn:Default::default(),
-        status: None, time: None, id: id.into(), kind: "assistant".into(), text: text.into(),
-        call_id: None, name: None, image: None, offset,
+        blocks: vec![],
+        turn: Default::default(),
+        status: None,
+        time: None,
+        id: id.into(),
+        kind: "assistant".into(),
+        text: text.into(),
+        call_id: None,
+        name: None,
+        image: None,
+        offset,
     };
     let batch = |reset, entries| Batch {
-        own_turn: None, prepend: false, has_more: None, reset, stale: false, entries, reason: None,
+        own_turn: None,
+        prepend: false,
+        has_more: None,
+        reset,
+        stale: false,
+        entries,
+        reason: None,
     };
     let mut all = batch(true, vec![entry("a", "一", None)]);
-    assert!(all.absorb(batch(false, vec![entry("a", "二", Some(3))])).is_none());
-    assert!(all.absorb(batch(false, vec![entry("tool", "", None)])).is_none());
-    assert!(all.absorb(batch(false, vec![entry("b", "x", Some(0))])).is_none());
-    assert_eq!(all.entries.iter().map(|e| (e.id.as_str(), e.text.as_str())).collect::<Vec<_>>(),
-        [("a", "一二"), ("tool", ""), ("b", "x")]);
+    assert!(
+        all.absorb(batch(false, vec![entry("a", "二", Some(3))]))
+            .is_none()
+    );
+    assert!(
+        all.absorb(batch(false, vec![entry("tool", "", None)]))
+            .is_none()
+    );
+    assert!(
+        all.absorb(batch(false, vec![entry("b", "x", Some(0))]))
+            .is_none()
+    );
+    assert_eq!(
+        all.entries
+            .iter()
+            .map(|e| (e.id.as_str(), e.text.as_str()))
+            .collect::<Vec<_>>(),
+        [("a", "一二"), ("tool", ""), ("b", "x")]
+    );
     assert!(all.absorb(batch(true, vec![])).is_some());
 }

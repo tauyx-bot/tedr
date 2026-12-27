@@ -13,6 +13,9 @@ impl Reader {
             let mut compactions = HashMap::new();
             let mut leaf = self.mark.pi_leaf.clone();
             let mut switched = false;
+            // Orca rpc-history-import.ts: completedPiHistory. Keep the first
+            // unfinished record's cursor so later appends replay the entire turn.
+            let mut pending = None;
             loop {
                 line.clear();
                 let n = file.read_until(b'\n', &mut line)?;
@@ -61,6 +64,21 @@ impl Reader {
                     switched = true;
                     break;
                 }
+                if self.mark.offset != 0 && !legacy && v["type"] == "message" {
+                    let message = &v["message"];
+                    match text(&message["role"]) {
+                        "user" | "toolResult" => {
+                            pending.get_or_insert_with(|| (at, file_index, leaf.clone()));
+                        }
+                        "assistant" => match message["stopReason"].as_str() {
+                            None | Some("toolUse") => {
+                                pending.get_or_insert_with(|| (at, file_index, leaf.clone()));
+                            }
+                            Some(_) => pending = None,
+                        },
+                        _ => {}
+                    }
+                }
                 anyhow::ensure!(
                     index.insert(id.to_owned(), (parent, at)).is_none(),
                     "Pi 分支 ID 重复"
@@ -75,6 +93,11 @@ impl Reader {
                 self.rows.clear();
                 self.replace = true;
                 continue;
+            }
+            if let Some((at, file_index, complete_leaf)) = pending {
+                offset = at;
+                self.mark.pi_index = file_index;
+                leaf = complete_leaf;
             }
             let mut current = leaf.clone();
             let mut branch = Vec::new();
@@ -116,6 +139,91 @@ impl Reader {
     }
 }
 
+#[test]
+fn pi_blocks_keep_attachments_and_hide_extension_state() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("blocks.jsonl");
+    let cases = [
+        json!({"role":"system","content":"PRIVATE"}),
+        json!({"role":"user","content":[{"type":"text","text":"inspect"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}),
+        json!({"role":"fileMention","files":[{"path":"a.rs","content":"PRIVATE"}]}),
+        json!({"role":"custom","display":false,"content":"PRIVATE"}),
+        json!({"role":"custom","display":true,"content":"visible"}),
+        json!({"role":"bashExecution","command":" ls ","exitCode":2,"output":"  failed"}),
+        json!({"role":"assistant","stopReason":"aborted","content":[]}),
+    ];
+    fs::write(
+        &path,
+        cases
+            .iter()
+            .map(|m| format!("{}\n", json!({"type":"message","message":m})))
+            .collect::<String>(),
+    )?;
+    let rows = read(&path, "pi", None)?.rows;
+    assert_eq!(
+        rows.iter().map(|r| text(&r["kind"])).collect::<Vec<_>>(),
+        [
+            "user",
+            "image",
+            "attachment",
+            "notice",
+            "tool",
+            "result",
+            "notice"
+        ]
+    );
+    assert_eq!(rows[2]["text"], "@a.rs");
+    assert_eq!(rows[4]["status"], "failed");
+    assert_eq!(rows[4]["text"], " ls ");
+    assert_eq!(rows[5]["text"], "  failed");
+    assert!(!json!(rows).to_string().contains("PRIVATE"));
+    Ok(())
+}
+#[test]
+fn external_tail_waits_for_terminal_assistant() -> Result<()> {
+    use std::io::Write;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("adopted.jsonl");
+    let mut file = fs::File::create(&path)?;
+    let msg = |id, parent: Option<&str>, role, stop: Option<&str>| json!({"id":id,"parentId":parent,"type":"message","message":{"role":role,"content":id,"stopReason":stop}});
+    writeln!(file, "{}", msg("a0", None, "assistant", Some("stop")))?;
+    let seed = read(&path, "pi", None)?;
+    writeln!(file, "{}", msg("u1", Some("a0"), "user", None))?;
+    writeln!(file, "{}", msg("a1", Some("u1"), "assistant", Some("stop")))?;
+    writeln!(file, "{}", msg("u2", Some("a1"), "user", None))?;
+    let first = read(&path, "pi", Some(seed.mark))?;
+    assert_eq!(
+        first
+            .rows
+            .iter()
+            .map(|r| text(&r["text"]))
+            .collect::<Vec<_>>(),
+        ["u1", "a1"]
+    );
+    assert_eq!(first.mark.pi_leaf.as_deref(), Some("a1"));
+    writeln!(
+        file,
+        "{}",
+        msg("tool", Some("u2"), "assistant", Some("toolUse"))
+    )?;
+    let held = read(&path, "pi", Some(first.mark))?;
+    assert!(held.rows.is_empty());
+    writeln!(
+        file,
+        "{}",
+        msg("a2", Some("tool"), "assistant", Some("stop"))
+    )?;
+    let last = read(&path, "pi", Some(held.mark))?;
+    assert_eq!(
+        last.rows
+            .iter()
+            .map(|r| text(&r["text"]))
+            .collect::<Vec<_>>(),
+        ["u2", "tool", "a2"]
+    );
+    assert_eq!(last.mark.pi_leaf.as_deref(), Some("a2"));
+    Ok(())
+}
 #[test]
 fn compaction_precedes_kept_messages() -> Result<()> {
     let dir = tempfile::tempdir()?;

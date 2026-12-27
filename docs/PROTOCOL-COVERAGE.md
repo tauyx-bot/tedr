@@ -4,18 +4,32 @@ Orca `bab3c9a4af65e9963174912a6e5bc40e41728bee`，源路径相对 `src/`，许�
 
 | 上游文件及关键依赖 | 上游测试 | Rust 对应及已验证范围 | 状态及差异 |
 | --- | --- | --- | --- |
-| main/native-chat/transcript-history/codex/codex-local-history.ts → transcript-decoding/transcript-line-decoders-codex.ts | journal-codex-history.test.ts、transcript-line-decoders-codex.test.ts | history/orca_codex.rs：paginated_steer_mirrors_across_reads，按 session_meta 选择来源，四条 ordinal 在分批读取和全量读取中一致 | 未完成：history_base 跨文件谱系、摘要校验与损坏图片测试 |
-| main/codex/history/rollouts/codex-rollout-item-projection.ts → structured/items/codex-image-item-translation.ts | transcript-line-decoders-codex.test.ts | 内嵌图补入随后结构化 local_image，不读取路径 | 未完成：非相邻来源、生成图片及完整资源解析 |
-| main/native-chat/agent-session-journal/history-import/journal-codex-history.ts → journal-codex-history-placement.ts | journal-codex-history.test.ts | history/orca_codex.rs：原生轮次、client_id、phase、工具、耗时 | 未完成：跨批次起止事件、所有权及重新排序 |
+| main/native-chat/transcript-history/codex/codex-local-history.ts → codex-rollout-history-source.ts | journal-codex-history.test.ts | history/orca_lineage.rs：三层 history_base、活动/归档/zstd、严格字节与 ordinal 边界、头部复核、循环和截断 | 未完成：超大压缩检查点的跳过策略及文件变动全矩阵 |
+| main/codex/history/rollouts/codex-rollout-item-projection.ts → structured/items/codex-image-item-translation.ts | transcript-line-decoders-codex.test.ts | orca_codex_image.rs：内嵌图、超限和无效编码、单次生成；intervening_usage_does_not_detach_local_image | 未完成：不直接打开 savedPath；远端文件读取须另有受信资源通道 |
+| main/native-chat/agent-session-journal/history-import/journal-codex-history.ts → journal-codex-history-placement.ts | journal-codex-history.test.ts | history/orca_codex.rs：split_lifecycle_replaces_started_and_keeps_terminal，开始、完成、迟到、跨批次耗时 | 未完成：多轮交错时的完整所有权和位置协调 |
 | main/codex/history/journal-views/codex-history-import-plan.ts → codex-history-observations.ts、codex-history-item-keys.ts、codex-history-helper-import.ts | journal-codex-history.test.ts | helper_notifications_and_replayed_items_do_not_open_turns | 未完成：完整 helper、saved constraints 与历史覆盖关系 |
 | main/pi/rpc/rpc-messages.ts → rpc-message-dispatch.ts | rpc-messages.test.ts | providers/pi.rs：concurrent_blocks_and_repeated_stamps，160 个块、迟到增量、相同时间戳及 256 上限 | 未完成：全套事件断言及 usage/custom 块 |
 | main/pi/rpc/rpc-turns.ts → rpc-idle-check.ts、rpc-joined-turns.ts、rpc-retry-activity.ts | rpc-turns.test.ts | providers/pi、sessions/events：空闲确认、代次和 revision 检查 | 未完成：扩展竞争用例、重试活动及 joined-turns |
 | main/native-chat/agent-session-journal/history-import/journal-pi-active-branch.ts → Pi entry decoder | rpc-history-catch-up.test.ts | history/pi_branch.rs：compaction_precedes_kept_messages、branch_change_reprojects_only_active_messages | 未完成：用偏移索引而非临时 SQLite，尚缺大文件与异常分支全套对照 |
-| main/pi/rpc/history/rpc-history-import.ts → rpc-history-catch-up.ts、rpc-history-journal-view.ts | rpc-history-catch-up.test.ts | history、sessions/stream、storage：历史增量和事务游标 | 未完成：未答请求的完整跟踪 |
+| main/pi/rpc/history/rpc-history-import.ts → rpc-history-catch-up.ts、rpc-history-journal-view.ts | rpc-history-catch-up.test.ts | external_tail_waits_for_terminal_assistant：外部补入保留未结束尾部及工具循环；pi_blocks_keep_attachments_and_hide_extension_state：图片、扩展、文件提及、执行和中断 | 未完成：完整的 RPC 与磁盘双源协调 |
+| main/pi/rpc/prompts/rpc-assistant-failure.ts | pi_turn_failure_survives_until_settlement | providers/orca_pi_failure.rs：直接失败、重试成功、重试耗尽和中断 | 未完成：不读取凭据，未进行登录来源分类 |
 | main/acp/timeline/acp-session-update.ts → acp-turn-messages.ts、acp-tool-companion-events.ts | acp-turn-message-numbering.test.ts | providers/cursor、sessions/stream：文本、工具、资源、空增量过滤 | 未完成：完整消息编号和伴随事件 |
 | main/acp/timeline/acp-plan-update.ts | 本地 named_plan_replaces_and_clears_same_item | 标准计划与命名计划，按 ID 覆盖，清除帧隐藏 | 未完成：完整帧保留及重放 |
 | main/acp/acp-dialects/cursor-dialect.ts → acp-reply-notice-failure.ts | cursor-dialect.test.ts | transport_notice_after_work_or_recovery：部分输出、传输错误、恢复及引用 | 未完成：后台任务保留期限与原始错误详情 |
-| main/acp/history/acp-history-replay.ts → acp-history-turn-matching.ts、acp-history-journal-overlay.ts、acp-history-native-followups.ts | acp-history-catch-up-batches.test.ts | history::cursor：仅读 ACP SQLite；排除终端历史 | 未完成：ACP 重放合并、未答请求和分批幂等性 |
+| main/acp/history/acp-history-replay.ts → acp-history-turn-matching.ts、acp-history-journal-overlay.ts、acp-history-native-followups.ts | acp-history-catch-up-batches.test.ts；本地 acp_load_drains_before_response_and_reopens_once | providers/orca_acp_replay.rs、process.rs、storage.rs，按会话和响应边界收集，300 帧连续两次装载；SQLite 事务分批补入 | 未完成：仅空库和已知末行身份可补入；未移植全文候选匹配、未答请求与完整上游批次矩阵 |
 | main/acp/options/acp-resume-cursor-sync.ts → cursor-model-catalog.ts | acp-resume-cursor-sync.test.ts | providers/cursor、models：模型目录与设置回读 | 未完成：完整恢复测试 |
 | shared/native-chat/transcript/folding/native-chat-turn-fold.ts → native-chat-repeated-bot-answer.ts、turns/native-chat-turn-grouping.ts | native-chat-turn-fold.test.ts、native-chat-turn-grouping.test.ts | protocol/src/timeline/fold.rs、orca_turns.rs：steer_keeps_previous_and_first_split_reply | 未完成：机器人重复回复、委派来源、hook 及跨轮细节 |
 | Cursor 终端启动、CLI 恢复 | 排除测试 excludes_terminal_history_and_respects_codex_writer | 无执行器 | 不适用于 tedr：仅支持 ACP |
+
+## 消息语义与验证
+
+适用性核对：Orca `main/acp/session/start/acp-structured-handshake.ts` 仅在 `spec.historyCatchUp` 打开时调用通用重放补入；`main/cursor/cursor-acp-launch-spec.ts` 未开启该选项。OpenCode 的用户文本认领、Antigravity 专用提示词前缀不能当作 Cursor 的协议保证。tedr 的有界捕获、独立数据库读取和精确身份补入是本地适配。`cursor_index_tracks_store_and_wal_not_just_metadata`、`replay_keeps_visible_prompt_and_rich_output` 验证来源和内容块，不证明完整上游覆盖。
+
+| 对象 | 身份、更新、展示及复制 | 状态 |
+|---|---|---|
+| Codex 分页输入 | 结构化输入负责正文；同轮镜像正文及图片槽位一致时补图；允许中间出现用量事件。`intervening_usage_does_not_detach_local_image` | 未完成：跨文件与生成图片 |
+| Pi 文本 | 缺失 contentIndex 时使用 0，消息终态替换对应块；工具切断前后匿名块。`three_protocols_preserve_turns_across_restart` | 未完成：重试、扩展与外部补入 |
+| 可见答复 | 同一投影范围选择和复制，不再二次排除已保留的 commentary。`visible_commentary_is_copyable` | 未完成：重新发送附件、引用与机器人边界 |
+| ACP 工具 | 按轮次与调用 ID 更新，不让缺字段覆盖名称、输入、退出码及终态。 | 未完成：结构化工具详情与后台任务 |
+| ACP 计划 | 有序 PlanStep 列表，按计划 ID 替换，移除时写清除标记；可复制文本在阅读投影时生成 | 未完成：上游重放全量测试 |
+| 资源和异常 | Resource 保存名称和 URI；仅 HTTP(S) 使用链接。未支持行在选字前替换为固定提示。 | 未完成：完整资源内容与错误详情分类 |

@@ -2,6 +2,7 @@
 use crate::providers::{items, text};
 use anyhow::Result;
 mod orca_codex;
+mod orca_lineage;
 mod pi_branch;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as V, json};
@@ -110,7 +111,11 @@ pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>) -> Vec<V> {
             .into_iter()
             .filter(|p| p.file_name().is_some_and(|v| v == "meta.json"))
         {
-            if !fresh(&p) {
+            let Some(parent) = p.parent() else { continue };
+            let store = parent.join("store.db");
+            let wal = parent.join("store.db-wal");
+            let times = [(&p, mtime(&p)), (&store, mtime(&store)), (&wal, mtime(&wal))];
+            if times.iter().all(|(path, time)| seen.get(*path) == Some(time)) {
                 continue;
             }
             let Some(v) = fs::read(&p)
@@ -119,12 +124,14 @@ pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>) -> Vec<V> {
             else {
                 continue;
             };
-            let Some(parent) = p.parent() else { continue };
+            let activity = times[1].1.max(times[2].1);
+            for (path,time) in times { seen.insert(path.clone(),time); }
             if v["hasConversation"] == false {
                 continue;
             }
             let id = parent.file_name().unwrap_or_default().to_string_lossy();
-            out.push(json!({"agent":"cursor","native":id,"cwd":text(&v["cwd"]),"title":text(&v["title"]),"path":parent.join("store.db"),"updatedAt":v["updatedAtMs"].as_u64().unwrap_or_else(||mtime(&p))}));
+            let updated = if activity == 0 { v["updatedAtMs"].as_u64().unwrap_or_else(||mtime(&p)) } else { activity };
+            out.push(json!({"agent":"cursor","native":id,"cwd":text(&v["cwd"]),"title":text(&v["title"]),"path":store,"updatedAt":updated}));
         }
     }
     out
@@ -159,6 +166,7 @@ pub fn signature(path: &Path) -> Option<[u64; 4]> {
 pub struct Mark {
     /// Next unread byte, or the last row read from a Cursor database.
     offset: u64,
+    checkpoint: Option<[u8;32]>,
     /// The turn being read was sent by tedr.
     own: bool,
     version:u32,
@@ -209,6 +217,23 @@ pub struct News {
     pub replace: bool,
 }
 
+/// Validate the file header and the boundary before reusing a JSONL offset.
+fn checkpoint(path:&Path,offset:u64)->Result<[u8;32]> {
+    use sha2::{Digest,Sha256};
+    let mut file=fs::File::open(path)?;
+    let mut digest=Sha256::new();
+    let mut buf=[0;4096];
+    let len=offset.min(buf.len() as u64) as usize;
+    file.read_exact(&mut buf[..len])?;
+    digest.update(&buf[..len]);
+    if offset>len as u64 {
+        file.seek(SeekFrom::Start(offset-len as u64))?;
+        file.read_exact(&mut buf[..len])?;
+        digest.update(&buf[..len]);
+    }
+    Ok(digest.finalize().into())
+}
+
 /// Reads what was added since `mark`, or everything when there is none.
 pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     let cursor = path.extension().is_some_and(|x| x == "db");
@@ -226,13 +251,26 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     } else {
         fs::metadata(path)?.len()
     };
-    let version = match agent { "codex" => 6, "pi" => 5, "cursor" => 5, _ => 3 };
-    let mark = mark.filter(|m| m.offset <= end && (m.offset == 0 || m.version == version));
+    let version = match agent { "codex" => 8, "pi" => 6, "cursor" => 5, _ => 3 };
+    let plain=!cursor && packed.is_none();
+    let valid=match mark.as_ref() {
+        Some(m) if m.offset==0=>true,
+        Some(m) if m.offset<=end && m.version==version=>match (plain,m.checkpoint) {
+            (true,Some(saved))=>checkpoint(path,m.offset)?==saved,
+            _=>true,
+        },
+        _=>false,
+    };
+    let mut mark=mark.unwrap_or_default();
+    if !valid {mark=Mark{sent:std::mem::take(&mut mark.sent),..Default::default()};}
     let mut reader = Reader {
-        replace: mark.is_none(),
-        mark: mark.unwrap_or_default(),
+        replace: !valid,
+        mark,
         rows: vec![],
     };
+    if agent=="codex" && reader.mark.offset==0 {
+        reader.ancestors(packed.as_deref().unwrap_or(path))?;
+    }
     if cursor {
         reader.cursor(path)?;
     } else if agent == "pi" && packed.is_none() {
@@ -250,6 +288,7 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
         reader.lines(file, agent)?;
     }
     reader.mark.version=version;
+    if plain && reader.mark.offset>0 {reader.mark.checkpoint=Some(checkpoint(path,reader.mark.offset)?);}
     if reader.replace && reader.rows.is_empty() && reader.mark.offset>0 && cursor {anyhow::bail!("Cursor 记录中没有可识别的消息");}
     Ok(News {
         rows: reader.rows,
@@ -414,7 +453,19 @@ impl Reader {
             _ => {}
         }
     }
+    fn pi_image(&mut self,id:String,block:&V,output:bool) {
+        let mime=text(&block["mimeType"]);
+        let data=text(&block["data"]);
+        if !matches!(mime,"image/png"|"image/jpeg"|"image/gif"|"image/webp") || data.is_empty() || data.starts_with("blob:") || data.len()>4*1024*1024 {return;}
+        let mut row=json!({"id":id,"kind":"image","text":"","image":format!("data:{mime};base64,{data}")});
+        if output {row["blocks"]=json!([tedr_protocol::timeline::ContentBlock::OutputImage]);}
+        self.push(row);
+    }
     fn pi(&mut self, id: String, v: &V) {
+        if v["type"]=="custom_message" && v["display"]==true {
+            self.say(id,"notice",content(&v["content"]));
+            return;
+        }
         if matches!(text(&v["type"]),"compaction"|"branch_summary") {
             self.say(id,"notice",text(&v["summary"]).into());
             return;
@@ -424,16 +475,37 @@ impl Reader {
         }
         let m = &v["message"];
         match text(&m["role"]) {
-            "user" => self.user(id, None, &content(&m["content"])),
+            "user" => {
+                self.user(id.clone(), None, &content(&m["content"]));
+                for (n,block) in items(&m["content"]).iter().enumerate() {
+                    if block["type"]=="image" {self.pi_image(format!("{id}:image:{n}"),block,false);}
+                }
+            }
+            "custom"|"hookMessage" if m["display"]==true => self.say(id.clone(),"notice",content(&m["content"])),
+            "fileMention" => {
+                for (n,file) in items(&m["files"]).iter().enumerate() {
+                    if let Some(path)=file["path"].as_str().map(str::trim).filter(|s|!s.is_empty()) {
+                        self.say(format!("{id}:mention:{n}"),"attachment",format!("@{path}"));
+                    }
+                }
+            }
+            "bashExecution"|"pythonExecution" => {
+                let (name,source)=if m["role"]=="bashExecution" {("bash",text(&m["command"]))}else{("python",text(&m["code"]))};
+                let exit=m["exitCode"].as_i64();
+                let status=if m["cancelled"]==true {"interrupted"}else if exit.is_some_and(|code|code!=0){"failed"}else{"completed"};
+                self.push(json!({"id":id,"kind":"tool","callId":id,"name":name,"text":source,"status":status,"blocks":[tedr_protocol::timeline::ContentBlock::ToolCall{name:name.into(),input:Some(source.into()),exit_code:exit}]}));
+                self.result(&id,text(&m["output"]).into());
+            }
             "assistant" if m["content"].is_string() => {
-                self.say(id, "assistant", content(&m["content"]))
+                self.say(id.clone(), "assistant", content(&m["content"]))
             }
             "assistant" => {
                 for (n, b) in items(&m["content"]).iter().enumerate() {
                     let id = format!("{id}:{n}");
                     match text(&b["type"]) {
                         "text" => self.say(id, "assistant", text(&b["text"]).into()),
-                        "thinking" => self.say(id, "thinking", text(&b["thinking"]).into()),
+                        "thinking" => self.say(id, "thinking", b["thinking"].as_str().unwrap_or(text(&b["text"])).into()),
+                        "image" => self.pi_image(id,b,true),
                         "toolCall" => self.call(text(&b["id"]), text(&b["name"]), &b["arguments"]),
                         _ => {}
                     }
@@ -450,6 +522,9 @@ impl Reader {
                 }
             }
             _ => {}
+        }
+        if m["role"]=="assistant" && m["stopReason"]=="aborted" {
+            self.say(format!("{id}:aborted"),"notice","已中断".into());
         }
     }
     fn call(&mut self, call: &str, name: &str, args: &V) {
@@ -648,6 +723,57 @@ mod tests {
             ["user:问", "thinking:想", "assistant:先看", "tool:ls", "result:无"]
         );
         assert_eq!(news.rows[3]["status"], "failed");
+        Ok(())
+    }
+    #[test]
+    fn equal_length_replacement_invalidates_cursor() -> Result<()> {
+        let root=tempfile::tempdir()?;
+        for agent in ["codex","pi"] {
+            let path=root.path().join(format!("{agent}.jsonl"));
+            let line=|body|{
+                let record=if agent=="pi" {json!({"type":"message","message":{"role":"user","content":body}})} else {json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":body}]}})};
+                format!("{record}\n")
+            };
+            fs::write(&path,line("one"))?;
+            let old=read(&path,agent,None)?;
+            fs::write(&path,line("two"))?;
+            let changed=read(&path,agent,Some(old.mark))?;
+            assert!(changed.replace,"{agent}");
+            assert_eq!(changed.rows[0]["text"],"two");
+            fs::write(&path,line("two")+&line("three"))?;
+            let next=read(&path,agent,Some(changed.mark))?;
+            assert!(!next.replace);
+            assert_eq!(next.rows.len(),1);
+            assert_eq!(next.rows[0]["text"],"three");
+        }
+        Ok(())
+    }
+    #[test]
+    fn cursor_index_tracks_store_and_wal_not_just_metadata() -> Result<()> {
+        use std::time::Duration;
+        let root=tempfile::tempdir()?;
+        let base=root.path().join(".cursor");
+        let acp=base.join("acp-sessions/active");
+        for dir in [&acp,&base.join("chats/terminal"),&base.join("acp-sessions/empty")] {
+            fs::create_dir_all(dir)?;
+            fs::write(dir.join("meta.json"),json!({"cwd":root.path(),"title":"same","updatedAtMs":1,"hasConversation":!dir.ends_with("empty")}).to_string())?;
+            fs::write(dir.join("store.db"),[])?;
+        }
+        let mut seen=HashMap::new();
+        let mut scan=||discover(root.path(),&mut seen).into_iter().filter(|r|r["agent"]=="cursor").collect::<Vec<_>>();
+        let first=scan();
+        assert_eq!(first.len(),1);
+        assert_eq!(first[0]["native"],"active");
+        assert!(scan().is_empty());
+        for (file,t) in [("store.db",2_000_000_000),("store.db-wal",2_000_000_001)] {
+            let f=fs::File::create(acp.join(file))?;
+            f.set_modified(UNIX_EPOCH+Duration::from_secs(t))?;
+            drop(f);
+            let changed=scan();
+            assert_eq!(changed.len(),1,"{file}");
+            assert_eq!(changed[0]["updatedAt"],t*1000);
+            assert!(scan().is_empty());
+        }
         Ok(())
     }
     #[test]

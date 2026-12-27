@@ -72,6 +72,15 @@ pub fn run() -> Result<()> {
                 if let Some(id) = p["sessionId"].as_str() {
                     native = id.to_owned();
                 }
+                if native=="long-replay" {
+                    for i in 0..300 {
+                        event("session/update",json!({"sessionId":native,"update":{
+                            "sessionUpdate":if i%2==0 {"user_message_chunk"} else {"agent_message_chunk"},
+                            "messageId":format!("msg-{i}"),"content":{"type":"text","text":format!("replay-{i}")}
+                        }}));
+                    }
+                    event("session/update",json!({"sessionId":"foreign","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"foreign"}}}));
+                }
                 reply(json!({"sessionId":native,"models":{"currentModelId":"fixture"}}));
             }
             "turn/start" | "prompt" | "session/prompt" => {
@@ -96,6 +105,16 @@ pub fn run() -> Result<()> {
                 } else if pi {
                     reply(json!({}));
                 }
+                if pi && matches!(msg,"pi-recovered"|"pi-failed"|"pi-aborted"|"pi-error") {
+                    emit(json!({"type":"agent_start"}));
+                    emit(json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"部分结果"}],"errorMessage":"initial failure","stopReason":if msg=="pi-aborted"{"aborted"}else{"error"}}}));
+                    if matches!(msg,"pi-recovered"|"pi-failed") {
+                        emit(json!({"type":"auto_retry_start","attempt":1}));
+                        emit(json!({"type":"auto_retry_end","success":msg=="pi-recovered","finalError":"retry exhausted"}));
+                    }
+                    emit(json!({"type":"agent_settled"}));
+                    continue;
+                }
                 if msg=="turn-contract" {
                     if codex {
                         event("item/plan/delta",json!({"itemId":"steps","delta":"计划草稿"}));
@@ -111,7 +130,7 @@ pub fn run() -> Result<()> {
                         for body in ["开始检查","校验完成"]{
                             emit(json!({"type":"turn_start"}));
                             emit(json!({"type":"message_start","message":{"role":"assistant"}}));
-                            emit(json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"待校正"}}));
+                            emit(json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"待校正"}}));
                             emit(json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":body}]}}));
                             if body=="开始检查"{emit(json!({"type":"tool_execution_end","toolCallId":"inspect","toolName":"bash","isError":true}));}
                             emit(json!({"type":"turn_end"}));
