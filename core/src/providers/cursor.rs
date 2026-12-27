@@ -156,3 +156,109 @@ pub(crate) async fn cli_confirmation(events: &mut mpsc::Receiver<V>) -> Result<V
     .await
     .map_err(|_| anyhow::anyhow!("Cursor CLI 确认超时"))?
 }
+
+pub(super) async fn initialize(pipe: &Pipe, info: V) -> Result<&'static str> {
+    let init=pipe.call("initialize",json!({"protocolVersion":1,"clientInfo":info,"clientCapabilities":{"_meta":{"parameterizedModelPicker":true},"terminal":false}})).await?;
+    Ok(
+        if init["agentCapabilities"]["loadSession"] != true
+            && !init["agentCapabilities"]["sessionCapabilities"]["resume"].is_null()
+        {
+            "session/resume"
+        } else {
+            "session/load"
+        },
+    )
+}
+impl Agent {
+    pub(super) async fn open_cursor(&mut self, cwd: &Path, native: Option<&str>) -> Result<()> {
+        let mut params = json!({"cwd":cwd,"mcpServers":[]});
+        if let Some(id) = native {
+            params["sessionId"] = json!(id);
+        }
+        let v = self
+            .pipe
+            .call(
+                if native.is_some() {
+                    self.resume_method
+                } else {
+                    "session/new"
+                },
+                params,
+            )
+            .await?;
+        self.native = v["sessionId"]
+            .as_str()
+            .or(native)
+            .unwrap_or_default()
+            .into();
+        self.settings.model = v["models"]["currentModelId"].as_str().map(str::to_owned);
+        self.config(&v["configOptions"]);
+        Ok(())
+    }
+    pub fn config(&mut self, options: &V) {
+        if !options.is_array() {
+            return;
+        }
+        self.configs = options.clone();
+        for option in items(options) {
+            match text(&option["category"]) {
+                "model" => self.settings.model = option["currentValue"].as_str().map(str::to_owned),
+                "thought_level" => {
+                    self.settings.thinking = option["currentValue"].as_str().map(str::to_owned)
+                }
+                _ => {}
+            }
+        }
+    }
+    pub(super) async fn configure_cursor(&mut self, field: &str, value: &str) -> Result<()> {
+        ensure!(field != "permission");
+        let category = if field == "model" {
+            "model"
+        } else {
+            "thought_level"
+        };
+        if let Some(o) = items(&self.configs)
+            .iter()
+            .find(|o| o["category"] == category || o["id"] == category)
+        {
+            let v = self
+                .pipe
+                .call(
+                    "session/set_config_option",
+                    json!({"sessionId":self.native,"configId":o["id"],"value":value}),
+                )
+                .await?;
+            self.config(&v["configOptions"]);
+            ensure!(
+                (if field == "model" {
+                    &self.settings.model
+                } else {
+                    &self.settings.thinking
+                })
+                .as_deref()
+                    == Some(value),
+                "Cursor 未确认设置"
+            );
+            return Ok(());
+        }
+        ensure!(field == "model", "Cursor 未提供该选项");
+        self.pipe
+            .call(
+                "session/set_model",
+                json!({"sessionId":self.native,"modelId":value}),
+            )
+            .await?;
+        self.settings.model = Some(value.into());
+        self.settings.thinking = None;
+        Ok(())
+    }
+    pub(super) async fn send_cursor(&mut self, id: &str, input: Vec<V>) -> Result<()> {
+        self.pipe
+            .acceptance
+            .prompt(&self.pipe, &self.native, id, input)
+            .await
+    }
+    pub(super) async fn interrupt_cursor(&self) -> Result<()> {
+        self.pipe.write(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.native}})).await
+    }
+}

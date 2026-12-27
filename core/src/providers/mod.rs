@@ -33,24 +33,16 @@ impl Agent {
     pub async fn start(kind: &str, cwd: &Path) -> Result<(Self, mpsc::Receiver<V>)> {
         let start = std::time::Instant::now();
         let (pipe, events) = Pipe::spawn(kind, cwd)?;
-        let mut resume_method = "session/load";
-        if kind != "pi" {
-            let info = json!({"name":"tedr","version":env!("CARGO_PKG_VERSION")});
-            let params = if kind == "codex" {
-                json!({"clientInfo":info,"capabilities":{"experimentalApi":true}})
-            } else {
-                json!({"protocolVersion":1,"clientInfo":info,"clientCapabilities":{"_meta":{"parameterizedModelPicker":true},"terminal":false}})
-            };
-            let init = pipe.call("initialize", params).await?;
-            if kind == "codex" {
-                pipe.write(json!({"jsonrpc":"2.0","method":"initialized"}))
-                    .await?;
-            } else if init["agentCapabilities"]["loadSession"] != true
-                && !init["agentCapabilities"]["sessionCapabilities"]["resume"].is_null()
-            {
-                resume_method = "session/resume";
+        let kind: Provider = kind.parse().map_err(|_| anyhow::anyhow!("未知 Agent"))?;
+        let info = json!({"name":"tedr","version":env!("CARGO_PKG_VERSION")});
+        let resume_method = match kind {
+            Provider::Codex => {
+                codex::initialize(&pipe, info).await?;
+                ""
             }
-        }
+            Provider::Pi => "",
+            Provider::Cursor => cursor::initialize(&pipe, info).await?,
+        };
         let init_us = start
             .elapsed()
             .as_micros()
@@ -59,7 +51,7 @@ impl Agent {
             Self {
                 pipe: pipe.into(),
                 init_us,
-                kind: kind.parse().map_err(|_| anyhow::anyhow!("未知 Agent"))?,
+                kind,
                 native: String::new(),
                 settings: Settings::default(),
                 full: false,
@@ -72,71 +64,9 @@ impl Agent {
     }
     pub async fn open(&mut self, cwd: &Path, native: Option<&str>) -> Result<()> {
         match self.kind {
-            Provider::Codex => {
-                let result = if let Some(id) = native {
-                    let params = json!({"cwd":cwd,"threadId":id,"excludeTurns":true});
-                    match self.pipe.call("thread/resume", params.clone()).await {
-                        Err(e)
-                            if ["is closing", "already has an active writer"].iter().any(
-                                |reason| e.to_string().contains(&format!("thread {id} {reason}")),
-                            ) =>
-                        {
-                            tokio::time::sleep(Duration::from_millis(150)).await;
-                            self.pipe.call("thread/resume", params).await?
-                        }
-                        r => r?,
-                    }
-                } else {
-                    self.pipe.call("thread/start",json!({"cwd":cwd,"sandbox":"danger-full-access","approvalPolicy":"never"})).await?
-                };
-                self.native = text(&result["thread"]["id"]).into();
-                self.settings = Settings {
-                    model: result["model"].as_str().map(str::to_owned),
-                    thinking: result["reasoningEffort"].as_str().map(str::to_owned),
-                    permission: result["collaborationMode"]["mode"]
-                        .as_str()
-                        .map(str::to_owned),
-                    ..Default::default()
-                };
-                self.full = native.is_none()
-                    && result["sandbox"]["type"] == "dangerFullAccess"
-                    && result["approvalPolicy"] == "never";
-            }
-            Provider::Pi => {
-                let result = if let Some(id) = native {
-                    self.pipe
-                        .call("pi:switch_session", json!({"sessionPath":id}))
-                        .await?
-                } else {
-                    self.pipe.call("pi:new_session", json!({})).await?
-                };
-                ensure!(result["cancelled"] != true, "Pi 取消切换");
-                self.pi_state().await?;
-            }
-            _ => {
-                let mut params = json!({"cwd":cwd,"mcpServers":[]});
-                if let Some(id) = native {
-                    params["sessionId"] = json!(id);
-                }
-                let v = self
-                    .pipe
-                    .call(
-                        if native.is_some() {
-                            self.resume_method
-                        } else {
-                            "session/new"
-                        },
-                        params,
-                    )
-                    .await?;
-                self.native = v["sessionId"]
-                    .as_str()
-                    .or(native)
-                    .unwrap_or_default()
-                    .into();
-                self.settings.model = v["models"]["currentModelId"].as_str().map(str::to_owned);
-                self.config(&v["configOptions"]);
-            }
+            Provider::Codex => self.open_codex(cwd, native).await?,
+            Provider::Pi => self.open_pi(native).await?,
+            Provider::Cursor => self.open_cursor(cwd, native).await?,
         }
         ensure!(
             !self.native.is_empty()
@@ -145,37 +75,6 @@ impl Agent {
             "Agent 未确认会话身份"
         );
         Ok(())
-    }
-    async fn pi_state(&mut self) -> Result<()> {
-        let v = self.pipe.call("pi:get_state", json!({})).await?;
-        let path = text(&v["sessionFile"]);
-        ensure!(
-            self.native.is_empty() || self.native == path,
-            "Pi 会话已改变"
-        );
-        self.native = path.into();
-        let model = &v["model"];
-        self.settings.model = model["id"]
-            .as_str()
-            .zip(model["provider"].as_str())
-            .map(|(id, p)| format!("{p}/{id}"));
-        self.settings.thinking = v["thinkingLevel"].as_str().map(str::to_owned);
-        Ok(())
-    }
-    pub fn config(&mut self, options: &V) {
-        if !options.is_array() {
-            return;
-        }
-        self.configs = options.clone();
-        for option in items(options) {
-            match text(&option["category"]) {
-                "model" => self.settings.model = option["currentValue"].as_str().map(str::to_owned),
-                "thought_level" => {
-                    self.settings.thinking = option["currentValue"].as_str().map(str::to_owned)
-                }
-                _ => {}
-            }
-        }
     }
     pub async fn set(&mut self, op: &str, value: &str) -> Result<()> {
         let field = match op {
@@ -186,87 +85,9 @@ impl Agent {
         };
         ensure!(!value.is_empty(), "空配置");
         match self.kind {
-            Provider::Codex => {
-                let mut v = json!({"threadId":self.native});
-                match field {
-                    "model" => v["model"] = json!(value),
-                    "thinking" => v["effort"] = json!(value),
-                    _ => {
-                        ensure!(
-                            matches!(value, "plan" | "default") && self.settings.model.is_some(),
-                            "无法切换计划模式"
-                        );
-                        v["collaborationMode"] = json!({"mode":value,"settings":{"model":self.settings.model,"reasoning_effort":self.settings.thinking,"developer_instructions":null}});
-                    }
-                }
-                self.pipe.call("thread/settings/update", v).await?;
-            }
-            Provider::Pi => {
-                if field == "model" {
-                    let (provider, id) = value
-                        .split_once('/')
-                        .ok_or_else(|| anyhow::anyhow!("Pi 需要 provider/modelId"))?;
-                    self.pipe
-                        .call("pi:set_model", json!({"provider":provider,"modelId":id}))
-                        .await?;
-                } else {
-                    ensure!(field == "thinking");
-                    self.pipe
-                        .call("pi:set_thinking_level", json!({"level":value}))
-                        .await?;
-                }
-                self.pi_state().await?;
-                ensure!(
-                    (if field == "model" {
-                        &self.settings.model
-                    } else {
-                        &self.settings.thinking
-                    })
-                    .as_deref()
-                        == Some(value),
-                    "Pi 未确认设置"
-                );
-                return Ok(());
-            }
-            _ => {
-                ensure!(field != "permission");
-                let category = if field == "model" {
-                    "model"
-                } else {
-                    "thought_level"
-                };
-                if let Some(o) = items(&self.configs)
-                    .iter()
-                    .find(|o| o["category"] == category || o["id"] == category)
-                {
-                    let v = self
-                        .pipe
-                        .call(
-                            "session/set_config_option",
-                            json!({"sessionId":self.native,"configId":o["id"],"value":value}),
-                        )
-                        .await?;
-                    self.config(&v["configOptions"]);
-                    ensure!(
-                        (if field == "model" {
-                            &self.settings.model
-                        } else {
-                            &self.settings.thinking
-                        })
-                        .as_deref()
-                            == Some(value),
-                        "Cursor 未确认设置"
-                    );
-                    return Ok(());
-                }
-                ensure!(field == "model", "Cursor 未提供该选项");
-                self.pipe
-                    .call(
-                        "session/set_model",
-                        json!({"sessionId":self.native,"modelId":value}),
-                    )
-                    .await?;
-            }
+            Provider::Codex => self.configure_codex(field, value).await?,
+            Provider::Pi => return self.configure_pi(field, value).await,
+            Provider::Cursor => return self.configure_cursor(field, value).await,
         }
         if field == "model" && self.settings.model.as_deref() != Some(value) {
             self.settings.thinking = None;
@@ -304,38 +125,16 @@ impl Agent {
             }
         }
         match self.kind {
-            Provider::Codex => {
-                if !self.full {
-                    self.pipe.call("thread/settings/update",json!({"threadId":self.native,"approvalPolicy":"never","sandboxPolicy":{"type":"dangerFullAccess"}})).await?;
-                    self.full = true;
-                }
-                let v = self
-                    .pipe
-                    .call(
-                        "turn/start",
-                        json!({"threadId":self.native,"clientUserMessageId":id,"input":input}),
-                    )
-                    .await?;
-                self.turn = text(&v["turn"]["id"]).into();
-            }
-            Provider::Pi => {
-                self.pipe
-                    .call("pi:prompt", json!({"message":message,"images":images}))
-                    .await?;
-            }
-            _ => {
-                self.pipe
-                    .acceptance
-                    .prompt(&self.pipe, &self.native, id, input)
-                    .await?
-            }
+            Provider::Codex => self.send_codex(id, input).await,
+            Provider::Pi => self.send_pi(message, images).await,
+            Provider::Cursor => self.send_cursor(id, input).await,
         }
-        Ok(())
     }
     pub async fn interrupt(&self) -> Result<()> {
-        match self.kind{Provider::Codex=>{self.pipe.call("turn/interrupt",json!({"threadId":self.native,"turnId":self.turn})).await?;},
-            Provider::Pi=>{self.pipe.call("pi:abort",json!({})).await?;},
-            _=>self.pipe.write(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.native}})).await?}
-        Ok(())
+        match self.kind {
+            Provider::Codex => self.interrupt_codex().await,
+            Provider::Pi => self.interrupt_pi().await,
+            Provider::Cursor => self.interrupt_cursor().await,
+        }
     }
 }
