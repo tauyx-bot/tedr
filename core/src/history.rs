@@ -280,7 +280,7 @@ pub(crate) fn tail_preview(path:&Path)->Result<Vec<V>> {
         let skip=file.by_ref().take(len).skip_until(b'\n')? as u64;
         let mut reader=Reader{replace:false,mark:Default::default(),rows:vec![]};
         reader.mark.offset=start+skip;
-        reader.lines(file.by_ref().take(len-skip),"codex")?;
+        reader.codex_lines(file.by_ref().take(len-skip))?;
         let n=reader.rows.len();
         if n<30 && len<1048576 {continue;}
         if let Some(first)=reader.rows.iter().enumerate().skip(n.saturating_sub(100)).find(|(_,e)|e["kind"]=="user").map(|(i,_)|i) {
@@ -294,13 +294,22 @@ pub(crate) fn tail_preview(path:&Path)->Result<Vec<V>> {
 pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     let cursor = path.extension().is_some_and(|x| x == "db");
     let packed = packed(path);
+    let mut pi = if agent == "pi" {
+        Some(if let Some(archive) = &packed {
+            // Pi's active branch index seeks back to selected records.
+            let mut file = tempfile::tempfile()?;
+            std::io::copy(&mut unpack(archive)?, &mut file)?;
+            file.rewind()?;
+            file
+        } else { fs::File::open(path)? })
+    } else { None };
     let open = || -> Result<Box<dyn Read>> {
         Ok(match &packed {
             Some(packed) => Box::new(unpack(packed)?),
             None => Box::new(fs::File::open(path)?),
         })
     };
-    let version = match agent { "codex" => 9, "pi" => 7, "cursor" => 5, _ => 3 };
+    let version = match agent { "codex" => 9, "pi" => 8, "cursor" => 5, _ => 3 };
     let mut input = None;
     let mut digest = Sha256::new();
     let valid=match mark.as_ref() {
@@ -310,10 +319,13 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
             m.offset <= end as u64
         }
         Some(m) if m.version == version && m.checkpoint.is_some() => {
-            let mut file = open()?;
-            let n = std::io::copy(&mut file.by_ref().take(m.offset), &mut digest)?;
+            let file: &mut dyn Read = match pi.as_mut() {
+                Some(file) => file,
+                None => input.insert(open()?).as_mut(),
+            };
+            let n = std::io::copy(&mut file.take(m.offset), &mut digest)?;
             let matches = n == m.offset && Some(digest.clone().finalize().into()) == m.checkpoint;
-            if matches { input = Some(file); } else { digest.reset(); }
+            if !matches { input = None; digest.reset(); }
             matches
         },
         _=>false,
@@ -336,21 +348,20 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     }
     if cursor {
         reader.cursor(path)?;
-    } else if agent == "pi" && packed.is_none() {
+    } else if let Some(mut file) = pi {
         let start = reader.mark.offset;
-        reader.pi_file(path)?;
-        let mut file = match input {
-            Some(file) if !reader.replace => file,
-            _ => { digest.reset(); open()? }
-        };
-        let len = reader.mark.offset - if reader.replace { 0 } else { start };
+        reader.pi_file(&mut file)?;
+        let from = if reader.replace { digest.reset(); 0 } else { start };
+        file.seek(SeekFrom::Start(from))?;
+        let len = reader.mark.offset - from;
         let n = std::io::copy(&mut file.by_ref().take(len), &mut digest)?;
         anyhow::ensure!(n == len, "历史读取期间文件已截断");
         reader.mark.checkpoint = Some(digest.finalize().into());
     } else {
         let input = match input { Some(file) => file, None => open()? };
         let mut file = JournalRead { input, complete: digest.clone(), digest };
-        reader.lines(BufReader::new(&mut file), agent)?;
+        anyhow::ensure!(agent == "codex", "未知历史格式");
+        reader.codex_lines(BufReader::new(&mut file))?;
         reader.mark.checkpoint = Some(file.complete.finalize().into());
     }
     reader.mark.version=version;
@@ -433,13 +444,11 @@ impl Reader {
         self.push(json!({"id":format!("{call}:diff:{n}"),"callId":call,"kind":"diff","name":path,"text":cut(body)}));
     }
 
-    fn lines(&mut self, mut file: impl BufRead, agent: &str) -> Result<()> {
+    fn codex_lines(&mut self, mut file: impl BufRead) -> Result<()> {
         let mut line = vec![];
         loop {
             line.clear();
-            let n = if agent == "codex" {
-                orca_lineage::rollout_line(&mut file,&mut line,orca_lineage::LINE_LIMIT)?
-            } else {file.read_until(b'\n', &mut line)?};
+            let n = orca_lineage::rollout_line(&mut file,&mut line,orca_lineage::LINE_LIMIT)?;
             // The writer may be in the middle of the last line.
             if n == 0 || line.last() != Some(&b'\n') {
                 return Ok(());
@@ -448,11 +457,7 @@ impl Reader {
             let record=record_line(&line,self.mark.offset)?;
             self.mark.offset += n as u64;
             if let Some(v) = record {
-                if agent == "codex" {
-                    self.codex(id, &v);
-                } else {
-                    self.pi(id, &v);
-                }
+                self.codex(id, &v);
             }
         }
     }

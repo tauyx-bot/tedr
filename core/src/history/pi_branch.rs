@@ -3,8 +3,8 @@
 use super::*;
 
 impl Reader {
-    pub(super) fn pi_file(&mut self, path: &Path) -> Result<()> {
-        let mut file = BufReader::new(fs::File::open(path)?);
+    pub(super) fn pi_file(&mut self, file: &mut fs::File) -> Result<()> {
+        let mut file = BufReader::new(file);
         let mut line = Vec::new();
         loop {
             let mut offset = self.mark.offset;
@@ -274,5 +274,12 @@ fn branch_change_reprojects_only_active_messages() -> Result<()> {
     assert_eq!(next.rows, read(&path, "pi", None)?.rows);
     assert_eq!(next.rows.len(), 2);
     assert_eq!(next.rows[1]["text"], "new");
+    drop(out);
+    fs::write(path.with_extension("jsonl.zst"), zstd::encode_all(fs::File::open(&path)?, 1)?)?;
+    fs::remove_file(&path)?;
+    let archived = read(&path, "pi", None)?;
+    assert_eq!(archived.rows, next.rows);
+    let reopened = read(&path, "pi", Some(archived.mark))?;
+    assert!(!reopened.replace && reopened.rows.is_empty());
     Ok(())
 }
