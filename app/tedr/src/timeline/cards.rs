@@ -134,6 +134,7 @@ impl Desk {
             _ if plan && r.expanded => (IconName::FileText, "收起计划".into()),
             _ if plan => (IconName::FileText, r.title.to_string()),
             _ if summary => (IconName::Terminal, r.title.to_string()),
+            _ if r.kind.as_ref()=="compaction" => (IconName::FileText, r.title.to_string()),
             _ if diff => (IconName::Pencil, "修改了文件".into()),
             _ if r.kind.as_ref()=="thinking" => (IconName::Sparkles, r.title.to_string()),
             ToolClass::SubAgent => (IconName::Terminal, "子任务".into()),
@@ -180,7 +181,7 @@ impl Desk {
                     .when(r.failed && !summary, |v| v.text_color(rgb(0xba3434)))
                     .child(label.clone()),
             );
-        if !summary && !plan && !failure && r.kind.as_ref()!="thinking" {
+        if !summary && !plan && !failure && !matches!(r.kind.as_ref(),"thinking"|"compaction") {
             let detail = chat_list::rows::file_name(&r.body).unwrap_or_else(|| {
                 if diff {
                     r.title.to_string()

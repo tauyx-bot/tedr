@@ -23,7 +23,7 @@ impl Desk {
         if self.rich.scanned == Some(stamp) { return None; }
         let mut jobs = Vec::new();
         for row in data.rows[top..].iter().take(88).chain(data.rows[top.saturating_sub(8)..top].iter().rev()) {
-            if !matches!(row.kind.as_ref(), "assistant" | "user" | "plan")
+            if !matches!(row.kind.as_ref(), "assistant" | "user" | "plan" | "compaction")
                 || row.collapsed()
                 || !row.body.contains([
                     '#', '*', '_', '`', '|', '~', '$', '\\', '[', '>', '\n', '-', '+', '.', ')',
@@ -57,7 +57,7 @@ impl Desk {
             .take(100)
         {
             if row.body == job.text
-                && (if job.user { row.kind.as_ref() == "user" } else { matches!(row.kind.as_ref(), "assistant" | "plan") })
+                && (if job.user { row.kind.as_ref() == "user" } else { matches!(row.kind.as_ref(), "assistant" | "plan" | "compaction") })
             {
                 chat.data.feed.list.remeasure_items(i..i + 1);
             }
@@ -360,7 +360,7 @@ impl Desk {
                         .child(scope.plain(row.body.clone()))
                 }
                 "image" => body = body.child(self.thumbnail(row, cx)),
-                "assistant" | "user" | "plan" => {
+                "assistant" | "user" | "plan" | "compaction" => {
                     if let Some(doc) = self.rich.get(&row.body, k == "user") {
                         let mut number = 0;
                         let cards = doc.cards(Some(&scope), |_, lang, source, lines| {

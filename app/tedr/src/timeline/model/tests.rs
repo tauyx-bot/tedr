@@ -74,6 +74,31 @@ fn unsupported_frame_is_never_a_selection_source(){
     assert_eq!(transcript.rows[0].body.as_ref(),"暂不支持此消息类型");
 }
 #[test]
+fn compaction_summary_folds_and_transient_activity_clears() {
+    let mut update = batch("summary");
+    update.entries[0].kind = "compaction".into();
+    let mut status = update.entries[0].clone();
+    status.kind = "notice".into();
+    status.id = "activity".into();
+    status.text = "retry".into();
+    update.entries.push(status.clone());
+    let mut data = Transcript::default();
+    data.apply(update);
+    assert_eq!(data.rows.len(), 2);
+    assert!(data.rows[0].collapsed());
+    let id = data.rows[0].id.clone();
+    data.toggle(&id);
+    assert!(data.rows[0].expanded);
+    let mut clear = batch("");
+    status.status = Some("removed".into());
+    status.text.clear();
+    clear.entries = vec![status];
+    data.apply(clear);
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].id, id);
+}
+
+#[test]
 fn failure_details_are_virtualized_only_after_disclosure() {
     let full=format!("编译失败\n{}结束", "诊断行\n".repeat(900));
     let mut b=batch(&full);

@@ -4,6 +4,8 @@ Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/acp/timeline/acp-tool-companion
 
 ## Orca 轮次规则
 
+Pi 活动局部适配 Orca `bab3c9a4` 的 `src/main/pi/rpc/rpc-retry-activity.ts`、`rpc-compaction.ts`（Lovecast Inc., MIT）。重试仅显示临时状态，不回显原始诊断。压缩成功保留可用摘要和估计 token 数，取消不创建错误行。未覆盖主动请求压缩的等待队列。
+
 Orca `bab3c9a4` 的 `src/main/pi/rpc/rpc-turns.ts`、`rpc-idle-check.ts`、`rpc-turns.test.ts` 为 Pi 空闲竞争行为参考。Rust 走现有进程有界队列和会话代次；模拟 RPC 工作流使用自有进程和 SQLite 断言。除 `agent_settled` 外还支持仅有 `agent_end` 时查询确认，未将结束通知直接判定为成功。
 
 `history/orca_lineage.rs` 的 `rollout_line` 局部适配 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/native-chat/transcript-history/codex/codex-local-history.ts` 和 `src/main/native-chat/transcript-streaming/transcript-stream-lines.ts`。使用 Rust `BufRead` 计数并跳过 16 MiB 以上的标准 compacted 检查点；活动文件半行等后续追加，父段要求完整边界。

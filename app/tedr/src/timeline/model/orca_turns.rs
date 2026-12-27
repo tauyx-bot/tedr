@@ -92,7 +92,7 @@ impl Transcript {
             let mut i = first;
             let mut header = None;
             while i < end {
-                if entry(i).kind == "plan" && entry(i).status.as_deref() == Some("removed") {
+                if entry(i).status.as_deref() == Some("removed") {
                     i += 1;
                     continue;
                 }

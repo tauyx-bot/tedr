@@ -55,3 +55,5 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 新轮次：本人发送确认后，提示行应位于可视区顶部 -2 到 +65 逻辑像素；短回复及完成时保持位置，长回复跟随，主动上滚后解除。失败、排队未执行、后台更新不触发定位。
 
 历史实验记录：[传输](REPORT.md)、[优化](OPTIMIZATION.md)、[薄宿主](HOST.md)、[源码研究](RESEARCH.md)。其中的命令与源码路径已退役。完整 Runtime 见 [三机数据](lan.json) 和 [测量口径](../core/UPSTREAM.md)。
+
+Pi 重试与压缩：`pi_turn_failure_survives_until_settlement` 检查成功、重试耗尽、取消和部分结果，历史页应保留同轮摘要且没有临时运行状态。`structured_activity_rows` 使用隔离结构化消息，点击摘要展开后采集 `compaction-summary.png`，再次收起后正文不再可见。已查看 1920×1182 样例，不能替代最终三尺寸矩阵。

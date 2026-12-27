@@ -83,6 +83,39 @@ fn concurrent_blocks_and_repeated_stamps() {
         format!("message:ts:{ts}:2:0:assistant")
     );
 }
+// Orca rpc-compaction.ts: cancellation clears activity without a failure row.
+fn compaction(frame: &V) -> Option<tedr_protocol::timeline::Entry> {
+    use tedr_protocol::timeline::Entry;
+    let result = &frame["result"];
+    let mut row = Entry { kind: "compaction".into(), ..Default::default() };
+    if result.is_object() {
+        row.text = text(&result["summary"]).into();
+        if let (Some(before), Some(after)) = (result["tokensBefore"].as_u64(), result["estimatedTokensAfter"].as_u64()) {
+            row.name = Some(format!("上下文压缩 · {before} → 约 {after} tokens"));
+        }
+        if row.text.trim().is_empty() {
+            row.kind = "notice".into();
+            row.text = row.name.take().unwrap_or_else(|| "已压缩上下文".into());
+        }
+    } else {
+        let error = text(&frame["errorMessage"]);
+        if frame["aborted"] == true || error.trim().is_empty() { return None; }
+        row.name = Some("上下文压缩失败".into());
+        row.status = Some("failed".into());
+        row.text = error.chars().take(512).collect();
+    }
+    Some(row)
+}
+
+#[test]
+fn cancelled_compaction_is_not_a_failure() {
+    assert!(compaction(&json!({"aborted":true,"errorMessage":"cancelled"})).is_none());
+    let error = compaction(&json!({"errorMessage":"unavailable"})).unwrap();
+    assert_eq!(error.status.as_deref(), Some("failed"));
+    let result = compaction(&json!({"result":{"tokensBefore":1200,"estimatedTokensAfter":400}})).unwrap();
+    assert_eq!(result.text,"上下文压缩 · 1200 → 约 400 tokens");
+}
+
 pub(super) fn event(v: &V) -> Event {
     let method = text(&v["type"]);
     match method {
@@ -90,9 +123,13 @@ pub(super) fn event(v: &V) -> Event {
         "agent_end" | "agent_settled" if v["willRetry"] != true => {
             Event::Settling(text(&v["error"]).into())
         }
-        "agent_start" | "turn_start" | "auto_retry_start" => Event::RunResumed,
+        "agent_start" | "turn_start" => Event::RunResumed,
+        "auto_retry_start" | "auto_retry_end" => Event::Retry(method == "auto_retry_start"),
         "auto_compaction_start" | "compaction_start" => Event::CompactionStart,
-        "auto_compaction_end" | "compaction_end" => Event::CompactionDone,
+        "auto_compaction_end" | "compaction_end" => Event::CompactionDone {
+            row: compaction(v),
+            retry: v["willRetry"] == true,
+        },
         "message_start" | "message_update" | "message_end"
             if matches!(text(&v["message"]["role"]), "custom" | "hookMessage") => {
             if method == "message_end" && v["message"]["display"] == true {

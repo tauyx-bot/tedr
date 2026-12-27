@@ -25,6 +25,8 @@ impl Slot {
 }
 
 pub(super) struct Stream {
+    pub retrying: bool,
+    pub compacting: bool,
     pub revision: u64,
     pub settling: Option<String>,
     pub messages: crate::providers::pi::Messages,
@@ -45,6 +47,8 @@ impl Default for Stream {
         let now = Instant::now();
         Self {
             messages: Default::default(),
+            retrying: false,
+            compacting: false,
             revision: 0,
             settling: None,
             turn_id: String::new(),
@@ -271,6 +275,11 @@ impl Live {
     }
     /// Ends the reply: everything written so far is stored and nothing is left "running".
     pub(super) async fn settle(&mut self, core: &Core) -> Result<()> {
+        if self.stream.retrying || self.stream.compacting {
+            self.stream.retrying = false;
+            self.stream.compacting = false;
+            self.activity(core);
+        }
         self.flush(core);
         self.store(core).await?;
         self.stream.tail.lock().unwrap().clear();

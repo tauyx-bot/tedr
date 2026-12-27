@@ -128,6 +128,8 @@ pub fn run() -> Result<()> {
                     emit(json!({"type":"agent_start"}));
                     emit(json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"部分结果"}],"errorMessage":"initial failure","stopReason":if msg=="pi-aborted"{"aborted"}else{"error"}}}));
                     if matches!(msg,"pi-recovered"|"pi-failed") {
+                        emit(json!({"type":"auto_compaction_start"}));
+                        emit(json!({"type":"auto_compaction_end","willRetry":true,"result":{"summary":"压缩摘要","tokensBefore":1200,"estimatedTokensAfter":400}}));
                         emit(json!({"type":"auto_retry_start","attempt":1}));
                         emit(json!({"type":"auto_retry_end","success":msg=="pi-recovered","finalError":"retry exhausted"}));
                     }

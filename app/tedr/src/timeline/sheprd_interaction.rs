@@ -16,7 +16,7 @@ impl Chat {
             } else {
                 r.body.as_ref()
             };
-            let document = if !hidden && matches!(kind, "user" | "assistant" | "plan") {
+            let document = if !hidden && matches!(kind, "user" | "assistant" | "plan" | "compaction") {
                 rich.get(&r.body, kind == "user")
             } else {
                 None

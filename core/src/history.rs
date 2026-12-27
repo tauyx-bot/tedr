@@ -309,7 +309,7 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
             None => Box::new(fs::File::open(path)?),
         })
     };
-    let version = match agent { "codex" => 9, "pi" => 8, "cursor" => 5, _ => 3 };
+    let version = match agent { "codex" => 9, "pi" => 9, "cursor" => 5, _ => 3 };
     let mut input = None;
     let mut digest = Sha256::new();
     let valid=match mark.as_ref() {
@@ -540,7 +540,8 @@ impl Reader {
             return;
         }
         if matches!(text(&v["type"]),"compaction"|"branch_summary") {
-            self.say(id,"notice",text(&v["summary"]).into());
+            let kind = if v["type"] == "compaction" { "compaction" } else { "notice" };
+            self.say(id,kind,text(&v["summary"]).into());
             return;
         }
         if v["type"] != "message" {

@@ -1,6 +1,16 @@
 use super::*;
 use crate::providers::events::Event;
 impl Live {
+    pub(super) fn activity(&self, core: &Core) {
+        if self.turn.is_empty() { return; }
+        let label = if self.stream.compacting { Some("正在压缩上下文…") }
+            else if self.stream.retrying { Some("正在自动重试…") } else { None };
+        self.timeline(core, vec![json!({
+            "id":format!("{}:activity",self.turn),"kind":"notice",
+            "turn":{"id":self.stream.turn_id},"text":label.unwrap_or_default(),
+            "status":if label.is_some(){"running"}else{"removed"}
+        })], None);
+    }
     pub(super) async fn answer(
         &mut self,
         core: &Core,
@@ -123,7 +133,8 @@ impl Live {
         };
         let event = Event::decode(agent, &v);
         if self.stream.settling.is_some() && matches!(event,
-            Event::RunResumed | Event::MessageStart(_) | Event::BlockDelta { .. } |
+            Event::RunResumed | Event::Retry(true) | Event::CompactionDone { retry:true, .. } |
+            Event::MessageStart(_) | Event::BlockDelta { .. } |
             Event::BlockEnd { .. } | Event::MessageEnd(_) | Event::Tool(_)) {
             self.stream.settling = None;
             self.stream.revision += 1;
@@ -189,11 +200,27 @@ impl Live {
                 }
             }
             Event::RunResumed => self.stream.open = None,
+            Event::Retry(start) => {
+                self.stream.open = None;
+                self.stream.retrying = start && !self.turn.is_empty();
+                self.activity(core);
+            }
             Event::CompactionStart => {
                 self.stream.revision += 1;
                 self.stream.open = None;
+                self.stream.compacting = !self.turn.is_empty();
+                self.activity(core);
             }
-            Event::CompactionDone => self.check_idle()?,
+            Event::CompactionDone { row, retry } => {
+                self.stream.compacting = false;
+                self.activity(core);
+                if let Some(mut row) = row && !self.turn.is_empty() {
+                    row.id = format!("{}:compaction:{}",self.turn,Uuid::new_v4());
+                    row.turn.id.clone_from(&self.stream.turn_id);
+                    self.record(core,json!(row),None).await?;
+                }
+                if !retry { self.check_idle()?; }
+            }
             Event::MessageStart(timestamp) => {
                 self.stream.open = None;
                 self.stream.messages.start(timestamp, self.generation);

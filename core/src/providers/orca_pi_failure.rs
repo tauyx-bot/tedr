@@ -45,7 +45,6 @@ impl Failure {
             }
             "compaction_end" | "auto_compaction_end" if raw["willRetry"] == true => {
                 self.error = None;
-                return Event::RunResumed;
             }
             _ => {}
         }

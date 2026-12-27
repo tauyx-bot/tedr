@@ -399,6 +399,13 @@ async fn pi_turn_failure_survives_until_settlement() -> Result<()> {
         let i = all.iter().rposition(|r| r["text"] == prompt).unwrap();
         assert_eq!(all[i]["turn"]["status"], expected, "{prompt}");
         assert!(all[i..].iter().any(|r| r["text"] == "部分结果"));
+        assert!(!all[i..].iter().any(|r| r["status"] == "running"));
+        if matches!(prompt,"pi-recovered"|"pi-failed") {
+            let summaries = all[i..].iter().filter(|r| r["kind"] == "compaction").collect::<Vec<_>>();
+            assert_eq!(summaries.len(), 1);
+            assert_eq!(summaries[0]["text"], "压缩摘要");
+            assert_eq!(summaries[0]["turn"]["id"], all[i]["turn"]["id"]);
+        }
         assert_eq!(
             all[i..]
                 .iter()

@@ -208,7 +208,7 @@ impl Entry {
             }
             "assistant" | "user" | "plan" | "resource" | "error" | "approval" | "question"
             | "approval_diff" | "diff" | "tool" | "result" | "thinking" | "notice"
-            | "attachment" | "image" => {}
+            | "attachment" | "image" | "compaction" => {}
             _ => {
                 self.kind = "unsupported".into();
                 self.text = "暂不支持此消息类型".into();

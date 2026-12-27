@@ -22,9 +22,10 @@ pub(crate) enum Event {
     Boundary,
     Settling(String),
     RunResumed,
+    Retry(bool),
     Notice(String),
     CompactionStart,
-    CompactionDone,
+    CompactionDone { row: Option<Entry>, retry: bool },
     MessageStart(Option<u64>),
     BlockEnd {
         index: usize,

@@ -49,7 +49,7 @@ impl Row {
         match self.kind.as_ref() {
             "user" | "error" => !self.title.is_empty(),
             "thinking" => !self.nested,
-            "plan" | "tool" | "result" | "diff" => true,
+            "plan" | "tool" | "result" | "diff" | "compaction" => true,
             _ => false,
         }
     }
@@ -410,7 +410,7 @@ impl Transcript {
         let e = &m.entry;
         let expanded = linked || self.expanded.contains(&e.id) || nested && e.kind == "thinking";
         let failure = e.failure_parts().map(|(title,_)|title);
-        let fold = failure.is_some() || e.tool_activity() || e.kind == "thinking";
+        let fold = failure.is_some() || e.tool_activity() || matches!(e.kind.as_str(), "thinking" | "compaction");
         let name = e.name.as_deref().unwrap_or("");
         let plan = e.implementation_plan().map(|heading| format!("计划 · {heading}"));
         let title: SharedString = match e.kind.as_str() {
@@ -419,6 +419,7 @@ impl Transcript {
             "plan" => e.text.lines().next().and_then(|s| s.trim().strip_prefix("# "))
                 .map_or("计划", |heading| heading),
             "thinking" => "思考过程",
+            "compaction" => if name.is_empty() { "上下文压缩" } else { name },
             "tool" | "diff" | "approval_diff" if !name.is_empty() => name,
             "tool" => "工具",
             "diff" => "文件变更",
