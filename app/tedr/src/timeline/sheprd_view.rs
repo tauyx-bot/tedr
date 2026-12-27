@@ -263,7 +263,7 @@ impl Desk {
         } else {
             format!("block:{id}")
         };
-        let width = self.body_width(window).min(800.);
+        let width = self.body_width(window);
         let font = f32::from(self.state.font);
         let mut body = div()
             .flex()
@@ -381,7 +381,7 @@ impl Desk {
                 .content(
                     BubbleContent::new()
                         .max_w(px(width * 0.702))
-                        .bg(rgb(0xe9edf5))
+                        .bg(rgb(tedr_theme::BUBBLE))
                         .child(body),
                 );
             let message = Message::new()
@@ -402,8 +402,7 @@ impl Desk {
                 .content(MessageContent::new().w_full().child(body.w_full()));
             if row.answer.is_some() {
                 lane = lane.group("answer-row");
-                let show = index + 1 == chat.data.rows.len()
-                    || chat.display.menu.as_ref() == Some(&row.id);
+                let show = chat.display.menu.as_ref() == Some(&row.id);
                 let bar = self.answer_actions(row, cx).when(!show, |v| {
                     v.opacity(0.).group_hover("answer-row", |v| v.opacity(1.))
                 });

@@ -69,7 +69,7 @@ pub struct MultilineInput {
 }
 
 /// Rows of text the field shows at once; past this it scrolls.
-const MAX_VISIBLE: usize = 8;
+const MAX_VISIBLE: usize = 14;
 /// The wrapping width assumed before the first paint reports the real one.
 const FALLBACK_WRAP_WIDTH: f32 = 640.;
 
@@ -369,7 +369,7 @@ impl MultilineInput {
             self.wrap_width.unwrap_or(px(FALLBACK_WRAP_WIDTH)),
             window,
         );
-        self.font.line_height() * rows.clamp(1, MAX_VISIBLE) as f32
+        (self.font.line_height() * rows.clamp(1, MAX_VISIBLE) as f32).min(336.)
     }
 
     /// The selected byte range, empty at the caret.

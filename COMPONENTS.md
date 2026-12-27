@@ -1,5 +1,9 @@
 # tedr 组件来源表
 
+DSH Web `e018ed8b99` 的 InputBar、ModelSelect、ApprovalPanel、QuestionComposer 为布局和交互参考。使用 gpui-component Theme、Popover、SearchableVec、ListItem 及表单控件；审批使用共享 Approval 类型和既有 Sheprd Diff。未引入 Web 运行时。
+
+桌面与 Rust Core 共用 `protocol`，参见 [Core 来源与验证](core/UPSTREAM.md)。
+
 前缀标识组件来源，不表示每行代码都来自上游。下列目录包含子目录和移植测试。各 `UPSTREAM.md` 记录原文件、取舍和本地修改。
 
 | 本地文件 | 上游及用途 | 改动与边界 |
@@ -8,7 +12,7 @@
 | [app/vendor/chat-list/src](app/vendor/chat-list/UPSTREAM.md) 下的 `sheprd_*.rs` | Sheprd `crates/sheprd-gpui/src/chat`，富文本、代码框、补丁、选字、图片 | 接入本地行模型和主题。`sheprd_terminal_painter.rs` 只提取图片处理。 |
 | `app/tedr/src/timeline/sheprd_{view,interaction,pictures}.rs` | 同一 Sheprd 提交的 `chat/view.rs`、`chat/view/selection.rs`、`chat/view/viewer.rs` 等 | 接入单窗口、选择、预览和只读提问。 |
 | [app/vendor/multiline-input/src](app/vendor/multiline-input/UPSTREAM.md) 下的 `sheprd_*.rs` | Sheprd `multiline_input`、`caret`、`words`、`text_editing` | 输入法、撤销、选择、滚动；`sheprd_lib.rs` 是本地入口。 |
-| [backend/src](backend/UPSTREAM.md) 和 `backend/test` | 原 chat-in-herdr 的 core-client、providers、runtime、history、storage、protocol 与测试 | 已合入 tedr 自有后端，按职责命名，保留来源记录。 |
+| `protocol`、`core` | Herdr 分帧及进程管理、Tokio、rusqlite、pi-rpc、ACP | 进程内本机 Runtime、原生 IPC 与跨机 TCP。Orca 仅作行为参考。 |
 
 ## 固定版本与许可
 
@@ -56,10 +60,6 @@
 ### Agent 图标
 Agent 品牌资源：`app/tedr/sheprd_codex.svg`、`app/tedr/sheprd_pi.svg` 原样取自 Sheprd `c0c291e3be4d9d6949743f0d832c0537f51be43d` 的 `assets/icons/providers/{codex,pi}.svg`（Apache-2.0，沿用 Sheprd 许可声明）。组件库只有通用符号，故通过 GPUI AssetSource 注册品牌图形，供侧栏和输入区共用。
 
-### Orca 后端模块
+### 性能记录
 
-固定 `stablyai/orca@bab3c9a4af65e9963174912a6e5bc40e41728bee`，MIT。[移植边界](backend/src/orca/UPSTREAM.md)和[逐文件对照](backend/src/orca/SOURCES.md)。
-
-- 模块移植：Cursor dialect、无会话目录、ACP 生成协议（Apache-2.0）、Pi RPC 选项读写、目录有效期、并发请求共享。Zod 4.6.7 直接依赖。
-- 局部移植：Codex 恢复和目录分页、Cursor CLI 参数、目录失败退避、模型偏好和快照规则。没有复制 Orca 的进程宿主、账号或工作区系统。
-- tedr 适配：现有 SessionManager、Herdr 传输、SQLite 保存、TCP 事件及 GPUI 展示。运行时不读取外部研究仓库。
+[历史实验及完整 Runtime 测量](docs/REGRESSION.md)。

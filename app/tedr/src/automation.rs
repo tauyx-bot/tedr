@@ -37,6 +37,9 @@ use std::{
 
 #[derive(Default, Clone)]
 pub struct Layout(Rc<RefCell<Vec<Value>>>);
+thread_local! {
+    pub(crate) static COPIED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
 impl Layout {
     pub fn begin(&self) {
         self.0.borrow_mut().clear();
@@ -139,6 +142,13 @@ fn execute(
     let size = w.viewport_size();
     let scale = w.scale_factor();
     match cmd {
+        "copy-selection" => {
+            COPIED.take();
+            let key = Keystroke::parse_with_os("ctrl-c", cx.platform_info().os)
+                .map_err(|_| "invalid copy key")?;
+            w.dispatch_keystroke(key, cx);
+            return Ok(json!({"text": COPIED.take()}));
+        }
         "tree" => {
             return Ok(
                 json!({"width":f32::from(size.width),"height":f32::from(size.height),"scale":scale,"frame":frame,"theme":"light","link":format!("{:?}",desk.state.link).to_lowercase(),"status":desk.state.current.as_ref().map(|s|&s.status),"nodes":nodes,"timelineRows":desk.timeline_rows(),"selection":desk.selected_text()}),
@@ -173,7 +183,7 @@ fn execute(
                 [id, text]
                     if matches!(
                         id.as_str(),
-                        "composer" | "run-command" | "run-cwd" | "nav-input" | "model-input"
+                        "composer" | "run-command" | "run-cwd" | "nav-input" | "model-input" | "question-text"
                     ) =>
                 {
                     text
@@ -198,8 +208,12 @@ fn execute(
                     input.focus(w, cx);
                     input.set_value(text.to_owned(), w, cx);
                 });
-            } else {
+            } else if cmd == "type" {
                 let field = match a {
+                    [id, _] if id == "question-text" => {
+                        rect(&nodes, id)?;
+                        desk.question_input().ok_or("no question input")?
+                    }
                     [id, _] if id == "run-command" || id == "run-cwd" => {
                         let form = desk.controls.form.as_ref().ok_or("no run form")?;
                         rect(&nodes, id)?;

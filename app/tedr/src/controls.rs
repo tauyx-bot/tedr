@@ -35,6 +35,8 @@ pub(super) struct Form {
 }
 #[derive(Default)]
 pub(super) struct Controls {
+    pub(super) takeover: Option<DraftKey>,
+    pub(super) last_editor: Option<EntityId>,
     wizard: Option<(DraftKey, zeron_wizard::Wizard, Vec<Field>)>,
     pub form: Option<Form>,
     pending: HashSet<DraftKey>,
@@ -44,12 +46,12 @@ pub(super) struct Controls {
     agent: Agent,
     plan: bool,
     model_cursor: usize,
-    menu_ids: Vec<String>,
+    menu_ids: Vec<menus::ModelChoice>,
     model_scroll: ScrollHandle,
     menu: Option<Menu>,
     pub(crate) agents: HashMap<String, String>,
     model_input: Option<Entity<gpui_component::input::InputState>>,
-    choices: Option<gpui_component::searchable_list::SearchableVec<String>>,
+    choices: Option<gpui_component::searchable_list::SearchableVec<menus::ModelChoice>>,
     machine: Option<String>,
     files: HashMap<DraftKey, Vec<Attachment>>,
     selected: Option<DraftKey>,
@@ -262,7 +264,7 @@ impl Desk {
                 .state
                 .current
                 .as_ref()
-                .is_none_or(|s| s.write_state != "writable")
+                .is_none_or(|s| s.write_state != "writable" || !s.capabilities.iter().any(|v|v=="send"))
         {
             return;
         }

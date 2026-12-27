@@ -1,6 +1,7 @@
 use super::*;
 use gpui::prelude::FluentBuilder;
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_component::{
     Icon,
     button::{Button, ButtonVariants},
@@ -53,7 +54,12 @@ impl Desk {
         let title = self.display_title(s);
         let mid = s.machine_id.clone();
         let id = s.id.clone();
-        let active = self.state.current.as_ref().is_some_and(|v| v.id == id);
+        let active = self.nav.from_tree == in_tree
+            && self
+                .state
+                .current
+                .as_ref()
+                .is_some_and(|v| v.id == id && v.machine_id == mid);
         let key = format!(
             "{}:{mid}:{id}",
             if in_tree {
@@ -86,6 +92,7 @@ impl Desk {
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.nav.from_tree = in_tree;
                 this.nav.home = false;
                 this.nav.pending = None;
                 this.nav.menu = Menu::None;
@@ -172,9 +179,19 @@ impl Desk {
                     12.,
                     p.muted,
                 ))
-                .child(icon(if favorite { "star" } else { "folder" }, 15., p.muted))
+                .child(icon(
+                    if favorite { "star" } else { "folder" },
+                    16.,
+                    if self.state.project.as_ref() == Some(&path) {
+                        p.accent
+                    } else {
+                        p.muted
+                    },
+                ))
                 .child(div().min_w_0().truncate().child(name)),
         );
+        let weak = cx.weak_entity();
+        let context_path = path.clone();
         let group = div()
             .group("project-row")
             .id(SharedString::from(key.clone()))
@@ -184,7 +201,32 @@ impl Desk {
                 self.tracked(div(), key.clone(), "button", path.clone(), expanded)
                     .flex_1()
                     .min_w_0()
-                    .child(item),
+                    .child(div().id("project-context").child(item).context_menu(
+                        move |menu, _, _| {
+                            let (new, rename, pin) = (weak.clone(), weak.clone(), weak.clone());
+                            let (a, b, c) = (
+                                context_path.clone(),
+                                context_path.clone(),
+                                context_path.clone(),
+                            );
+                            menu.item(PopupMenuItem::new("在此新建会话").on_click(
+                                move |_, w, cx| {
+                                    let _ =
+                                        new.update(cx, |d, cx| d.new_page(Some(a.clone()), w, cx));
+                                },
+                            ))
+                            .item(PopupMenuItem::new("重命名项目").on_click(move |_, w, cx| {
+                                let _ = rename.update(cx, |d, cx| {
+                                    d.edit_nav(Edit::Project(b.clone()), w, cx)
+                                });
+                            }))
+                            .item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                let _ = pin.update(cx, |d, cx| {
+                                    d.change_project("pin", c.clone(), None, cx)
+                                });
+                            }))
+                        },
+                    )),
             )
             .child(
                 self.tracked(div(), format!("more:{key}"), "button", "项目选项", false)
@@ -215,12 +257,7 @@ impl Desk {
                 .expanded(!project.collapsed);
             signature.push((path.clone(), project.collapsed));
             count += 1;
-            for s in self
-                .state
-                .sessions
-                .iter()
-                .filter(|s| s.cwd == path && self.matches(s, cx))
-            {
+            for s in self.state.sessions.iter().filter(|s| s.cwd == path) {
                 node = node.child(TreeItem::new(s.id.clone(), self.display_title(s)));
                 signature.push((s.id.clone(), false));
                 if !project.collapsed {
@@ -230,7 +267,14 @@ impl Desk {
             roots.push(node);
         }
         if roots.is_empty() {
-            return div();
+            return div().py_1().child(
+                Button::new("empty-project")
+                    .ghost()
+                    .w_full()
+                    .icon(Icon::new(Glyph::FolderPlus))
+                    .label("新建项目")
+                    .on_click(cx.listener(|d, _, w, cx| d.add_project(w, cx))),
+            );
         }
         if self.nav.tree.is_none() {
             let state = cx.new(|cx| TreeState::new(cx));
@@ -424,11 +468,8 @@ impl Desk {
                     .child("项目")
                     .when(self.is_home(), |line| line.child(self.project_picker(cx))),
             );
-        if !matches!(self.nav.edit, Some((Edit::Add, _)))
-            && let Some((kind, field)) = &self.nav.edit
-        {
-            let search = matches!(kind, Edit::Search);
-            let mut edit = self
+        if let Some((Edit::Project(_) | Edit::Session(_), field)) = &self.nav.edit {
+            let edit = self
                 .tracked(
                     div(),
                     "nav-input",
@@ -438,13 +479,7 @@ impl Desk {
                 )
                 .flex()
                 .items_center()
-                .child(div().flex_1().min_w_0().child(if search {
-                    Input::new(field)
-                        .appearance(false)
-                        .prefix(Icon::new(Glyph::Search).size(px(15.)))
-                } else {
-                    Input::new(field)
-                }))
+                .child(div().flex_1().min_w_0().child(Input::new(field)))
                 .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
                     if this
                         .nav
@@ -465,13 +500,10 @@ impl Desk {
                     w.prevent_default();
                     cx.stop_propagation();
                 }));
-            if !search {
-                edit = edit.child(self.nav_icon("edit-accept", "check", "保存", cx));
-            }
-            nav = nav.child(edit.child(self.nav_icon("edit-cancel", "x", "关闭", cx)));
-            if search {
-                nav = nav.child(self.filter_menu(cx));
-            }
+            nav = nav.child(
+                edit.child(self.nav_icon("edit-accept", "check", "保存", cx))
+                    .child(self.nav_icon("edit-cancel", "x", "关闭", cx)),
+            );
         }
         if let Some(error) = &self.nav.error {
             nav = nav.child(gpui_component::alert::Alert::error(
@@ -488,12 +520,7 @@ impl Desk {
         );
         let mut recent = SidebarMenu::new();
         let machine = self.state.machine.clone().unwrap_or_default();
-        let matches = self
-            .state
-            .sessions
-            .iter()
-            .filter(|s| self.matches(s, cx))
-            .collect::<Vec<_>>();
+        let matches = self.state.sessions.iter().collect::<Vec<_>>();
         let cursor = self.nav.recent_cursor.get(&machine);
         let limit = recent_limit(&matches, cursor);
         for s in matches.iter().take(limit) {
@@ -501,7 +528,12 @@ impl Desk {
             let id = s.id.clone();
             let title = self.display_title(s);
             let key = format!("session:{mid}:{id}");
-            let selected = self.state.current.as_ref().is_some_and(|v| v.id == id);
+            let selected = !self.nav.from_tree
+                && self
+                    .state
+                    .current
+                    .as_ref()
+                    .is_some_and(|v| v.id == id && v.machine_id == mid);
             let (right, color) = status_dot(&s.status, p);
             let right = right.to_owned();
             #[cfg(feature = "automation")]
@@ -530,6 +562,10 @@ impl Desk {
                         suffix
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.nav.from_tree = false;
+                        if let Some(tree) = &this.nav.tree {
+                            tree.update(cx, |t, cx| t.set_selected_index(None, cx));
+                        }
                         this.nav.home = false;
                         this.nav.pending = None;
                         this.nav.menu = Menu::None;
@@ -569,6 +605,8 @@ impl Desk {
         }
         let nav = self
             .tracked(div(), "nav", "navigation", "", false)
+            .text_size(px(14.))
+            .bg(rgb(self.p.sidebar))
             .relative()
             .w(px(ui::SIDEBAR))
             .flex_none()
@@ -597,7 +635,7 @@ impl Desk {
         nav
     }
     fn filter_menu(&self, cx: &mut Context<Self>) -> Div {
-        let mut menu = div().flex().flex_col().w(px(188.));
+        let mut menu = div().flex().gap_1().text_size(px(13.));
         for (value, name) in [
             (None, "全部 Agent"),
             (Some("codex"), "Codex"),
@@ -612,6 +650,8 @@ impl Desk {
                 )
                 .on_click(cx.listener(move |desk, _, _, cx| {
                     desk.nav.filter = value;
+                    desk.nav.search_cursor = 0;
+                    desk.nav.search_scroll.scroll_to_item(0);
                     desk.nav.menu = Menu::None;
                     cx.notify();
                 })),
@@ -639,6 +679,9 @@ pub(super) enum Edit {
     Session(String),
 }
 pub(super) struct Navigation {
+    search_cursor: usize,
+    search_scroll: ScrollHandle,
+    from_tree: bool,
     tree: Option<Entity<TreeState>>,
     tree_keys: Vec<(String, bool)>,
     pub home: bool,
@@ -658,6 +701,9 @@ impl Default for Navigation {
     fn default() -> Self {
         Self {
             tree: None,
+            search_cursor: 0,
+            search_scroll: ScrollHandle::new(),
+            from_tree: false,
             tree_keys: vec![],
             home: true,
             collapsed: false,
@@ -848,11 +894,23 @@ impl Desk {
             ),
         };
         self.nav.menu = Menu::None;
-        self.nav.collapsed = false;
+        if matches!(mode, Edit::Search) {
+            self.nav.search_cursor = 0;
+            self.nav.filter = None;
+            self.nav.search_scroll = ScrollHandle::new();
+        } else {
+            self.nav.collapsed = false;
+        }
         let input = cx.new(|cx| InputState::new(w, cx).placeholder(hint).default_value(text));
         input.update(cx, |field, cx| field.focus(w, cx));
-        cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify())
-            .detach();
+        cx.subscribe(&input, |desk, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                desk.nav.search_cursor = 0;
+                desk.nav.search_scroll.scroll_to_item(0);
+            }
+            cx.notify()
+        })
+        .detach();
         self.nav.directories.clear();
         self.nav.error = None;
         self.nav.project_name = matches!(mode, Edit::Add)
@@ -875,6 +933,159 @@ impl Desk {
     }
     fn add_project(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.edit_nav(Edit::Add, w, cx);
+    }
+    fn finish_search(&mut self, key: Option<DraftKey>, w: &mut Window, cx: &mut Context<Self>) {
+        self.nav.edit = None;
+        self.nav.filter = None;
+        if let Some((mid, id)) = key {
+            self.nav.from_tree = false;
+            if let Some(tree) = &self.nav.tree {
+                tree.update(cx, |t, cx| t.set_selected_index(None, cx));
+            }
+            self.nav.home = false;
+            self.nav.pending = None;
+            self.state.choose(&mid, Some(&id), None);
+            self.sync(cx);
+            self.save_preferences();
+        }
+        if let Some(field) = &self.input {
+            w.focus(&field.read(cx).focus.clone(), cx);
+        }
+        cx.notify();
+    }
+    pub(super) fn search_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (Edit::Search, field) = self.nav.edit.as_ref()? else {
+            return None;
+        };
+        let mut list = div()
+            .id("search-results")
+            .track_scroll(&self.nav.search_scroll)
+            .max_h(px(320.))
+            .overflow_y_scroll();
+        let mut keys = Vec::new();
+        for (i, s) in self
+            .state
+            .sessions
+            .iter()
+            .filter(|s| self.matches(s, cx))
+            .enumerate()
+        {
+            let key = (s.machine_id.clone(), s.id.clone());
+            keys.push(key.clone());
+            let id = format!("search-result:{i}");
+            let title = self.display_title(s);
+            let selected = i == self.nav.search_cursor;
+            list = list.child(
+                ListItem::new(SharedString::from(id.clone()))
+                    .selected(selected)
+                    .child(
+                        self.tracked(div(), id, "button", title.clone(), selected)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .w_full()
+                            .py_1()
+                            .child(
+                                Icon::default()
+                                    .path(crate::agent_icon(&s.agent))
+                                    .size(px(16.)),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(title))
+                            .child(
+                                div()
+                                    .max_w(px(180.))
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .text_color(rgb(self.p.muted))
+                                    .child(self.project_name(&s.cwd)),
+                            ),
+                    )
+                    .on_click(cx.listener(move |desk, _, w, cx| {
+                        desk.finish_search(Some(key.clone()), w, cx)
+                    })),
+            );
+        }
+        if keys.is_empty() {
+            list = list.child(
+                div()
+                    .p_4()
+                    .text_color(rgb(self.p.muted))
+                    .child("没有匹配的会话"),
+            );
+        }
+        let panel = div()
+            .id("session-search")
+            .w(px(560.))
+            .max_w_full()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded_lg()
+            .shadow_lg()
+            .bg(rgb(self.p.canvas))
+            .on_mouse_down_out(cx.listener(|d, _, w, cx| d.finish_search(None, w, cx)))
+            .capture_key_down(cx.listener(move |d, e: &KeyDownEvent, w, cx| {
+                if d.nav
+                    .edit
+                    .as_ref()
+                    .is_some_and(|(_, f)| f.read(cx).is_composing())
+                {
+                    return;
+                }
+                let i = d.nav.search_cursor;
+                match e.keystroke.key.as_str() {
+                    "escape" => d.finish_search(None, w, cx),
+                    "enter" => {
+                        if let Some(key) = keys.get(i) {
+                            d.finish_search(Some(key.clone()), w, cx)
+                        }
+                    }
+                    "up" | "down" => {
+                        d.nav.search_cursor = if e.keystroke.key == "up" {
+                            i.saturating_sub(1)
+                        } else {
+                            (i + 1).min(keys.len().saturating_sub(1))
+                        };
+                        d.nav.search_scroll.scroll_to_item(d.nav.search_cursor);
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+                w.prevent_default();
+                cx.notify();
+            }))
+            .child(
+                self.tracked(
+                    div(),
+                    "nav-input",
+                    "textbox",
+                    field.read(cx).value().to_string(),
+                    false,
+                )
+                .child(
+                    Input::new(field)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false)
+                        .prefix(Icon::new(Glyph::Search)),
+                ),
+            )
+            .child(div().h(px(1.)).bg(rgb(self.p.border)))
+            .child(self.filter_menu(cx))
+            .child(list);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(112.))
+                .bg(rgba(0x10182830))
+                .child(panel),
+        )
     }
     pub(super) fn project_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (Edit::Add, path) = self.nav.edit.as_ref()? else {

@@ -65,6 +65,26 @@ impl Desk {
         .detach();
     }
     pub(super) fn user_actions(&self, row: &Row, cx: &Context<Self>) -> Div {
+        let can_send = self.state.current.as_ref().is_some_and(|s| {
+            s.write_state == "writable" && s.capabilities.iter().any(|cap| cap == "send")
+        });
+        let retry = can_send.then(|| {
+            let id = row.id.clone();
+            self.chat_action(
+                format!("resend-u:{id}"),
+                IconName::RotateCcw,
+                "重新发送文字",
+                22.,
+                cx,
+                move |desk, _, cx| {
+                    if let Some(chat) = &desk.chat
+                        && let Some(row) = chat.data.rows.iter().find(|r| r.id == id)
+                    {
+                        desk.resend(chat.data.text(row).to_owned(), cx);
+                    }
+                },
+            )
+        });
         let id = row.id.clone();
         let edit = self.chat_action(
             format!("edit-u:{id}"),
@@ -127,7 +147,8 @@ impl Desk {
             .text_color(rgb(self.p.muted))
             .text_size(px(12.))
             .child(row.time.clone())
-            .child(edit)
+            .children(can_send.then_some(edit))
+            .children(retry)
             .child(copy)
     }
     fn answer_action(&mut self, id: &str, retry: bool, cx: &mut Context<Self>) {

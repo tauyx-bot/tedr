@@ -12,7 +12,7 @@ impl Desk {
         let available = f32::from(window.viewport_size().width)
             - if self.nav.collapsed { 0. } else { ui::SIDEBAR };
         (available * 0.68)
-            .clamp(680., 880.)
+            .clamp(680., ui::CONTENT_MAX)
             .min((available - 64.).max(280.))
     }
     pub(crate) fn show_session(&mut self, machine: &str, id: &str, cx: &mut Context<Self>) {
@@ -138,7 +138,33 @@ impl Render for Desk {
         }
         let p = self.p;
         let home = self.is_home();
-        let dock = self.body_width(window).min(740.) + 32.;
+        let request = self
+            .state
+            .current
+            .as_ref()
+            .filter(|s| !home && (s.questionnaire.is_some() || s.approval.is_some()));
+        let next = request.map(|s| (s.machine_id.clone(), s.id.clone()));
+        if let Some(previous) = self.controls.takeover.take()
+            && next.is_none()
+            && !home
+            && self.nav.edit.is_none()
+            && self.state.current.as_ref().is_some_and(|s| {
+                s.machine_id == previous.0 && s.id == previous.1 && s.write_state == "writable"
+            })
+            && let Some(input) = &self.input
+        {
+            window.focus(&input.read(cx).focus.clone(), cx);
+        }
+        self.controls.takeover = next;
+        if self.controls.takeover.is_none()
+            && self.nav.edit.is_none()
+            && let Some(input) = &self.input
+            && self.controls.last_editor != Some(input.entity_id())
+        {
+            self.controls.last_editor = Some(input.entity_id());
+            window.focus(&input.read(cx).focus.clone(), cx);
+        }
+        let dock = self.body_width(window) + 2. * ui::INSET;
         self.sync_model_menu(window, cx);
         let mut main = self
             .tracked(div(), "main", "main", "", false)
@@ -148,7 +174,7 @@ impl Render for Desk {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(rgb(0xf7f8fa));
+            .bg(rgb(p.canvas));
         if home {
             if self.nav.collapsed {
                 main = main.child(div().absolute().top_3().left_4().child(self.nav_icon(
@@ -163,7 +189,7 @@ impl Render for Desk {
             } else {
                 "tedr"
             };
-            main = main.items_center().justify_center().child(
+            main = main.items_center().justify_center().pb(px(44.)).child(
                 div()
                     .flex()
                     .flex_col()
@@ -172,13 +198,13 @@ impl Render for Desk {
                     .items_center()
                     .child(
                         self.tracked(div(), "welcome", "heading", title, false)
-                            .mb(px(18.))
-                            .text_size(px(26.))
+                            .mb(px(24.))
+                            .text_size(px(28.))
                             .line_height(px(36.))
                             .font_weight(FontWeight::MEDIUM)
                             .child(title),
                     )
-                    .child(self.composer(cx)),
+                    .child(self.composer(window, cx)),
             );
         } else {
             if let Some(s) = &self.state.current {
@@ -227,7 +253,12 @@ impl Render for Desk {
                     .justify_center()
                     .pt(px(8.))
                     .pb(px(20.))
-                    .child(div().w(px(dock)).max_w_full().child(self.composer(cx))),
+                    .child(
+                        div()
+                            .w(px(dock))
+                            .max_w_full()
+                            .child(self.composer(window, cx)),
+                    ),
             );
         }
         let warning = match self.state.link {
@@ -259,6 +290,7 @@ impl Render for Desk {
         }
         root.child(main)
             .children(self.project_dialog(cx))
+            .children(self.search_dialog(cx))
             .capture_key_down(cx.listener(|d, e: &KeyDownEvent, w, cx| {
                 if d.model_keydown(e, w, cx) {
                     return;

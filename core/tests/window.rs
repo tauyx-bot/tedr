@@ -1,0 +1,206 @@
+#![cfg(all(feature = "automation", windows))]
+use anyhow::{Result, bail, ensure};
+use base64::Engine;
+use serde_json::{Value as V, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::windows::process::CommandExt,
+    path::Path,
+    process::{Child, ChildStdout, Command, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+#[path = "window/timeline.rs"]
+mod timeline;
+
+struct Owned(Child);
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn spawn(root: &Path, desktop: bool) -> Result<Owned> {
+    let mut path = Path::new(env!("CARGO_BIN_EXE_tedr-core")).to_owned();
+    if desktop {
+        path.set_file_name("tedr.exe");
+    }
+    Ok(Owned(
+        Command::new(path)
+            .arg("--automation")
+            .env("TEDR_RUST_HOME", root)
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?,
+    ))
+}
+struct Window {
+    child: Owned,
+    out: BufReader<ChildStdout>,
+}
+fn node<'a>(tree: &'a V, id: &str) -> Option<&'a V> {
+    tree["nodes"]
+        .as_array()?
+        .iter()
+        .find(|n| n["id"] == id && n["visible"] == true)
+}
+impl Window {
+    fn new(root: &Path) -> Result<Self> {
+        let mut child = spawn(root, true)?;
+        let out = BufReader::new(child.0.stdout.take().unwrap());
+        let mut w = Self { child, out };
+        let t = w.wait(|t| t["link"] == "live")?;
+        assert_eq!(
+            t["width"].as_f64().unwrap() * t["scale"].as_f64().unwrap(),
+            1920.
+        );
+        assert_eq!(t["scale"], 1.5);
+        assert_eq!(t["theme"], "light");
+        Ok(w)
+    }
+    fn call(&mut self, cmd: &str, args: &[&str]) -> Result<V> {
+        let input = self.child.0.stdin.as_mut().unwrap();
+        writeln!(input, "{}", json!({"cmd":cmd,"args":args}))?;
+        input.flush()?;
+        let mut line = String::new();
+        ensure!(self.out.read_line(&mut line)? > 0, "desktop exited");
+        let mut result: V = serde_json::from_str(&line)?;
+        ensure!(result["ok"] == true, "{cmd} {args:?}: {result}");
+        Ok(result["data"].take())
+    }
+    fn wait(&mut self, mut pred: impl FnMut(&V) -> bool) -> Result<V> {
+        let started = Instant::now();
+        loop {
+            let t = self.call("tree", &[])?;
+            if pred(&t) {
+                return Ok(t);
+            }
+            if started.elapsed() > Duration::from_secs(7) {
+                bail!(
+                    "condition timeout: {}",
+                    t["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|n| n["visible"] == true)
+                        .map(|n| format!(
+                            "{}:{}",
+                            n["id"],
+                            n["text"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .chars()
+                                .take(36)
+                                .collect::<String>()
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+            sleep(Duration::from_millis(35));
+        }
+    }
+    fn click(&mut self, id: &str) -> Result<()> {
+        self.wait(|t| node(t, id).is_some())?;
+        self.call("click", &[id])?;
+        Ok(())
+    }
+    fn shot(&mut self, name: &str) -> Result<()> {
+        let v = self.call("screenshot", &[])?;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.test-artifacts/rust-ui");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join(format!("{name}.png")),
+            base64::engine::general_purpose::STANDARD.decode(v["png"].as_str().unwrap())?,
+        )?;
+        Ok(())
+    }
+}
+#[test]
+#[ignore = "requires cargo build -p tedr -p tedr-core --features automation"]
+fn hidden_gpui() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let _backend = spawn(root, false)?;
+    for _ in 0..100 {
+        if root.join("endpoint.json").exists() {
+            break;
+        }
+        sleep(Duration::from_millis(25));
+    }
+    let mut w = Window::new(root)?;
+    w.shot("empty-home")?;
+    w.click("add-project")?;
+    w.shot("create-project")?;
+    w.call("type", &["nav-input", root.to_str().unwrap()])?;
+    w.click("edit-accept")?;
+    w.wait(|t| node(t, "nav-input").is_none() && node(t, "workspace-picker").is_some())?;
+    for (agent, effort) in [("codex", "effort:1"), ("pi", "effort:4")] {
+        w.click("new-session")?;
+        w.click("agent-trigger")?;
+        w.click(&format!("agent-{agent}"))?;
+        w.click("model-trigger")?;
+        w.wait(|t| node(t, "model-option:0").is_some())?;
+        w.shot(&format!("models-{agent}"))?;
+        if agent == "codex" {
+            w.wait(|t| node(t, "model-option:1").is_some())?;
+            w.call("key", &["Down"])?;
+            w.call("key", &["Enter"])?;
+            w.wait(|t| {
+                node(t, "model-trigger")
+                    .is_some_and(|n| n["text"].as_str().unwrap_or_default().contains("Very Long"))
+            })?;
+            w.shot("long-name")?;
+            w.click("model-trigger")?;
+            w.call("type", &["model-input", "fixture"])?;
+            w.call("key", &["Enter"])?;
+            w.wait(|t| {
+                node(t, "composer").is_some_and(|n| n["focused"] == true)
+                    && node(t, "model-trigger").is_some_and(|n| n["text"] == "Fixture Codex")
+            })?;
+        } else {
+            w.click("model-option:0")?;
+        }
+        w.click("effort-trigger")?;
+        w.wait(|t| node(t, effort).is_some())?;
+        w.shot(&format!("effort-{agent}"))?;
+        if agent == "codex" {
+            w.call("key", &["Down"])?;
+            w.call("key", &["Enter"])?;
+        } else {
+            w.click(effort)?;
+        }
+        w.wait(|t| node(t, "effort-trigger").is_some_and(|n| n["text"] == "high"))?;
+        w.call("type", &["composer", &format!("{agent} 中文测试")])?;
+        w.call("key", &["Enter"])?;
+        w.wait(|t| {
+            t["nodes"].as_array().unwrap().iter().any(|n| {
+                n["text"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("模拟回复 42"))
+            })
+        })?;
+        w.shot(agent)?;
+        w.call("type", &["composer", "保留草稿"])?;
+        sleep(Duration::from_millis(300));
+        drop(w);
+        w = Window::new(root)?;
+        w.wait(|t| {
+            node(t, "composer").is_some_and(|n| n["text"] == "保留草稿")
+                && node(t, "send").is_some()
+        })?;
+    }
+    w.shot("restored")?;
+    w.call("key", &["Ctrl+K"])?;
+    w.wait(|t| node(t, "nav-input").is_some())?;
+    w.call("type", &["nav-input", "codex"])?;
+    w.wait(|t| node(t, "search-result:0").is_some())?;
+    w.shot("search")?;
+    w.call("key", &["Enter"])?;
+    w.wait(|t| {
+        node(t, "nav-input").is_none()
+            && node(t, "model-trigger").is_some_and(|n| n["text"] == "Fixture Codex")
+    })?;
+    Ok(())
+}

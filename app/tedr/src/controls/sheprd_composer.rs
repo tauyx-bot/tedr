@@ -17,7 +17,7 @@ impl ComposerParts {
             .w_full()
             .flex()
             .flex_col()
-            .rounded(px(18.))
+            .rounded(px(tedr_theme::PANEL_RADIUS))
             .shadow_sm()
             .gap(px(12.))
             .pt(px(8.))
@@ -25,7 +25,13 @@ impl ComposerParts {
             .border_color(rgb(theme.border))
             .bg(rgb(theme.canvas))
             .children(self.chips)
-            .child(self.draft.min_w_0().px(px(16.)).pt_1().min_h(px(48.)))
+            .child(
+                self.draft
+                    .min_w_0()
+                    .px(px(tedr_theme::INSET))
+                    .pt_1()
+                    .min_h(px(52.)),
+            )
             .child(
                 div()
                     .flex()

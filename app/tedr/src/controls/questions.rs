@@ -3,6 +3,12 @@ use super::*;
 use gpui_component::{checkbox::Checkbox, radio::Radio};
 
 impl Desk {
+    #[cfg(feature = "automation")]
+    pub(crate) fn question_input(&self) -> Option<Field> {
+        let (_, wizard, fields) = self.controls.wizard.as_ref()?;
+        fields.get(wizard.page).cloned()
+    }
+
     pub(super) fn sync_questions(&mut self, cx: &mut Context<Self>) {
         let Some((key, form)) = current(&self.state).zip(
             self.state
@@ -35,22 +41,47 @@ impl Desk {
             fields,
         ));
     }
-    pub(super) fn questions(&self, key: &DraftKey, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn questions(
+        &self,
+        key: &DraftKey,
+        limit: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let (_, wizard, fields) = self.controls.wizard.as_ref().filter(|(k, _, _)| k == key)?;
         let page = wizard.page;
         let q = wizard.current()?;
-        let mut panel = div().flex().flex_col().gap_2().mb_2().child(format!(
-            "{}   {}",
-            wizard.counter(),
-            q.question
-        ));
+        let mut panel = self
+            .tracked(div(), "question-panel", "group", q.question.clone(), false)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .max_h(px(limit))
+            .rounded(px(tedr_theme::PANEL_RADIUS))
+            .shadow_md()
+            .border_1()
+            .border_color(rgb(self.p.border))
+            .bg(rgb(self.p.canvas));
         let mut options = div()
             .id("question-options")
             .flex()
             .flex_col()
             .gap_1()
-            .max_h(px(164.))
-            .overflow_y_scroll();
+            .min_h_0()
+            .max_h(px((limit - 100.).max(60.)))
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .text_color(rgb(self.p.muted))
+                    .text_size(px(13.))
+                    .child(wizard.counter()),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .mb_2()
+                    .child(q.question.clone()),
+            );
         for (i, label) in q.options.iter().enumerate() {
             let checked = wizard.is_picked(i);
             let request = wizard.request_id.clone();
@@ -79,11 +110,11 @@ impl Desk {
             };
             options = options.child(self.composer_node(button, &id, "button", label, checked));
         }
-        panel = panel.child(options);
         let field = fields.get(page)?;
         if q.allow_other {
-            panel = panel.child(self.form_field("question-text", field));
+            options = options.child(self.form_field("question-text", field));
         }
+        panel = panel.child(options);
         let enabled = !self.controls.busy(key)
             && (wizard.page_has_pick() || !field.read(cx).text().trim().is_empty());
         let mut footer = div().flex().gap_2().justify_end();

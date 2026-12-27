@@ -85,6 +85,10 @@ fn main() {
         return;
     }
     let auto = cfg!(feature = "automation");
+    if auto && std::env::var_os("TEDR_RUST_HOME").is_none(){
+        eprintln!("automation requires an isolated TEDR_RUST_HOME");
+        return;
+    }
     if !auto && std::env::args_os().any(|arg| arg == "--automation") {
         return;
     }
@@ -94,6 +98,14 @@ fn main() {
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
             gpui_component::Theme::change(gpui_component::ThemeMode::Light, None, cx);
+            gpui_component::Theme::update(cx, |theme| {
+                theme.background = rgb(0xffffff).into();
+                theme.sidebar = rgb(ui::SIDE).into();
+                theme.sidebar_accent = rgb(ui::ACTIVE).into();
+                theme.primary = rgb(ui::BLUE).into();
+                theme.primary_hover = rgb(0x3459d9).into();
+                theme.primary_active = rgb(0x294abf).into();
+            });
             let bounds = Bounds::centered(
                 None,
                 if auto {
@@ -168,6 +180,7 @@ fn main() {
 }
 
 struct Desk {
+    reading_positions:Vec<tedr_protocol::drafts::ReadingPosition>,
     nav: sidebar::Navigation,
     preferences: Option<Drafts>,
     preference_error: bool,
@@ -257,6 +270,7 @@ impl Desk {
             .detach();
         }
         let mut desk = Self {
+            reading_positions:Vec::new(),
             nav: Default::default(),
             preferences: drafts::backend(demo, Drafts::preferences),
             preference_error: false,
@@ -306,6 +320,7 @@ impl Desk {
             if let Ok(prefs) = result {
                 if !self.state.touched {
                     self.nav.home = prefs.home || prefs.recent.is_empty();
+                    self.reading_positions=prefs.reading.clone();
                     self.nav.collapsed = prefs.collapsed;
                     self.nav.titles = prefs.titles.clone();
                     self.controls.agents = prefs.agents.clone();
@@ -345,6 +360,7 @@ impl Desk {
     fn save_preferences(&self) {
         if let Some(store) = &self.preferences {
             store.save_preferences(&tedr_protocol::drafts::Preferences {
+                reading:self.reading_positions.clone(),
                 agents: self.controls.agents.clone(),
                 titles: self.nav.titles.clone(),
                 collapsed: self.nav.collapsed,
@@ -408,7 +424,7 @@ impl Desk {
                             cx.new(|cx| {
                                 let mut input = MultilineInput::new(cx);
                                 input.reset_history(true);
-                                input.set_placeholder_with(|| "发消息或创建任务...".into(), cx);
+                                input.set_placeholder_with(|| "输入消息…".into(), cx);
                                 input.set_appearance(
                                     FontConfig {
                                         size: f32::from(self.state.font),

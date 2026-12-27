@@ -165,6 +165,7 @@ mod tests {
                 .map(|(machine, id)| Session {
                     updated_at: 0,
                     questionnaire: None,
+                    approval: None,
                     actions: vec![],
                     settings: Default::default(),
                     write_state: "writable".into(),

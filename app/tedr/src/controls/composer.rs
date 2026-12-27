@@ -61,8 +61,20 @@ impl Desk {
             .compact()
             .selected(selected)
             .tooltip(label.clone())
-            .child(div().max_w(px(155.)).truncate().child(label.clone()))
-            .dropdown_caret(true);
+            .h(px(tedr_theme::CHIP))
+            .child(
+                div()
+                    .max_w(px(if id == "model-trigger" { 220. } else { 96. }))
+                    .text_size(px(tedr_theme::SECONDARY))
+                    .text_color(rgb(if id == "effort-trigger" {
+                        self.p.muted
+                    } else {
+                        self.p.text
+                    }))
+                    .truncate()
+                    .child(label.clone()),
+            )
+            .dropdown_caret(id != "model-trigger" || self.levels().is_empty());
         if let Some(icon) = icon {
             item = item.icon(if id == "agent-trigger" {
                 Icon::default().path(crate::agent_icon(
@@ -91,7 +103,7 @@ impl Desk {
     ) -> Div {
         let button = Button::new(id)
             .rounded(px(16.))
-            .size(px(32.))
+            .size(px(tedr_theme::TOOL))
             .icon(Icon::new(icon))
             .tooltip(label)
             .disabled(!enabled);
@@ -105,7 +117,13 @@ impl Desk {
             );
         }
         let item = match id {
-            "send" | "run-submit" | "writer-checking" => button.primary(),
+            "send" | "run-submit" | "writer-checking" => button.custom(
+                gpui_component::button::ButtonCustomVariant::new(cx)
+                    .color(rgb(tedr_theme::BLUE).into())
+                    .foreground(rgb(0xffffff).into())
+                    .hover(rgb(0x3459d9).into())
+                    .active(rgb(0x294abf).into()),
+            ),
             "interrupt" => button.danger(),
             _ => button.ghost(),
         }
@@ -142,7 +160,7 @@ impl Desk {
                 .files
                 .get(key)
                 .is_some_and(|items| !items.is_empty());
-        let mut row = div().flex().items_center().gap_1().h(px(36.));
+        let mut row = div().flex().items_center().gap_1().h(px(tedr_theme::TOOL));
         let mut send = div()
             .flex()
             .flex_none()
@@ -232,16 +250,22 @@ impl Desk {
             return (row, send);
         } else if self.controls.confirm.is_none() && (home || capable("setting")) {
             let label = self.selected_model().unwrap_or("选择模型");
-            send = send.child(self.chip(
-                "model-trigger",
-                self.model_label(label),
-                None,
-                Menu::Model,
-                cx,
-            ));
+            let mut group = div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .rounded_md()
+                .hover(|s| s.bg(rgb(tedr_theme::SIDE)))
+                .child(self.chip(
+                    "model-trigger",
+                    self.model_label(label),
+                    None,
+                    Menu::Model,
+                    cx,
+                ));
             if !self.levels().is_empty() {
                 let effort = self.selected_effort();
-                send = send.child(self.chip(
+                group = group.child(self.chip(
                     "effort-trigger",
                     effort.unwrap_or("思考").to_owned(),
                     None,
@@ -249,6 +273,7 @@ impl Desk {
                     cx,
                 ));
             }
+            send = send.child(group);
         }
         if self.controls.confirm.as_ref() == Some(key) {
             send = send
@@ -469,7 +494,7 @@ impl Desk {
                         .text_size(px(12.))
                         .text_color(rgb(self.p.muted))
                         .child(Icon::new(Glyph::ListOrdered).size(px(14.)))
-                        .child("排队中")
+                        .child(format!("{} / {}", index + 1, count))
                         .child(div().flex_1().truncate().child(d.preview.clone()))
                         .child(actions),
                 );
@@ -523,7 +548,7 @@ impl Desk {
             .child(text.clone());
         Some(self.composer_node(line, "action-status", "status", &text, false))
     }
-    pub(crate) fn composer(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
         let root = div().w_full().min_w_0().flex().flex_col();
         let Some(key) = self.composer_key() else {
@@ -599,6 +624,13 @@ impl Desk {
                 });
             });
         }
+        let limit = (f32::from(window.viewport_size().height) * 0.6).min(520.);
+        if let Some(questions) = self.questions(&key, limit, cx) {
+            return root
+                .px(px(tedr_theme::INSET))
+                .children(self.notice(&key))
+                .child(questions);
+        }
         let (settings, send) = self.toolbar(&key, cx);
         let card = super::sheprd_composer::ComposerParts {
             chips: self.attachment_strip(&key, cx),
@@ -608,10 +640,10 @@ impl Desk {
         }
         .render(p)
         .capture_key_down(cx.listener(Self::send_shortcut));
-        let mut root = root.children(self.questions(&key, cx));
+        let mut root = root;
         if let Some(s) = &self.state.current {
             if !s.actions.is_empty() {
-                let mut bar = div().flex().flex_wrap().gap_1().mb_1();
+                let mut bar = div().flex().flex_wrap().justify_end().gap_2().py_2();
                 for (i, (choice, label)) in s.actions.iter().enumerate() {
                     let choice = choice.clone();
                     let key = key.clone();
@@ -627,7 +659,7 @@ impl Desk {
                             if input.read(cx).is_composing() {
                                 return;
                             }
-                            let value = input.read(cx).text().to_owned();
+                            let value = String::new();
                             desk.start_action(
                                 key.clone(),
                                 Action::Choose {
@@ -639,6 +671,81 @@ impl Desk {
                             );
                         }));
                     bar = bar.child(self.composer_node(button, &id, "button", label, false));
+                }
+                if let Some(request) = &s.approval {
+                    let title = match request.kind.as_str() {
+                        "item/commandExecution/requestApproval" => "确认执行命令",
+                        "item/fileChange/requestApproval" => "确认文件修改",
+                        "item/permissions/requestApproval" => "确认权限请求",
+                        "cursor/create_plan" => "确认计划",
+                        _ => "需要确认",
+                    };
+                    let mut body = div()
+                        .id("approval-content")
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .max_h(px((limit - 112.).max(60.)))
+                        .overflow_y_scroll();
+                    if !request.reason.is_empty() {
+                        body = body.child(request.reason.clone());
+                    }
+                    if !request.command.is_empty() {
+                        body = body.child(
+                            div()
+                                .bg(rgb(p.sidebar))
+                                .rounded_md()
+                                .p_2()
+                                .font_family("Consolas")
+                                .child(request.command.clone()),
+                        );
+                    }
+                    for change in &request.changes {
+                        body = body.child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(change.path.clone()),
+                        );
+                        if !change.diff.is_empty() {
+                            body = body.child(
+                                chat_list::rows::diff(
+                                    &change.diff,
+                                    p.sidebar,
+                                    p.online,
+                                    0xc93a3a,
+                                    p.muted,
+                                )
+                                .rounded_md(),
+                            );
+                        }
+                    }
+                    if !request.cwd.is_empty() {
+                        body = body.child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(rgb(p.muted))
+                                .child(request.cwd.clone()),
+                        );
+                    }
+                    let panel = self
+                        .tracked(div(), "approval-panel", "group", title, false)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .px_4()
+                        .pt_3()
+                        .rounded(px(tedr_theme::PANEL_RADIUS))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.canvas))
+                        .shadow_md()
+                        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                        .child(body)
+                        .child(bar);
+                    return root
+                        .px(px(tedr_theme::INSET))
+                        .children(self.notice(&key))
+                        .child(panel);
                 }
                 root = root.child(bar);
             }

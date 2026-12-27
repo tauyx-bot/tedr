@@ -1,4 +1,5 @@
 use super::*;
+use gpui::prelude::FluentBuilder;
 use gpui_component::{
     IndexPath,
     input::{Input, InputEvent, InputState},
@@ -7,6 +8,24 @@ use gpui_component::{
     searchable_list::{SearchableListDelegate, SearchableVec},
 };
 
+#[derive(Clone, PartialEq)]
+pub(super) struct ModelChoice {
+    id: String,
+    label: String,
+}
+impl gpui_component::searchable_list::SearchableListItem for ModelChoice {
+    type Value = String;
+    fn title(&self) -> SharedString {
+        self.label.clone().into()
+    }
+    fn value(&self) -> &String {
+        &self.id
+    }
+    fn matches(&self, query: &str) -> bool {
+        let q = query.to_lowercase();
+        self.id.to_lowercase().contains(&q) || self.label.to_lowercase().contains(&q)
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Menu {
     Agent,
@@ -128,7 +147,14 @@ impl Desk {
         let Some(catalog) = self.catalog() else {
             return;
         };
-        let ids: Vec<String> = catalog.models.iter().map(|m| m.id.clone()).collect();
+        let ids: Vec<_> = catalog
+            .models
+            .iter()
+            .map(|m| ModelChoice {
+                id: m.id.clone(),
+                label: m.name.clone(),
+            })
+            .collect();
         if self.controls.menu_ids == ids && self.controls.choices.is_some() {
             return;
         }
@@ -211,6 +237,13 @@ impl Desk {
     }
     fn open_controls_menu(&mut self, menu: Menu, w: &mut Window, cx: &mut Context<Self>) {
         self.controls.menu = Some(menu);
+        if menu == Menu::Effort {
+            self.controls.model_cursor = self
+                .levels()
+                .iter()
+                .position(|v| Some(v.as_str()) == self.selected_effort())
+                .unwrap_or(0);
+        }
         if menu == Menu::Model {
             self.controls.model_cursor = 0;
             self.controls.model_scroll = ScrollHandle::new();
@@ -330,7 +363,7 @@ impl Desk {
                     let id = format!("effort:{i}");
                     let selected = self.selected_effort() == Some(level.as_str());
                     let item = ListItem::new(SharedString::from(id.clone()))
-                        .selected(selected)
+                        .selected(self.controls.model_cursor == i)
                         .confirmed(selected)
                         .child(value.clone())
                         .on_click(cx.listener(move |desk, _, w, cx| {
@@ -367,7 +400,9 @@ impl Desk {
                     .as_ref()
                     .map_or(0, |items| items.items_count(0));
                 panel = panel
-                    .w(px(290.))
+                    .w(px(316.))
+                    .gap(px(6.))
+                    .p_1()
                     .child(
                         self.composer_node(
                             Input::new(&field)
@@ -382,6 +417,19 @@ impl Desk {
                         ),
                     )
                     .child(div().h(px(1.)).bg(rgb(p.border)))
+                    .when(
+                        self.catalog()
+                            .is_some_and(|c| !c.models.is_empty() && c.failed),
+                        |v| {
+                            v.child(
+                                div()
+                                    .px_2()
+                                    .text_size(px(13.))
+                                    .text_color(rgb(p.muted))
+                                    .child("刷新失败，显示已缓存的模型"),
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .id("model-results")
@@ -397,7 +445,7 @@ impl Desk {
                                     },
                                 )
                             }))
-                            .max_h(px(180.))
+                            .max_h(px(232.))
                             .overflow_y_scroll()
                             .children(
                                 self.controls
@@ -408,7 +456,8 @@ impl Desk {
                                             items.item(IndexPath::new(i)).map(|name| (i, name))
                                         })
                                     })
-                                    .map(|(i, name)| {
+                                    .map(|(i, model)| {
+                                        let name = &model.id;
                                         let value = name.clone();
                                         let id = format!("model-option:{i}");
                                         self.composer_node(
@@ -418,7 +467,41 @@ impl Desk {
                                                     self.selected_model() == Some(name.as_str()),
                                                 )
                                                 .child(
-                                                    div().truncate().child(self.model_label(name)),
+                                                    div()
+                                                        .flex()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .gap_2()
+                                                        .items_center()
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .child(
+                                                                    model
+                                                                        .label
+                                                                        .split_once(" · ")
+                                                                        .map_or(
+                                                                            model.label.as_str(),
+                                                                            |v| v.0,
+                                                                        )
+                                                                        .to_owned(),
+                                                                ),
+                                                        )
+                                                        .when_some(
+                                                            model.label.split_once(" · "),
+                                                            |v, (_, provider)| {
+                                                                v.child(
+                                                                    div()
+                                                                        .text_size(px(13.))
+                                                                        .text_color(rgb(p.muted))
+                                                                        .max_w(px(100.))
+                                                                        .truncate()
+                                                                        .child(provider.to_owned()),
+                                                                )
+                                                            },
+                                                        ),
                                                 )
                                                 .on_click(cx.listener(move |desk, _, w, cx| {
                                                     desk.set_option(
@@ -461,6 +544,31 @@ impl Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.controls.menu == Some(Menu::Effort) {
+            let i = self.controls.model_cursor;
+            match e.keystroke.key.as_str() {
+                "up" => self.controls.model_cursor = i.saturating_sub(1),
+                "down" => {
+                    self.controls.model_cursor = (i + 1).min(self.levels().len().saturating_sub(1))
+                }
+                "enter" => {
+                    if let Some(value) = self.levels().get(i).cloned() {
+                        self.set_option("set_thinking", value, w, cx);
+                    }
+                }
+                "escape" => {
+                    self.controls.menu = None;
+                    if let Some(field) = &self.input {
+                        w.focus(&field.read(cx).focus.clone(), cx);
+                    }
+                }
+                _ => return false,
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            cx.notify();
+            return true;
+        }
         if self.controls.menu != Some(Menu::Model)
             || self
                 .controls
@@ -501,7 +609,7 @@ impl Desk {
                     .and_then(|items| items.item(IndexPath::new(index)))
                     .cloned()
                 {
-                    self.set_option("set_model", value, w, cx);
+                    self.set_option("set_model", value.id, w, cx);
                 }
             }
             _ => return false,

@@ -1,5 +1,7 @@
 # 多行输入组件
 
+宿主适配：默认 24 像素行高下最多显示 14 行，编辑区高度上限 336 逻辑像素，超出后沿用原生滚动。
+
 [Sheprd](https://github.com/sheprd-labs/sheprd/tree/c0c291e3be4d9d6949743f0d832c0537f51be43d/crates/sheprd-gpui/src)，提交 `c0c291e3be4d9d6949743f0d832c0537f51be43d`，Apache-2.0，Copyright 2026 Fabien Penso。随附 LICENSE 和 NOTICE。
 
 以下列出 `crates/sheprd-gpui/src` 的原路径。本地 `src` 保留子目录，所有 Rust 文件名加 `sheprd_` 前缀，例如 `src/sheprd_multiline_input.rs`、`src/multiline_input/sheprd_handler.rs`。本地入口为 `src/sheprd_lib.rs`。

@@ -45,7 +45,22 @@ pub(super) struct Chat {
 }
 
 impl Desk {
+    fn checkpoint(&mut self){
+        let Some(chat)=self.chat.as_ref().filter(|c|c.data.loaded&&c.restore.is_none())else{return};
+        let offset=chat.data.feed.list.logical_scroll_top();
+        let Some(row)=chat.data.rows.get(offset.item_ix)else{return};
+        let index=self.reading_positions.iter().position(|p|p.machine==chat.key.0&&p.session==chat.key.1);
+        if chat.data.feed.following(){
+            if let Some(i)=index{self.reading_positions.remove(i);self.save_preferences();}
+            return;
+        }
+        if index.is_some_and(|i|{let p=&self.reading_positions[i];p.block==row.key.0&&(p.offset-f32::from(offset.offset_in_item)).abs()<0.5}){return;}
+        let pos=tedr_protocol::drafts::ReadingPosition{machine:chat.key.0.clone(),session:chat.key.1.clone(),block:row.key.0,message:row.id.to_string(),index:offset.item_ix,offset:offset.offset_in_item.into(),groups:chat.data.groups.iter().cloned().collect(),expanded:chat.data.expanded.iter().cloned().collect()};
+        if let Some(i)=index{self.reading_positions.remove(i);}
+        self.reading_positions.insert(0,pos);self.reading_positions.truncate(32);self.save_preferences();
+    }
     fn remember_chat(&mut self, cx: &mut Context<Self>) {
+        self.checkpoint();
         let Some(mut chat) = self.chat.take() else {
             return;
         };
@@ -121,7 +136,7 @@ impl Desk {
             restore: cache
                 .iter()
                 .position(|b| b.key == key)
-                .and_then(|i| cache.remove(i)),
+                .and_then(|i| cache.remove(i)).or_else(||self.reading_positions.iter().find(|p|p.machine==key.0&&p.session==key.1).map(|p|Bookmark{key:key.clone(),anchor:Some(ViewportAnchor::from_saved(p)),groups:p.groups.iter().cloned().collect(),expanded:p.expanded.iter().cloned().collect(),display:Default::default()})),
             display: Default::default(),
             #[cfg(feature = "automation")]
             measure: (0, 0.),
@@ -140,6 +155,7 @@ impl Desk {
         let stream = Timeline::open(&key.0, &key.1);
         chat.poll = Some(cx.spawn(async move |this, cx| {
             let mut loading_history = false;
+            let mut saved=std::time::Instant::now();
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(32))
@@ -217,6 +233,7 @@ impl Desk {
                             loading_history = stream.history();
                         }
                         chat.load_picture(cx);
+                        if saved.elapsed()>=Duration::from_millis(350){desk.checkpoint();saved=std::time::Instant::now();}
                         true
                     }),
                     Ok(true)
