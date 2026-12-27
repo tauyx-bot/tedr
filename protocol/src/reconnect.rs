@@ -23,7 +23,7 @@ async fn disconnect_cancels_calls_and_next_connection_receives_only_new_watches(
         );
         outcome.unwrap();
         assert!(waiter.await.is_err());
-        let (stream, timeline) = mpsc::channel();
+        let (stream, mut timeline) = queue::unbounded_channel();
         tx.send(Command::Watch(9, json!({"method":"watch","sub":9}), stream))
             .await
             .unwrap();

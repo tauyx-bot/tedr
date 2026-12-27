@@ -166,7 +166,7 @@ use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 
 enum Command {
     Call(u64, Value, oneshot::Sender<Value>),
-    Watch(u64, Value, mpsc::Sender<Batch>),
+    Watch(u64, Value, tokio::sync::mpsc::UnboundedSender<Batch>),
     Frame(Value),
     Binary(Bytes, oneshot::Sender<()>),
     Stop(u64),
@@ -253,7 +253,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                 } else if let Some(n) = v["sub"].as_u64() {
                     if let Some(tx) = streams.get(&n) {
-                        let tx: &mpsc::Sender<Batch> = tx;
+                        let tx: &tokio::sync::mpsc::UnboundedSender<Batch> = tx;
                         let _ = tx.send(serde_json::from_value(v["data"].take())?);
                     }
                 } else {

@@ -1,6 +1,24 @@
 use super::*;
 
 #[tokio::test]
+async fn busy_writer_does_not_block_readers() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Store::open(root.path())?;
+    db.upsert("a", vec![json!({"id":"1","text":"hello","kind":"user"})])
+        .await?;
+    let _writer = db.writer.lock().await;
+    let (page, search) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::try_join!(
+            db.page("a", i64::MAX),
+            db.outline("a".into(), "HELLO".into(), 0)
+        )
+    })
+    .await??;
+    assert_eq!(page.0[0]["id"], search["hits"][0][1]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn older_search_result_can_be_located() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Store::open(dir.path())?;

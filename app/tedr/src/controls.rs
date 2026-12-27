@@ -60,6 +60,7 @@ pub(super) struct Controls {
     files: HashMap<DraftKey, Vec<Attachment>>,
     selected: Option<DraftKey>,
     input_watch: Option<(EntityId, Subscription)>,
+    last_hint: Option<((String,String,&'static str),std::time::Instant)>,
 }
 impl Controls {
     pub fn busy(&self, key: &DraftKey) -> bool {
@@ -400,9 +401,17 @@ impl Desk {
                 confirm_unknown: false
             }
         );
-        let rx = submit(&key.0, Some(&key.1), action);
+        let preview=match &action {
+            Action::Send{text,..} if self.state.current.as_ref().is_some_and(|s|s.status==tedr_protocol::SessionStatus::Idle)=>Some(text.clone()),
+            _=>None,
+        };
+        let (id,rx)=tedr_protocol::control::submit_identified(&key.0,Some(&key.1),action);
+        if let Some(text)=preview.as_ref(){self.pending_send(&key,&id,Some(text),cx);}
         cx.spawn(async move |this, cx| {
             let reply = receive(rx, cx).await;
+            if preview.is_some() && !matches!(reply,Reply::Submitted){
+                let _=this.update(cx,|d,cx|d.pending_send(&key,&id,None,cx));
+            }
             loop {
                 let result = this.update(cx, |desk, cx| {
                     if (sent.is_some() || matches!(reply, Reply::Uploaded(_)))

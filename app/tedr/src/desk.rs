@@ -93,6 +93,7 @@ impl Desk {
             preferences: drafts::backend(demo, Drafts::preferences),
             preference_error: false,
             rich: Default::default(),
+            bookmarks: Default::default(),
             chat: None,
             controls: Default::default(),
             #[cfg(feature = "automation")]
@@ -104,7 +105,6 @@ impl Desk {
             drafts: HashMap::new(),
             input: None,
         };
-        Self::start_rich(cx);
         desk.settings.loaded = demo;
         desk.sync(cx);
         desk

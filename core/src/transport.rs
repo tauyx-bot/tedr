@@ -1,7 +1,7 @@
 use crate::{
     providers::text,
     runtime::Core,
-    sessions::Live,
+    sessions::follow,
     wire::{self, Conn},
 };
 use anyhow::{Result, bail, ensure};
@@ -13,7 +13,7 @@ use tedr_protocol::{frame, reader};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::{broadcast::error::RecvError, mpsc},
-    time::{sleep, timeout},
+    time::timeout,
 };
 
 struct Watch {
@@ -50,36 +50,7 @@ async fn page(c: &Conn, core: &Core, sub: u64, watch: &mut Watch, stale: bool) -
     send(c, &json!({"sub":sub,"data":{"reset":true,"entries":rows,"hasMore":more,"stale":stale}}));
     Ok(())
 }
-/// Shows a session, connects it, and keeps up with other clients for as long as it is watched.
-async fn follow(core: Arc<Core>, id: String, mode: tedr_protocol::WatchMode, sub: u64, first: mpsc::Sender<(u64, bool, Option<Vec<V>>)>) {
-    if mode == tedr_protocol::WatchMode::Interactive {
-        let (core, id) = (core.clone(), id.clone());
-        tokio::spawn(async move {
-            sleep(Duration::from_millis(150)).await;
-            if core.reading(&id) { let _ = Live::restore(&core, &id).await; }
-        });
-    }
-    let shown = core.db.any(&id).await.unwrap_or(false);
-    if shown {
-        let _ = first.send((sub, false,None)).await;
-    } else if let Some(path)=core.preview_path(&id)
-        && let Ok(Ok(rows))=tokio::task::spawn_blocking(move ||crate::history::tail_preview(&path)).await
-        && !rows.is_empty() {
-        let _=first.send((sub,false,Some(rows))).await;
-    }
-    let mut stale = Live::refresh(&core, &id).await.is_err();
-    if !shown || stale {
-        let _ = first.send((sub, stale,None)).await;
-    }
-    loop {
-        sleep(Duration::from_secs(3)).await;
-        let failed = Live::refresh(&core, &id).await.is_err();
-        if failed != stale {
-            stale = failed;
-            if first.send((sub, stale,None)).await.is_err() { return; }
-        }
-    }
-}
+mod upload;
 async fn write_frames(c: Arc<Conn>, mut w: impl AsyncWrite + Unpin) -> Result<()> {
     loop {
         c.wake.notified().await;
@@ -116,8 +87,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let (first, mut firsts) = mpsc::channel::<(u64,bool,Option<Vec<V>>)>(64);
     core.look.notify_one();
     let mut remote_watches = HashMap::<u64, crate::machines::Subscription>::new();
-    let mut forwarding: Option<Arc<crate::machines::Link>> = None;
-    let mut upload: Option<(tokio::fs::File, std::path::PathBuf, u64)> = None;
+    let (uploads,queue)=mpsc::channel(64);
+    let worker=tokio::spawn(upload::serve(core.clone(),c.clone(),queue));
     let rx = async {
         loop {
             tokio::select! {
@@ -134,7 +105,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     };
                 if event["type"]=="snapshot"{
                     for (sub,watch) in &mut remote_watches{
-                        if let Some(link)=watch.replacement(&core) && let Ok(next)=link.subscribe(&watch.key,c.clone(),*sub,watch.mode).await{*watch=next;}
+                        if let Some(link)=watch.replacement(&core) && let Ok(next)=link.subscribe(&watch.key,c.clone(),*sub,watch.mode){*watch=next;}
                     }
                 }
                     if event["type"]=="entry"{
@@ -158,9 +129,9 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     let Some(buf)=next else{break};let buf=buf?;
                     let channel=u32::from_le_bytes(buf[..4].try_into().unwrap());let bytes=&buf[wire::HEADER..];
                     if channel==1{
-                        if let Some(link)=&forwarding{ensure!(bytes.len()<=32768);link.binary(bytes).await?;continue;}
-                        let (file,_,remaining)=upload.as_mut().ok_or(io::Error::from(io::ErrorKind::InvalidData))?;
-                        ensure!(bytes.len()<=32768&&bytes.len()as u64<=*remaining);file.write_all(bytes).await?;*remaining-=bytes.len()as u64;continue;
+                        ensure!(bytes.len()<=32768);
+                        uploads.send(upload::Part::Bytes(bytes.to_vec())).await?;
+                        continue;
                     }
                     ensure!(channel==0&&buf[4]==wire::DATA);
                     let v:V=serde_json::from_slice(bytes)?;
@@ -184,7 +155,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             let key=text(&data["sessionId"]).to_owned();ensure!(sub!=0&&watches.len()+remote_watches.len()<64);
                             let machine=text(&data["machineId"]);
                             if machine!="local"{
-                                let watch=match core.fleet.link(machine){Ok(link)=>link.subscribe(&key,c.clone(),sub,mode).await,Err(e)=>Err(e)};
+                                let watch=core.fleet.link(machine).and_then(|link|link.subscribe(&key,c.clone(),sub,mode));
                                 if let Ok(watch)=watch{remote_watches.insert(sub,watch);}
                                 else{send(&c,&json!({"sub":sub,"data":{"reset":false,"stale":true,"entries":[],"reason":"机器离线"}}));}
                                 continue;
@@ -198,7 +169,13 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             let task=tokio::spawn(follow(core.clone(),key.clone(),mode,sub,first.clone()));
                             watches.insert(sub,Watch{core:core.clone(),id:key,before:i64::MAX,ready:false,task});
                         },
-                        "history"=>if let Some(remote)=remote_watches.get(&sub){let _=remote.older().await;}else if let Some(w)=watches.get_mut(&sub).filter(|w|w.ready){let (rows,before,more)=core.db.page(&w.id,w.before).await?;w.before=before;send(&c,&json!({"sub":sub,"data":{"reset":false,"prepend":true,"hasMore":more,"entries":rows,"stale":false}}));},
+                        "history"=>if let Some(remote)=remote_watches.get(&sub){
+                            if remote.older().is_err(){send(&c,&json!({"sub":sub,"data":{"reset":false,"stale":true,"entries":[],"reason":"history_refresh_failed"}}));}
+                        }else if let Some(w)=watches.get_mut(&sub).filter(|w|w.ready){
+                            let (rows,before,more)=core.db.page(&w.id,w.before).await?;
+                            w.before=before;
+                            send(&c,&json!({"sub":sub,"data":{"reset":false,"prepend":true,"hasMore":more,"entries":rows,"stale":false}}));
+                        },
                         "unwatch"=>{watches.remove(&sub);remote_watches.remove(&sub);},
                         "control"=>{
                             let core=core.clone();let c=c.clone();let id=id.clone();let data=data.clone();
@@ -210,30 +187,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             });
                         },
                         "drafts"|"preferences"=>{let rows=core.db.rows(method,data).await?;send(&c,&json!({"id":id,"data":rows}));},
-                        "begin"=>{
-                            let size=data["size"].as_u64().unwrap_or_default();
-                            if upload.is_some()||forwarding.is_some()||size>20*1024*1024{send(&c,&json!({"id":id,"data":false}));continue;}
-                            let machine=text(&data["machineId"]);
-                            if machine!="local"{
-                                if let Ok(link)=core.fleet.link(machine){
-                                    let mut req=data.clone();req["machineId"]=json!("local");
-                                    if link.call("begin",req).await.is_ok_and(|v|v==true){forwarding=Some(link);}
-                                }
-                                send(&c,&json!({"id":id,"data":forwarding.is_some()}));continue;
-                            }
-                            let ext=std::path::Path::new(text(&data["name"])).extension().and_then(|s|s.to_str()).filter(|s|s.len()<=10&&s.bytes().all(|b|b.is_ascii_alphanumeric())).unwrap_or("bin");
-                            let dir=core.root.join("attachments");tokio::fs::create_dir_all(&dir).await?;
-                            let path=dir.join(format!("{}.{}",uuid::Uuid::new_v4(),ext));
-                            upload=Some((tokio::fs::File::create_new(&path).await?,path,size));send(&c,&json!({"id":id,"data":true}));
-                        },
-                        "commit"|"abort"=>{
-                            let mut result=V::Null;
-                            if let Some(link)=forwarding.take(){result=link.call(method,V::Null).await.unwrap_or(V::Null);}
-                            if let Some((mut f,path,left))=upload.take(){
-                                if left==0&&method=="commit"{f.flush().await?;result=json!(path)}else{drop(f);let _=tokio::fs::remove_file(path).await;}
-                            }
-                            send(&c,&json!({"id":id,"data":result}));
-                        },
+                        "begin"|"commit"|"abort"=>uploads.send(upload::Part::Command(v)).await?,
                         "ping"=>send(&c,&json!({"id":id,"data":true})),
                         _=>bail!("未知请求"),
                     }
@@ -242,13 +196,5 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         }
         Ok::<_, anyhow::Error>(())
     };
-    let outcome = tokio::select! {r=rx=>r,w=write_frames(c.clone(),w)=>w,_=c.overflowed.notified()=>Err(anyhow::anyhow!("客户端读取超时"))};
-    if let Some(link) = forwarding {
-        let _ = link.call("abort", V::Null).await;
-    }
-    if let Some((file, path, _)) = upload {
-        drop(file);
-        let _ = tokio::fs::remove_file(path).await;
-    }
-    outcome
+    tokio::select! {r=rx=>r,w=write_frames(c.clone(),w)=>w,r=worker=>r?,_=c.overflowed.notified()=>Err(anyhow::anyhow!("客户端读取超时"))}
 }

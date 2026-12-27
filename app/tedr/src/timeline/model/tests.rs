@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn pending_send_is_reconciled_by_id_only(){
+    let mut t=Transcript::default();
+    t.apply(batch("previous"));
+    t.pending_send("failed",Some(&"question".into()));
+    assert_eq!(t.rows.len(),2);
+    t.pending_send("failed",None);
+    assert_eq!(t.rows.len(),1);
+    t.pending_send("accepted",Some(&"question".into()));
+    let mut b=batch("question");
+    b.entries[0].id="accepted".into();
+    b.entries[0].kind="user".into();
+    t.apply(b);
+    t.pending_send("accepted",None);
+    assert_eq!(t.rows.len(),2);
+    assert!(t.sending.is_none());
+}
+
+#[test]
 #[ignore = "release timing fixture"]
 fn stream_cost() {
     for turns in [2,10,100,1000] {

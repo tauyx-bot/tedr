@@ -216,6 +216,7 @@ struct Desk {
     preferences: Option<Drafts>,
     preference_error: bool,
     rich: rich::Cache,
+    bookmarks: std::collections::VecDeque<timeline::Bookmark>,
     chat: Option<timeline::Chat>,
     controls: controls::Controls,
     #[cfg(feature = "automation")]

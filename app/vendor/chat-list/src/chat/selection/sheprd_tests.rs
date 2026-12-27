@@ -80,7 +80,7 @@ fn prepare(rows: Vec<(EntryId, &str)>) -> ((), Prepared, ()) {
         .iter()
         .map(|(_, s)| crate::Document::prepare(s, false, ink))
         .collect();
-    document.sync(
+    document.sync(0,
         rows.iter()
             .zip(&docs)
             .map(|((id, text), doc)| (*id, 1, *text, doc.as_ref(), false)),
@@ -112,14 +112,14 @@ fn prepending_keeps_selected_chunks_but_editing_an_interior_chunk_clears_them() 
         (EntryId(4), 1, "乙", None, true),
         (EntryId(5), 1, "end", None, false),
     ];
-    doc.sync(rows.into_iter());
+    doc.sync(0,rows.into_iter());
     selection.select_all(&doc);
-    doc.sync(std::iter::once((EntryId(8), 1, "earlier", None, false)).chain(rows));
+    doc.sync(0,std::iter::once((EntryId(8), 1, "earlier", None, false)).chain(rows));
     assert!(!selection.validate(&doc));
     assert_eq!(selection.text(&doc).as_deref(), Some("甲乙\n\nend"));
     let mut revised = rows;
     revised[1].1 = 2;
-    doc.sync(revised.into_iter());
+    doc.sync(0,revised.into_iter());
     assert!(selection.validate(&doc));
     assert!(selection.text(&doc).is_none());
 }

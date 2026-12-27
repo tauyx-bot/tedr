@@ -256,8 +256,16 @@ fn rail_search()->Result<()> {
     w.wait(|t|node(t,"assistant:row-2").is_some())?;
     eprintln!("search to visible including debounce: {:?}",start.elapsed());
     w.shot("rail-find")?;
+    let before=w.call("tree",&[])?["timelineRows"].as_u64().unwrap();
+    ensure!(before<200,"unexpected eager history load: {before}");
+    for _ in 0..25 {
+        w.call("scroll", &["timeline","-2400"])?;
+        pause(80);
+        if w.call("tree",&[])?["timelineRows"].as_u64().unwrap()>before {break;}
+    }
+    let next=w.wait(|t|t["timelineRows"].as_u64().unwrap()>before)?;
+    ensure!(next["timelineRows"].as_u64().unwrap()<300,"loaded more than one page");
     w.call("key", &["escape"])?;
-    w.click("timeline-bottom")?;
     w.wait(|t|node(t,"assistant:row-300").is_some())?;
     Ok(())
 }

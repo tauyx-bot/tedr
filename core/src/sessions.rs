@@ -34,6 +34,37 @@ use tokio::sync::{Mutex, MutexGuard, Notify, TryLockError, mpsc};
 use uuid::Uuid;
 mod events;
 mod stream;
+use tokio::time::sleep;
+/// Shows a session, connects it, and keeps up with other clients for as long as it is watched.
+pub(crate) async fn follow(core: Arc<Core>, id: String, mode: tedr_protocol::WatchMode, sub: u64, first: mpsc::Sender<(u64, bool, Option<Vec<V>>)>) {
+    if mode == tedr_protocol::WatchMode::Interactive {
+        let (core, id) = (core.clone(), id.clone());
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(150)).await;
+            if core.reading(&id) { let _ = Live::restore(&core, &id).await; }
+        });
+    }
+    let shown = core.db.any(&id).await.unwrap_or(false);
+    if shown {
+        let _ = first.send((sub, false,None)).await;
+    } else if let Some(path)=core.preview_path(&id)
+        && let Ok(Ok(rows))=tokio::task::spawn_blocking(move ||crate::history::tail_preview(&path)).await
+        && !rows.is_empty() {
+        let _=first.send((sub,false,Some(rows))).await;
+    }
+    let mut stale = Live::refresh(&core, &id).await.is_err();
+    if !shown || stale {
+        let _ = first.send((sub, stale,None)).await;
+    }
+    loop {
+        sleep(Duration::from_secs(3)).await;
+        let failed = Live::refresh(&core, &id).await.is_err();
+        if failed != stale {
+            stale = failed;
+            if first.send((sub, stale,None)).await.is_err() { return; }
+        }
+    }
+}
 
 /// A session and what has to be reachable while its lock is held.
 pub struct Slot {
@@ -352,10 +383,10 @@ impl Live {
         if a.settings.model.as_deref() != Some(model.as_str()) {
             a.set("set_model", &model).await?;
         }
-        if let Some(level) = thinking.as_deref() {
+        if let Some(level) = thinking.as_deref() && a.settings.thinking.as_deref()!=Some(level) {
             a.set("set_thinking", level).await?;
         }
-        if plan {
+        if plan && a.settings.permission.as_deref()!=Some("plan") {
             a.set("set_permission_mode", "plan").await?;
         }
         let mut row = Record::from_history(

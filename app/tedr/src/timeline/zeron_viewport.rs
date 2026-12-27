@@ -186,6 +186,7 @@ impl Default for Viewport {
 }
 impl Viewport {
     pub fn on_own_send(&self, id: EntryId) {
+        if self.own_turn.get()==Some(id) {return;}
         self.own_turn.set(Some(id));
         self.pinned.set(true);
         self.input.set(false);

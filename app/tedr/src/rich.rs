@@ -1,7 +1,7 @@
 use crate::Desk;
 use chat_list::{Document, Ink};
 use gpui::{AppContext, Context, SharedString};
-use std::{collections::VecDeque, time::Duration};
+use std::collections::VecDeque;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Job {
@@ -14,10 +14,10 @@ struct Cached {
 }
 #[derive(Default)]
 pub(crate) struct Cache {
-    pub(crate) bookmarks: VecDeque<crate::timeline::Bookmark>,
+    pending: Vec<Job>,
     entries: std::collections::HashMap<Job, Cached>,
     order: VecDeque<Job>,
-    pub scanned: Option<(u64,u64,usize)>,
+    pub scanned: Option<(u64, u64, usize)>,
     bytes: usize,
 }
 impl Cache {
@@ -25,13 +25,25 @@ impl Cache {
         self.entries.contains_key(job)
     }
     pub fn get(&self, body: &SharedString, user: bool) -> Option<&Document> {
-        self.entries.get(&Job { text: body.clone(), user })?.doc.as_ref()
+        self.entries
+            .get(&Job {
+                text: body.clone(),
+                user,
+            })?
+            .doc
+            .as_ref()
     }
     fn insert(&mut self, job: Job, doc: Option<Document>) {
-        if self.contains(&job) { return; }
+        if self.contains(&job) {
+            return;
+        }
         let cost = doc.as_ref().map_or(0, Document::texture_bytes);
         while self.entries.len() >= 256 || self.bytes + cost > 32 * 1024 * 1024 {
-            let Some(old) = self.order.pop_front().and_then(|key| self.entries.remove(&key)) else {
+            let Some(old) = self
+                .order
+                .pop_front()
+                .and_then(|key| self.entries.remove(&key))
+            else {
                 break;
             };
             self.bytes -= old.cost;
@@ -42,58 +54,50 @@ impl Cache {
     }
 }
 impl Desk {
-    pub(super) fn start_rich(cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(24))
-                    .await;
-                let Ok(Some((jobs, ink))) = this.update(cx, |desk, _| {
-                    let jobs = desk.rich_jobs();
-                    let p = desk.p;
-                    Some((
-                        jobs?,
-                        Ink {
-                            text: p.text,
-                            surface: p.hover,
-                            border: p.border,
-                            muted: p.muted,
-                            accent: p.accent,
-                        },
-                    ))
-                }) else {
-                    if this.upgrade().is_none() {
-                        break;
-                    }
-                    continue;
-                };
-                let ready = cx
-                    .background_spawn(async move {
-                        jobs.into_iter()
-                            .map(|job| {
-                                let doc = Document::prepare(&job.text, job.user, ink);
-                                (job, doc)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .await;
-                if this
-                    .update(cx, |desk, cx| {
-                        for (job, doc) in ready {
-                            desk.remeasure_rich(&job);
-                            desk.rich.insert(job, doc);
-                        }
-                        if let Some(chat) = &mut desk.chat {
-                            chat.sync_reading(&desk.rich);
-                        }
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+    pub(super) fn prepare_rich(&mut self, cx: &mut Context<Self>) {
+        #[cfg(all(windows, not(feature = "automation")))]
+        if crate::tray::hidden() {
+            return;
+        }
+        if self.rich.pending.len() >= 2 {
+            return;
+        }
+        let Some(jobs) = self.rich_jobs() else { return };
+        for job in jobs {
+            if self.rich.pending.contains(&job) {
+                continue;
             }
-        })
-        .detach();
+            if self.rich.pending.len() >= 2 {
+                self.rich.scanned = None;
+                break;
+            }
+            self.rich.pending.push(job.clone());
+            let p = self.p;
+            let ink = Ink {
+                text: p.text,
+                surface: p.hover,
+                border: p.border,
+                muted: p.muted,
+                accent: p.accent,
+            };
+            cx.spawn(async move |this, cx| {
+                let (job, doc) = cx
+                    .background_spawn(async move {
+                        let doc = Document::prepare(&job.text, job.user, ink);
+                        (job, doc)
+                    })
+                    .await;
+                let _ = this.update(cx, |desk, cx| {
+                    desk.rich.pending.retain(|j| j != &job);
+                    desk.remeasure_rich(&job);
+                    desk.rich.insert(job, doc);
+                    if let Some(chat) = &mut desk.chat {
+                        chat.sync_reading(&desk.rich);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 }

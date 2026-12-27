@@ -84,12 +84,12 @@ impl Drop for Subscription {
     }
 }
 impl Subscription {
-    pub async fn older(&self) -> Result<()> {
-        self.link
-            .enqueue(tedr_protocol::frame(
+    pub fn older(&self) -> Result<()> {
+        self.link.tx
+            .try_send(tedr_protocol::frame(
                 &json!({"method":"history","sub":self.sub}),
             ))
-            .await
+            .map_err(|_|anyhow!("远端传输繁忙"))
     }
 }
 fn qualify(machine: &str, key: &str) -> Result<String> {
@@ -142,7 +142,7 @@ impl Link {
         }
         Ok(reply)
     }
-    pub async fn subscribe(
+    pub fn subscribe(
         self: &Arc<Self>,
         key: &str,
         c: Arc<Conn>,
@@ -159,7 +159,7 @@ impl Link {
             key: remote,
             mode,
         };
-        self.enqueue(tedr_protocol::frame(&json!({"method":"watch","sub":sub,"data":{"machineId":"local","sessionId":key,"mode":mode}}))).await?;
+        self.tx.try_send(tedr_protocol::frame(&json!({"method":"watch","sub":sub,"data":{"machineId":"local","sessionId":key,"mode":mode}}))).map_err(|_|anyhow!("远端传输繁忙"))?;
         Ok(handle)
     }
     pub async fn binary(&self, data: &[u8]) -> Result<()> {

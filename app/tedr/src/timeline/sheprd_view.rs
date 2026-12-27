@@ -83,6 +83,13 @@ impl Desk {
         host
     }
     pub(crate) fn chat_body(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        self.prepare_rich(cx);
+        let c=self.chat.as_mut()?;
+        c.load_picture(cx);
+        if c.active && !c.loading_history && c.live.is_none() && c.data.has_more && c.data.stale.is_none()
+            && !c.data.feed.following() && c.data.feed.list.logical_scroll_top().item_ix<12 {
+            c.loading_history=super::Timeline::history(c.subscription);
+        }
         let chat = self.chat.as_ref()?;
         let banner = chat.data.stale.as_ref().map(|reason| {
             let text: SharedString = format!("记录已过期：{reason}").into();
@@ -166,7 +173,7 @@ impl Desk {
             .child(entries)
             .child(watch)
             .vertical_scrollbar(&feed.list);
-        if feed.away() || chat.nav.live.is_some() {
+        if feed.away() || chat.live.is_some() {
             let label = if feed.waiting() {
                 "新消息"
             } else {
@@ -215,7 +222,7 @@ impl Desk {
                 accent: p.accent,
                 muted: p.muted,
             },
-        );
+        ).highlight(chat.highlight(&row.id));
         let k = row.kind.as_ref();
         let id = row.key.0;
         let name = if k == "process" {
@@ -467,7 +474,7 @@ impl Desk {
                         |label, t| label.opacity(0.55 + 0.45 * (t * std::f32::consts::TAU).cos().abs())),
             );
         }
-        let lane = div().w_full().flex().justify_center().when(chat.selected_hit(&row.id),|v|v.bg(rgba(0xffbf0030))).child(lane);
+        let lane = div().w_full().flex().justify_center().when(chat.flashing(&row.id),|v|v.bg(rgba(0xffbf0030))).child(lane);
         self.tagged(lane, name, "listitem", visible, row.expanded)
             .into_any_element()
     }

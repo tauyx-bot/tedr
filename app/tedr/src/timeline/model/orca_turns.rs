@@ -218,6 +218,7 @@ impl Transcript {
             self.auto_open.extend(active);
         }
         self.feed.sync_from(&self.rows, &rows, first_row);
+        self.changed_from=first_row;
         self.rows.truncate(first_row);
         self.rows.extend(rows);
     }

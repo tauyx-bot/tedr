@@ -213,12 +213,12 @@ impl Batch {
 
 pub struct Timeline {
     n: u64,
-    rx: Receiver<Batch>,
-    held: std::cell::Cell<Option<Batch>>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<Batch>,
+    held: Option<Batch>,
 }
 impl Timeline {
     pub fn open(machine: &str, session: &str, mode: WatchMode) -> Self {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let n = id();
         send(Command::Watch(
             n,
@@ -231,15 +231,16 @@ impl Timeline {
             held: Default::default(),
         }
     }
-    pub fn history(&self) -> bool {
-        send(Command::Frame(json!({"method":"history","sub":self.n})))
+    pub fn subscription(&self) -> u64 {self.n}
+    pub fn history(sub:u64) -> bool {
+        send(Command::Frame(json!({"method":"history","sub":sub})))
     }
     /// Everything that arrived since the last call, so a slow frame never builds a backlog.
-    pub fn poll(&self) -> Option<Batch> {
-        let mut batch = self.held.take().or_else(|| self.rx.try_recv().ok())?;
+    pub async fn next(&mut self) -> Option<Batch> {
+        let mut batch = match self.held.take() { Some(b)=>b,None=>self.rx.recv().await? };
         while let Ok(next) = self.rx.try_recv() {
             if let Some(next) = batch.absorb(next) {
-                self.held.set(Some(next));
+                self.held=Some(next);
                 break;
             }
         }

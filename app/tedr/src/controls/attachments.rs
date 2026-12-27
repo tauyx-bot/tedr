@@ -128,6 +128,7 @@ impl Desk {
                         cx.notify();
                         return None;
                     }
+                    desk.warm_agent(cx);
                     if desk.is_home()
                         && desk
                             .state

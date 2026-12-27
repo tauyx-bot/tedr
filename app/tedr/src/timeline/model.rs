@@ -48,6 +48,8 @@ pub(super) struct Row {
 pub(super) struct Transcript {
     pub generation: u64,
     pub size: usize,
+    pub changed_from: usize,
+    pub sending: Option<String>,
     tail: (usize, usize),
     messages: Vec<Message>,
     pub expanded: HashSet<String>,
@@ -175,6 +177,7 @@ impl Transcript {
     pub fn edge_id(&self, dir:i8)->Option<String> {
         Some(if dir<0 { self.messages.first()? } else { self.messages.last()? }.entry.id.clone())
     }
+    pub fn restore_folds(&mut self){self.prepare(false);}
     pub fn reveal(&mut self, id:&str)->bool {
         let Some(index)=self.messages.iter().position(|m|m.entry.id==id) else{return false};
         self.feed.hold();
@@ -185,6 +188,7 @@ impl Transcript {
                 self.process(&key);
             }
         }
+        if self.rows.iter().any(|r|r.message==index && !r.expanded && matches!(r.kind.as_ref(),"tool"|"plan"|"result"|"diff"|"thinking"|"user")) && self.expanded.insert(id.into()) {self.prepare(false);}
         if let Some(i)=self.rows.iter().position(|r|r.message==index).or_else(||self.rows.iter().position(|r|r.message>=index)) {
             self.feed.list.scroll_to(gpui::ListOffset{item_ix:i,offset_in_item:gpui::px(0.)});
             return true;
@@ -206,7 +210,21 @@ impl Transcript {
         matches!(self.messages.as_slice(), [m] if m.entry.id.starts_with("local-prompt:"))
     }
 
+    pub fn pending_send(&mut self,id:&str,text:Option<&String>){
+        if let Some(text)=text {
+            self.apply(Batch{own_turn:None,prepend:false,has_more:None,reset:false,stale:false,reason:None,
+                entries:vec![Entry{id:id.into(),kind:"user".into(),text:text.clone(),..Default::default()}]});
+            self.sending=Some(id.into());
+            if self.feed.following() && let Some(row)=self.rows.iter().find(|r|r.id.as_ref()==id){self.feed.on_own_send(row.key);}
+        }else if self.sending.as_deref()==Some(id){
+            self.sending=None;
+            self.messages.retain(|m|m.entry.id!=id);
+            self.size=self.messages.iter().map(|m|bytes(&m.entry)).sum();
+            self.prepare(false);
+        }
+    }
     pub fn apply(&mut self, mut batch: Batch) {
+        if let Some(id)=&self.sending && (batch.reset || batch.entries.iter().any(|e|&e.id==id)){self.sending=None;}
         if self.pending_prompt() && !batch.stale {
             if batch.entries.is_empty() { return; }
             // The first authoritative window replaces the local user entry in this list.

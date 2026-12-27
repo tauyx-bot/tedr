@@ -7,11 +7,19 @@ use gpui_component::{
 use tedr_protocol::control::{Action, Reply, submit};
 
 type Hit = (i64, String, String);
+struct Origin {
+    browsing: bool,
+    anchor: Option<zeron_viewport::ViewportAnchor>,
+    groups: HashSet<String>,
+    expanded: HashSet<String>,
+    window: Option<Transcript>,
+    older: bool,
+    newer: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Navigator {
     pub dirty: bool,
-    pub live: Option<Transcript>,
     outline: Vec<Hit>,
     matches: Vec<Hit>,
     query: Option<Entity<InputState>>,
@@ -27,9 +35,33 @@ pub(super) struct Navigator {
     older: bool,
     newer: bool,
     error: Option<String>,
+    origin: Option<Origin>,
+    flash: Option<String>,
 }
 
 impl Chat {
+    pub(super) fn highlight(&self, id: &str) -> Option<SharedString> {
+        self.selected_hit(id)
+            .then(|| self.nav.previous.trim().to_ascii_lowercase().into())
+    }
+    pub(super) fn flashing(&self, id: &str) -> bool {
+        self.nav.flash.as_deref() == Some(id)
+    }
+    pub(super) fn append_outline(&mut self, e: &tedr_protocol::timeline::Entry) {
+        if self.nav.outline.iter().any(|v| v.1 == e.id) {
+            return;
+        }
+        let label = e.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.nav.outline.push((
+            0,
+            e.id.clone(),
+            if label.is_empty() {
+                "（附件）".into()
+            } else {
+                label
+            },
+        ));
+    }
     pub(super) fn selected_hit(&self, id: &str) -> bool {
         self.nav
             .matches
@@ -38,13 +70,42 @@ impl Chat {
     }
     pub(super) fn resume_live(&mut self) {
         self.nav.locate = None;
-        if let Some(live) = self.nav.live.take() {
+        if let Some(live) = self.live.take() {
             self.data = live;
         }
     }
 }
 
 impl Desk {
+    fn close_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = self.chat.as_mut() else { return };
+        c.nav.query = None;
+        c.nav.matches.clear();
+        c.nav.search = None;
+        c.nav.locate = None;
+        c.nav.error = None;
+        if let Some(origin) = c.nav.origin.take() {
+            if let Some(window) = origin.window {
+                c.data = window;
+            } else {
+                c.resume_live();
+            }
+            c.nav.older = origin.older;
+            c.nav.newer = origin.newer;
+            c.data.groups = origin.groups;
+            c.data.expanded = origin.expanded;
+            c.data.restore_folds();
+            if let Some(top) = origin.anchor.and_then(|a| a.resolve(&c.data.rows)) {
+                c.data.feed.hold();
+                c.data.feed.list.scroll_to(top);
+            } else {
+                c.data.feed.jump();
+            }
+            c.sync_reading(&self.rich);
+        }
+        w.focus(&c.focus, cx);
+        cx.notify();
+    }
     #[cfg(feature = "automation")]
     pub(crate) fn find_input(&self) -> Option<Entity<InputState>> {
         self.chat.as_ref()?.nav.query.clone()
@@ -58,6 +119,8 @@ impl Desk {
         let mut query = String::new();
         if search {
             chat.nav.search = None;
+            chat.nav.locate = None;
+            chat.nav.error = None;
             chat.nav.matches.clear();
             chat.nav.selected = 0;
             if let Some(input) = &chat.nav.query {
@@ -76,7 +139,7 @@ impl Desk {
                     .timer(Duration::from_millis(150))
                     .await;
             }
-            let mut hits = Vec::new();
+            let mut total = 0;
             let mut after = 0;
             let mut failed = false;
             loop {
@@ -98,11 +161,50 @@ impl Desk {
                 } else {
                     break;
                 }
-                hits.extend(page);
+                let first = total == 0;
+                total += page.len();
+                if this
+                    .update(cx, |d, cx| {
+                        let Some(c) = d
+                            .chat
+                            .as_mut()
+                            .filter(|c| c.local_id == local && c.key == key)
+                        else {
+                            return false;
+                        };
+                        if search {
+                            c.nav.matches.extend(page);
+                            if first {
+                                d.find_move(0, cx);
+                            }
+                        } else {
+                            if first {
+                                c.nav.outline.retain(|v| v.0 == 0);
+                            }
+                            let pending = c
+                                .nav
+                                .outline
+                                .split_off(c.nav.outline.partition_point(|v| v.0 != 0));
+                            c.nav.outline.extend(page);
+                            for hit in pending {
+                                if !c.nav.outline.iter().any(|v| v.1 == hit.1) {
+                                    c.nav.outline.push(hit);
+                                }
+                            }
+                            c.nav.shown = None;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .ok()
+                    != Some(true)
+                {
+                    return;
+                }
                 if !more {
                     break;
                 }
-                if hits.len() >= 65536 {
+                if total >= 65536 {
                     failed = true;
                     break;
                 }
@@ -116,15 +218,13 @@ impl Desk {
                     return;
                 };
                 if search {
-                    c.nav.matches = hits;
                     c.nav.search = None;
                     c.nav.error = failed.then(|| "搜索结果不完整".into());
-                    if !c.nav.matches.is_empty() {
-                        desk.find_move(0, cx);
-                    }
                 } else {
-                    c.nav.outline = hits;
-                    c.nav.shown = None;
+                    if total == 0 && !failed {
+                        c.nav.outline.retain(|v| v.0 == 0);
+                    }
+                    c.nav.request = None;
                 }
                 cx.notify();
             });
@@ -171,21 +271,40 @@ impl Desk {
                     cx.notify();
                     return;
                 };
-                if c.nav.live.is_none() {
-                    c.nav.live = Some(std::mem::take(&mut c.data));
+                if c.live.is_none() {
+                    c.live = Some(std::mem::take(&mut c.data));
+                } else if direction == 0
+                    && let Some(origin) = c.nav.origin.as_mut()
+                    && origin.window.is_none()
+                    && origin.browsing
+                {
+                    origin.window = Some(std::mem::take(&mut c.data));
                 }
-                c.nav.older = older;
-                c.nav.newer = newer;
+                if direction <= 0 {
+                    c.nav.older = older;
+                }
+                if direction >= 0 {
+                    c.nav.newer = newer;
+                }
+                let edge = c.data.edge_id(direction);
                 c.data.apply(tedr_protocol::timeline::Batch {
                     entries,
-                    reset: true,
+                    reset: direction == 0,
                     has_more: Some(false),
                     own_turn: None,
                     stale: false,
-                    prepend: false,
+                    prepend: direction < 0,
                     reason: None,
                 });
-                c.data.reveal(&id);
+                if direction == 0 {
+                    c.data.reveal(&id);
+                } else if c.data.edge_id(direction) == edge {
+                    if direction < 0 {
+                        c.nav.older = false;
+                    } else {
+                        c.nav.newer = false;
+                    }
+                }
                 c.sync_reading(&desk.rich);
                 c.pictures.retain(&c.data, cx);
                 cx.notify();
@@ -219,6 +338,21 @@ impl Desk {
         let mods = e.keystroke.modifiers;
         match e.keystroke.key.as_str() {
             "f" if mods.control && !mods.alt => {
+                if c.nav.query.is_none() {
+                    c.nav.origin = Some(Origin {
+                        browsing: c.live.is_some(),
+                        anchor: zeron_viewport::ViewportAnchor::capture(
+                            &c.data.rows,
+                            c.data.feed.list.logical_scroll_top(),
+                        )
+                        .filter(|_| !c.data.feed.following()),
+                        groups: c.data.groups.clone(),
+                        expanded: c.data.expanded.clone(),
+                        window: None,
+                        older: c.nav.older,
+                        newer: c.nav.newer,
+                    });
+                }
                 let field = c.nav.query.get_or_insert_with(|| {
                     let field = cx.new(|cx| InputState::new(w, cx).placeholder("搜索当前会话"));
                     c.nav.previous.clear();
@@ -239,11 +373,7 @@ impl Desk {
                 field.update(cx, |f, cx| f.focus(w, cx));
             }
             "escape" if c.nav.query.is_some() => {
-                c.nav.query = None;
-                c.nav.matches.clear();
-                c.nav.search = None;
-                c.nav.error = None;
-                w.focus(&c.focus, cx);
+                self.close_find(w, cx);
             }
             "enter"
                 if c.nav
@@ -303,6 +433,7 @@ impl Desk {
                         .filter_map(|i| {
                             let (_, id, label) = c.nav.outline.get(i)?;
                             let target = id.clone();
+                            let hint = label.clone();
                             let current = active == Some(i);
                             let color = if current { 0x416aff } else { 0x92969e };
                             Some(
@@ -314,6 +445,12 @@ impl Desk {
                                     current,
                                 )
                                 .id(("turn-mark", i))
+                                .when(open && hint.chars().count() > 17, |v| {
+                                    v.tooltip(move |w, cx| {
+                                        gpui_component::tooltip::Tooltip::new(hint.clone())
+                                            .build(w, cx)
+                                    })
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_end()
@@ -346,6 +483,25 @@ impl Desk {
                                 .on_click(cx.listener(
                                     move |d, _, _, cx| {
                                         cx.stop_propagation();
+                                        if let Some(c) = &mut d.chat {
+                                            c.nav.flash = Some(target.clone());
+                                        }
+                                        let id = target.clone();
+                                        cx.spawn(async move |this, cx| {
+                                            cx.background_executor()
+                                                .timer(Duration::from_millis(900))
+                                                .await;
+                                            let _ =
+                                                this.update(cx, |d, cx| {
+                                                    if let Some(c) = d.chat.as_mut().filter(|c| {
+                                                        c.nav.flash.as_ref() == Some(&id)
+                                                    }) {
+                                                        c.nav.flash = None;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                        })
+                                        .detach();
                                         d.navigate_to(target.clone(), 0, cx);
                                     },
                                 )),
@@ -416,26 +572,25 @@ impl Desk {
                     .into_any_element(),
             );
         }
-        if nav.live.is_some() {
-            for (dir, show, label) in [(-1, nav.older, "更早"), (1, nav.newer, "更晚")] {
-                if show && let Some(id) = c.data.edge_id(dir) {
-                    parts.push(
-                        div()
-                            .absolute()
-                            .left_2()
-                            .when(dir < 0, |v| v.top_2())
-                            .when(dir > 0, |v| v.bottom_2())
-                            .child(Button::new(label).compact().label(label).on_click(
-                                cx.listener(move |d, _, _, cx| d.navigate_to(id.clone(), dir, cx)),
-                            ))
-                            .into_any_element(),
-                    );
-                }
-            }
-        }
+        let page = if c.live.is_some() && nav.locate.is_none() && nav.error.is_none() {
+            let list = &c.data.feed.list;
+            let near_end = list
+                .bounds_for_item(c.data.rows.len().saturating_sub(1))
+                .is_some_and(|b| b.bottom() < list.viewport_bounds().bottom() + px(640.));
+            let dir = if top < 10 && nav.older {
+                -1
+            } else if near_end && nav.newer {
+                1
+            } else {
+                0
+            };
+            c.data.edge_id(dir).filter(|_| dir != 0).map(|id| (id, dir))
+        } else {
+            None
+        };
         if let Some(field) = &nav.query {
             let count = nav.matches.len();
-            let status = if nav.search.is_some() {
+            let status = if nav.search.is_some() && count == 0 {
                 "搜索中…".into()
             } else if let Some(err) = &nav.error {
                 err.clone()
@@ -488,17 +643,14 @@ impl Desk {
                             .icon(gpui_kit_assets::IconName::X)
                             .tooltip("关闭")
                             .on_click(cx.listener(|d, _, w, cx| {
-                                if let Some(c) = &mut d.chat {
-                                    c.nav.query = None;
-                                    c.nav.search = None;
-                                    c.nav.matches.clear();
-                                    w.focus(&c.focus, cx);
-                                    cx.notify();
-                                }
+                                d.close_find(w, cx);
                             })),
                     )
                     .into_any_element(),
             );
+        }
+        if let Some((id, dir)) = page {
+            self.navigate_to(id, dir, cx);
         }
         parts
     }

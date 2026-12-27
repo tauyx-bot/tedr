@@ -196,9 +196,14 @@ async fn upload(machine: &str, path: &std::path::Path, epoch: u64) -> io::Result
 
 pub type PendingReply = oneshot::Receiver<Reply>;
 pub fn submit(machine: &str, session: Option<&str>, action: Action) -> PendingReply {
+    submit_identified(machine,session,action).1
+}
+pub fn submit_identified(machine:&str,session:Option<&str>,action:Action)->(String,PendingReply){
+    let id=uuid::Uuid::new_v4().to_string();
+    let request_id=Some(RequestId(id.clone()));
     let (tx, rx) = oneshot::channel();
     let Some(worker) = WORKER.get() else {
-        return rx;
+        return (id,rx);
     };
     let epoch = EPOCH.load(Ordering::Acquire);
     let machine = machine.to_owned();
@@ -213,7 +218,7 @@ pub fn submit(machine: &str, session: Option<&str>, action: Action) -> PendingRe
                 let request = Request {
                     machine_id: MachineId(machine),
                     session_id,
-                    request_id: Some(RequestId(uuid::Uuid::new_v4().to_string())),
+                    request_id,
                     action,
                 };
                 call("control", json!(request)).await.map(|v| decode(&v))
@@ -221,7 +226,7 @@ pub fn submit(machine: &str, session: Option<&str>, action: Action) -> PendingRe
         };
         let _ = tx.send(result.unwrap_or(Reply::Unconfirmed));
     });
-    rx
+    (id,rx)
 }
 #[test]
 fn uncertain_delivery_is_not_a_failure_or_an_ack() {

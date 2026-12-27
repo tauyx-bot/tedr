@@ -38,6 +38,9 @@ enum Phase {
 }
 
 pub(super) struct Chat {
+    live: Option<Transcript>,
+    subscription: u64,
+    loading_history: bool,
     nav: navigation::Navigator,
     loading_hint: bool,
     phase: Phase,
@@ -62,7 +65,7 @@ impl Chat {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             phase, local_id: NEXT.fetch_add(1, Ordering::Relaxed), key, loading_hint: false, nav: Default::default(),
-            restore: None, display: Default::default(),
+            restore: None, display: Default::default(), live: None, subscription:0, loading_history:false,
             #[cfg(feature = "automation")]
             measure: (0, 0.),
             focus: cx.focus_handle(), reading: Default::default(), pictures: Default::default(),
@@ -89,6 +92,13 @@ impl Chat {
 }
 
 impl Desk {
+    pub(crate) fn pending_send(&mut self,key:&(String,String),id:&str,text:Option<&String>,cx:&mut Context<Self>){
+        let Some(c)=self.chat.as_mut().filter(|c|&c.key==key && c.phase==Phase::Active) else{return};
+        if text.is_some(){c.resume_live();}
+        c.data.pending_send(id,text);
+        c.sync_reading(&self.rich);
+        cx.notify();
+    }
     pub(crate) fn engaging(&self) -> bool {
         self.chat.as_ref().is_some_and(|c| c.phase == Phase::Engaging)
     }
@@ -122,7 +132,7 @@ impl Desk {
         }
         chat.display.menu = None;
         chat.display.copied = None;
-        let cache = &mut self.rich.bookmarks;
+        let cache = &mut self.bookmarks;
         cache.retain(|b| b.key != chat.key);
         cache.push_back(Bookmark {
             view: None,
@@ -131,7 +141,7 @@ impl Desk {
             expanded: chat.data.expanded.clone(),
             display: chat.display,
         });
-        if !chat.data.pending_prompt() && chat.nav.live.is_none() {
+        if !chat.data.pending_prompt() && chat.data.sending.is_none() && chat.live.is_none() {
             cache.back_mut().unwrap().view = Some(Box::new(chat.data));
         }
         let mut budget = 48usize * 1024 * 1024;
@@ -199,7 +209,7 @@ impl Desk {
             }
             return;
         }
-        let cache = &mut self.rich.bookmarks;
+        let cache = &mut self.bookmarks;
         let chat = self.chat.get_or_insert_with(|| {
             let mut chat = Chat::new(key.clone(), Phase::Active, cx);
             chat.restore = cache
@@ -216,38 +226,37 @@ impl Desk {
         if chat.active && chat.mode==mode {
             return;
         }
+        chat.sync_reading(&self.rich);
         chat.poll=None;
         chat.mode=mode;
         chat.active = true;
-        let stream = Timeline::open(&key.0, &key.1,mode);
+        let mut stream = Timeline::open(&key.0, &key.1,mode);
+        let sub=stream.subscription();
+        chat.subscription=sub;
+        chat.loading_history=false;
+        if !chat.data.loaded {
+            cx.spawn(async move |this,cx| {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let _=this.update(cx,|d,cx| if let Some(c)=d.chat.as_mut().filter(|c|c.subscription==sub && !c.data.loaded){c.loading_hint=true;cx.notify();});
+            }).detach();
+        }
         chat.poll = Some(cx.spawn(async move |this, cx| {
-            let mut loading_history = false;
-            let opened = std::time::Instant::now();
-            loop {
-                #[cfg(all(windows,not(feature="automation")))]
-                if crate::tray::hidden(){
-                    cx.background_executor().timer(Duration::from_millis(500)).await;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(32))
-                    .await;
-                let batch = stream.poll();
+            while let Some(batch) = stream.next().await {
                 if !matches!(
                     this.update(cx, |desk, cx| {
-                        let Some(chat) = desk.chat.as_mut().filter(|c| c.key == key && c.active)
+                        let Some(chat) = desk.chat.as_mut().filter(|c| c.subscription == sub && c.active)
                         else {
                             return false;
                         };
-                        if !chat.loading_hint && !chat.data.loaded && opened.elapsed() >= Duration::from_millis(200) {
-                            chat.loading_hint = true;
-                            cx.notify();
-                        }
-                        if let Some(batch) = batch {
-                            let refresh_outline = batch.reset || batch.entries.iter().any(|e| e.kind == "user");
-                            if refresh_outline { chat.nav.dirty = true; }
-                            if let Some(live) = &mut chat.nav.live {
+                        {
+                            if batch.reset || batch.prepend || batch.stale {chat.loading_history=false;}
+                            if batch.reset {chat.nav.dirty=true;}
+                            else if !batch.prepend {for e in batch.entries.iter().filter(|e|e.kind=="user"){chat.append_outline(e);}}
+                            let browsing=chat.live.is_some();
+                            if let Some(live) = &mut chat.live {
                                 if batch.own_turn.is_none() {
                                     live.apply(batch);
+                                    if live.gap { chat.active=false; desk.sync_chat(cx);return false; }
                                     if chat.nav.dirty { desk.fetch_index(false, cx); }
                                     return true;
                                 }
@@ -258,9 +267,6 @@ impl Desk {
                                 batch.entries.iter().map(|entry| entry.text.len()).sum(),
                                 std::time::Instant::now(),
                             );
-                            if batch.reset || batch.prepend || batch.stale {
-                                loading_history = false;
-                            }
                             if let Some(mark) = chat.restore.as_mut() {
                                 chat.data.groups.clone_from(&mark.groups);
                                 chat.data.expanded.clone_from(&mark.expanded);
@@ -290,7 +296,7 @@ impl Desk {
                             {
                                 chat.display = mark.display;
                             }
-                            chat.sync_reading(&desk.rich);
+                            chat.sync_from(&desk.rich,if browsing {0} else {chat.data.changed_from});
                             chat.pictures.retain(&chat.data, cx);
                             #[cfg(feature = "automation")]
                             {
@@ -299,16 +305,6 @@ impl Desk {
                             }
                             cx.notify();
                         }
-                        if !loading_history
-                            && chat.nav.live.is_none()
-                            && chat.data.has_more
-                            && chat.data.stale.is_none()
-                            && !chat.data.feed.following()
-                            && chat.data.feed.list.logical_scroll_top().item_ix < 12
-                        {
-                            loading_history = stream.history();
-                        }
-                        chat.load_picture(cx);
                         if chat.nav.dirty { desk.fetch_index(false, cx); }
                         true
                     }),
@@ -316,6 +312,7 @@ impl Desk {
                 ) {
                     break;
                 }
+                cx.background_executor().timer(Duration::from_millis(16)).await;
             }
         }));
     }

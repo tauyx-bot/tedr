@@ -66,7 +66,7 @@ pub struct Core {
 impl Core {
     pub(crate) async fn startup(&self, kind:&str, cwd:&Path) -> Result<ReadyAgent> {
         let warm = self.warm.lock().await.take_if(|w| w.provider==kind && w.cwd==cwd);
-        if let Some(w)=warm && let Ok((agent, events))=w.ready.await && !events.is_closed() {
+        if let Some(w)=warm && let Ok(Ok((agent, events)))=tokio::time::timeout(Duration::from_millis(250),w.ready).await && !events.is_closed() {
             return Ok((agent, events));
         }
         Agent::start(kind,cwd).await
@@ -346,13 +346,17 @@ impl Core {
                 let cwd=PathBuf::from(cwd);
                 ensure!(matches!(provider.as_str(),"codex"|"cursor") && cwd.is_absolute() && cwd.is_dir());
                 let mut slot=self.warm.lock().await;
-                if slot.is_none() {
-                    let (tx,ready)=tokio::sync::oneshot::channel();
+                if slot.as_ref().is_none_or(|w|w.provider!=provider || w.cwd!=cwd) {
+                    let (mut tx,ready)=tokio::sync::oneshot::channel();
                     let stamp=std::time::Instant::now();
                     *slot=Some(Warm{provider:provider.clone(),cwd:cwd.clone(),ready,stamp});
                     let core=Arc::downgrade(self);
                     tokio::spawn(async move {
-                        if let Ok(Ok(pair))=tokio::time::timeout(Duration::from_secs(12),Agent::start(&provider,&cwd)).await {
+                        let result=tokio::select! {
+                            _=tx.closed()=>return,
+                            r=tokio::time::timeout(Duration::from_secs(12),Agent::start(&provider,&cwd))=>r,
+                        };
+                        if let Ok(Ok(pair))=result {
                             if tx.send(pair).is_ok() {tokio::time::sleep(Duration::from_secs(60)).await;}
                         }
                         if let Some(core)=core.upgrade(){core.warm.lock().await.take_if(|w|w.stamp==stamp);}

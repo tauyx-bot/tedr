@@ -3,6 +3,16 @@
 use super::*;
 
 impl Desk {
+    pub(super) fn warm_agent(&mut self, cx: &mut Context<Self>) {
+        if !self.is_home() || self.engaging() || !self.settings.loaded { return; }
+        let (Some(machine),Some(cwd),Some(provider))=(&self.state.machine,&self.state.project,self.controls.agent.provider()) else{return};
+        if !matches!(provider,"codex"|"cursor") || !self.settings.options.enabled(machine,provider) {return;}
+        let target=(machine.clone(),cwd.clone(),provider);
+        if self.controls.last_hint.as_ref().is_some_and(|(prev,t)|prev==&target && t.elapsed().as_secs()<2) {return;}
+        self.controls.last_hint=Some((target,std::time::Instant::now()));
+        let rx=tedr_protocol::control::submit(machine,None,tedr_protocol::control::Action::Warm{provider:provider.into(),cwd:cwd.clone()});
+        cx.spawn(async move |_,_| {let _=rx.await;}).detach();
+    }
     pub(super) fn composer_node(
         &self,
         element: impl IntoElement,
@@ -269,17 +279,9 @@ impl Desk {
             cx.defer(move |cx| {
                 let _ = desk.update(cx, |desk, cx| {
                     if let Some(field) = desk.input.as_ref().filter(|f| f.entity_id() == id) {
-                        let mut warmed = None;
                         let changes = cx.subscribe(field, move |d, field, _: &multiline_input::Changed, cx| {
                             cx.notify();
-                            if !d.is_home() || d.engaging() || field.read(cx).text().trim().is_empty() {return;}
-                            let (Some(machine),Some(cwd),Some(provider))=(&d.state.machine,&d.state.project,d.controls.agent.provider()) else{return};
-                            if !matches!(provider,"codex"|"cursor") || !d.settings.loaded || !d.settings.options.enabled(machine,provider) {return;}
-                            let target=(machine.clone(),cwd.clone(),provider);
-                            if warmed.as_ref()==Some(&target) {return;}
-                            warmed=Some(target);
-                            let rx=tedr_protocol::control::submit(machine,None,tedr_protocol::control::Action::Warm{provider:provider.into(),cwd:cwd.clone()});
-                            cx.spawn(async move |_,_| {let _=rx.await;}).detach();
+                            if !field.read(cx).text().trim().is_empty() {d.warm_agent(cx);}
                         });
                         desk.controls.input_watch = Some((id, changes));
                     }
