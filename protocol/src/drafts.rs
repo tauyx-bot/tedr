@@ -19,6 +19,7 @@ pub struct Preferences {
     pub home: bool,
     pub project: Option<String>,
     pub titles: Vec<(String, String, String)>,
+    pub pinned: Vec<(String, String)>,
     pub collapsed: bool,
     pub machine: Option<String>,
     pub recent: Vec<(String, String)>,

@@ -384,9 +384,10 @@ async fn connect(core: &Arc<Core>, id: &str, info: &RemoteEndpoint, generation: 
     result
 }
 pub async fn coordinate(core: &Arc<Core>) -> Result<()> {
+    let restart = tedr_protocol::endpoint::take_remote_restart(&core.root);
     for row in core.db.list("machines").await? {
         let config: MachineConfig = serde_json::from_value(row)?;
-        core.fleet.install(core, config, false)?;
+        core.fleet.install_target(core, config, false, restart)?;
     }
     Ok(())
 }

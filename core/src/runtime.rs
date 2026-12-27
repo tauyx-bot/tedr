@@ -42,7 +42,15 @@ struct Book {
     readers: HashMap<String, usize>,
     probes: HashSet<String>,
 }
+type ReadyAgent = (Agent, tokio::sync::mpsc::Receiver<V>);
+struct Warm {
+    provider: String,
+    cwd: PathBuf,
+    ready: tokio::sync::oneshot::Receiver<ReadyAgent>,
+    stamp: std::time::Instant,
+}
 pub struct Core {
+    warm: Mutex<Option<Warm>>,
     pub shutdown:tokio::sync::Notify,
     /// A viewer connected: look for sessions made elsewhere now.
     pub(crate) look: tokio::sync::Notify,
@@ -56,6 +64,13 @@ pub struct Core {
     model_lock: Mutex<()>,
 }
 impl Core {
+    pub(crate) async fn startup(&self, kind:&str, cwd:&Path) -> Result<ReadyAgent> {
+        let warm = self.warm.lock().await.take_if(|w| w.provider==kind && w.cwd==cwd);
+        if let Some(w)=warm && let Ok((agent, events))=w.ready.await && !events.is_closed() {
+            return Ok((agent, events));
+        }
+        Agent::start(kind,cwd).await
+    }
     pub async fn start(root: PathBuf, home: PathBuf) -> Result<Arc<Self>> {
         let db = Store::open(&root)?;
         let mut book = Book::default();
@@ -80,6 +95,7 @@ impl Core {
             book.catalogs.insert(agent, row);
         }
         let core = Arc::new(Self {
+            warm: Default::default(),
             shutdown:Default::default(),
             look: Default::default(),
             fleet: Default::default(),
@@ -262,6 +278,12 @@ impl Core {
             book.live.remove(id);
         }
     }
+    pub fn preview_path(&self,id:&str)->Option<PathBuf> {
+        let book=self.state.read().unwrap();
+        let row=book.sessions.get(id)?;
+        if row.view.agent!="codex" {return None;}
+        row.path.clone()
+    }
     pub fn slot(&self, id: &str) -> Result<Arc<Slot>> {
         let mut b = self.state.write().unwrap();
         let row = b
@@ -320,6 +342,32 @@ impl Core {
             }
         }
         match request.action {
+            Action::Warm { provider, cwd } => {
+                let cwd=PathBuf::from(cwd);
+                ensure!(matches!(provider.as_str(),"codex"|"cursor") && cwd.is_absolute() && cwd.is_dir());
+                let mut slot=self.warm.lock().await;
+                if slot.is_none() {
+                    let (tx,ready)=tokio::sync::oneshot::channel();
+                    let stamp=std::time::Instant::now();
+                    *slot=Some(Warm{provider:provider.clone(),cwd:cwd.clone(),ready,stamp});
+                    let core=Arc::downgrade(self);
+                    tokio::spawn(async move {
+                        if let Ok(Ok(pair))=tokio::time::timeout(Duration::from_secs(12),Agent::start(&provider,&cwd)).await {
+                            if tx.send(pair).is_ok() {tokio::time::sleep(Duration::from_secs(60)).await;}
+                        }
+                        if let Some(core)=core.upgrade(){core.warm.lock().await.take_if(|w|w.stamp==stamp);}
+                    });
+                }
+                Ok(json!({"ok":true,"type":"warm"}))
+            }
+            Action::Outline { query, after } => {
+                let key = request.session_id.ok_or_else(|| anyhow::anyhow!("缺少会话"))?.0;
+                self.db.outline(key, query, after).await
+            }
+            Action::Locate { anchor, direction } => {
+                let key = request.session_id.ok_or_else(|| anyhow::anyhow!("缺少会话"))?.0;
+                self.db.locate(key, anchor, direction).await
+            }
             Action::Manage{operation}=>{
                 let result=self.fleet.manage(self,operation).await?;
                 Ok(json!({"ok":true,"type":"managed","result":result}))

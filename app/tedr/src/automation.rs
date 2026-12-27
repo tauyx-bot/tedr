@@ -198,14 +198,17 @@ fn execute(
                 [id, text]
                     if matches!(
                         id.as_str(),
-                        "composer" | "run-command" | "run-cwd" | "nav-input" | "model-input" | "question-text"
+                        "composer" | "run-command" | "run-cwd" | "nav-input" | "model-input" | "question-text" | "find-input"
                     ) =>
                 {
                     text
                 }
                 _ => return Err("expected text or key"),
             };
-            if matches!(a,[id,_] if id=="nav-input") {
+            if matches!(a,[id,_] if id=="find-input") {
+                let field = desk.find_input().ok_or("find closed")?;
+                field.update(cx, |input, cx| input.set_value(text.to_owned(), w, cx));
+            } else if matches!(a,[id,_] if id=="nav-input") {
                 let field = desk
                     .nav
                     .edit

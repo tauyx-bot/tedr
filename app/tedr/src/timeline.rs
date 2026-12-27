@@ -1,4 +1,5 @@
 mod actions;
+mod navigation;
 mod cards;
 mod model;
 mod zeron_groups;
@@ -22,6 +23,7 @@ struct Display {
 }
 
 pub(crate) struct Bookmark {
+    view: Option<Box<Transcript>>,
     key: (String, String),
     groups: HashSet<String>,
     expanded: HashSet<String>,
@@ -36,6 +38,8 @@ enum Phase {
 }
 
 pub(super) struct Chat {
+    nav: navigation::Navigator,
+    loading_hint: bool,
     phase: Phase,
     local_id: u64,
     display: Display,
@@ -57,7 +61,7 @@ impl Chat {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
-            phase, local_id: NEXT.fetch_add(1, Ordering::Relaxed), key,
+            phase, local_id: NEXT.fetch_add(1, Ordering::Relaxed), key, loading_hint: false, nav: Default::default(),
             restore: None, display: Default::default(),
             #[cfg(feature = "automation")]
             measure: (0, 0.),
@@ -121,11 +125,22 @@ impl Desk {
         let cache = &mut self.rich.bookmarks;
         cache.retain(|b| b.key != chat.key);
         cache.push_back(Bookmark {
+            view: None,
             key: chat.key,
-            groups: chat.data.groups,
-            expanded: chat.data.expanded,
+            groups: chat.data.groups.clone(),
+            expanded: chat.data.expanded.clone(),
             display: chat.display,
         });
+        if !chat.data.pending_prompt() && chat.nav.live.is_none() {
+            cache.back_mut().unwrap().view = Some(Box::new(chat.data));
+        }
+        let mut budget = 48usize * 1024 * 1024;
+        for (i, mark) in cache.iter_mut().rev().enumerate() {
+            if let Some(view) = &mark.view {
+                let cost = view.size * 2 + view.rows.len() * 512;
+                if i >= 6 || cost > budget { mark.view = None; } else { budget -= cost; }
+            }
+        }
         if cache.len() > 32 {
             cache.pop_front();
         }
@@ -191,6 +206,11 @@ impl Desk {
                 .iter()
                 .position(|b| b.key == key)
                 .and_then(|i| cache.remove(i));
+            if let Some(view) = chat.restore.as_mut().and_then(|b|b.view.take()) {
+                chat.data = *view;
+                chat.data.feed.jump();
+                chat.nav.dirty = true;
+            }
             chat
         });
         if chat.active && chat.mode==mode {
@@ -202,6 +222,7 @@ impl Desk {
         let stream = Timeline::open(&key.0, &key.1,mode);
         chat.poll = Some(cx.spawn(async move |this, cx| {
             let mut loading_history = false;
+            let opened = std::time::Instant::now();
             loop {
                 #[cfg(all(windows,not(feature="automation")))]
                 if crate::tray::hidden(){
@@ -217,7 +238,21 @@ impl Desk {
                         else {
                             return false;
                         };
+                        if !chat.loading_hint && !chat.data.loaded && opened.elapsed() >= Duration::from_millis(200) {
+                            chat.loading_hint = true;
+                            cx.notify();
+                        }
                         if let Some(batch) = batch {
+                            let refresh_outline = batch.reset || batch.entries.iter().any(|e| e.kind == "user");
+                            if refresh_outline { chat.nav.dirty = true; }
+                            if let Some(live) = &mut chat.nav.live {
+                                if batch.own_turn.is_none() {
+                                    live.apply(batch);
+                                    if chat.nav.dirty { desk.fetch_index(false, cx); }
+                                    return true;
+                                }
+                                chat.resume_live();
+                            }
                             #[cfg(feature = "automation")]
                             let measure = (
                                 batch.entries.iter().map(|entry| entry.text.len()).sum(),
@@ -265,6 +300,7 @@ impl Desk {
                             cx.notify();
                         }
                         if !loading_history
+                            && chat.nav.live.is_none()
                             && chat.data.has_more
                             && chat.data.stale.is_none()
                             && !chat.data.feed.following()
@@ -273,6 +309,7 @@ impl Desk {
                             loading_history = stream.history();
                         }
                         chat.load_picture(cx);
+                        if chat.nav.dirty { desk.fetch_index(false, cx); }
                         true
                     }),
                     Ok(true)

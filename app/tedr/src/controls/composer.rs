@@ -1,5 +1,5 @@
 // Shared dock, following chat-in-herdr/render/composer.js: attachments and input
-// above a compact toolbar; project context lives outside the bordered surface.
+// above a compact toolbar with the current project next to the attachment button.
 use super::*;
 
 impl Desk {
@@ -269,8 +269,18 @@ impl Desk {
             cx.defer(move |cx| {
                 let _ = desk.update(cx, |desk, cx| {
                     if let Some(field) = desk.input.as_ref().filter(|f| f.entity_id() == id) {
-                        let changes = cx
-                            .subscribe(field, |_, _, _: &multiline_input::Changed, cx| cx.notify());
+                        let mut warmed = None;
+                        let changes = cx.subscribe(field, move |d, field, _: &multiline_input::Changed, cx| {
+                            cx.notify();
+                            if !d.is_home() || d.engaging() || field.read(cx).text().trim().is_empty() {return;}
+                            let (Some(machine),Some(cwd),Some(provider))=(&d.state.machine,&d.state.project,d.controls.agent.provider()) else{return};
+                            if !matches!(provider,"codex"|"cursor") || !d.settings.loaded || !d.settings.options.enabled(machine,provider) {return;}
+                            let target=(machine.clone(),cwd.clone(),provider);
+                            if warmed.as_ref()==Some(&target) {return;}
+                            warmed=Some(target);
+                            let rx=tedr_protocol::control::submit(machine,None,tedr_protocol::control::Action::Warm{provider:provider.into(),cwd:cwd.clone()});
+                            cx.spawn(async move |_,_| {let _=rx.await;}).detach();
+                        });
                         desk.controls.input_watch = Some((id, changes));
                     }
                 });

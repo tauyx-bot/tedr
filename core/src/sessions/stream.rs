@@ -295,48 +295,46 @@ impl Live {
     }
 
     /// Picks up what other clients wrote to the session's own record.
-    pub(super) async fn sync(&mut self, core: &Core) -> Result<()> {
-        if !self.turn.is_empty()
-            || matches!(
+    fn can_sync(&self) -> bool {
+        self.turn.is_empty()
+            && !matches!(
                 self.row.view.status,
                 SessionStatus::Working | SessionStatus::Blocked
             )
-        {
-            return Ok(());
-        }
-        let Some(path) = self.row.path.clone() else {
+    }
+    pub(crate) async fn refresh(core: &Core, id:&str) -> Result<()> {
+        let slot=core.slot(id)?;
+        let _importing=slot.importing.lock().await;
+        let s=slot.lock().await;
+        if !s.can_sync() {return Ok(());}
+        let Some(path) = s.row.path.clone() else {
             return Ok(());
         };
         let Some(signature) = history::signature(&path) else {
             return Ok(());
         };
-        if self.seen == Some(signature) {
+        if s.seen == Some(signature) {
             return Ok(());
         }
-        let mark = serde_json::from_value(core.db.get("native", self.id()).await?)?;
-        let agent = self.kind().to_owned();
-        let news =
-            tokio::task::spawn_blocking(move || history::read(&path, &agent, mark)).await??;
+        let agent = s.kind().to_owned();
+        let generation=s.generation;
+        drop(s);
+        let mark = serde_json::from_value(core.db.get("native", id).await?)?;
+        let (path,news) = tokio::task::spawn_blocking(move || history::read(&path, &agent, mark).map(|news|(path,news))).await??;
+        let mut s=slot.lock().await;
+        if !s.can_sync() || s.generation!=generation || s.row.path.as_ref()!=Some(&path) {return Ok(());}
+        let reload=news.replace || news.rows.len()>100;
+        let changes=if reload {vec![]} else {news.rows.clone()};
         core.db
-            .import(self.id(), news.rows.clone(), json!(news.mark), news.replace)
+            .import(id, news.rows, json!(news.mark), news.replace)
             .await?;
-        self.seen = Some(signature);
-        if news.rows.is_empty() {
-            return Ok(());
-        }
-        if news.replace || news.rows.len() > 100 {
-            core.publish(json!({"type":"reload","sessionId":self.id()}));
-        } else {
-            self.timeline(core, news.rows, None);
+        s.seen = Some(signature);
+        if reload {
+            core.publish(json!({"type":"reload","sessionId":id}));
+        } else if !changes.is_empty() {
+            s.timeline(core, changes, None);
         }
         Ok(())
-    }
-    pub(crate) async fn refresh(core: &Core, id: &str) -> Result<()> {
-        // Whoever holds the session reads the record itself before using it.
-        match core.slot(id)?.try_lock() {
-            Ok(mut s) => s.sync(core).await,
-            Err(_) => Ok(()),
-        }
     }
     /// Remembers that the next matching turn in the record is already on screen.
     pub(super) async fn claim(&self, core: &Core, r: &Submission) -> Result<()> {

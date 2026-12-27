@@ -86,7 +86,13 @@ fn main() {
         let Ok(file) = std::fs::File::options().create(true).write(true).open(path) else {
             return;
         };
-        if file.try_lock().is_err() {
+        let restarting = std::env::args().any(|a| a == "--restart-desktop");
+        let start = std::time::Instant::now();
+        while file.try_lock().is_err() {
+            if restarting && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
             #[cfg(windows)]
             tray::activate_existing();
             return;

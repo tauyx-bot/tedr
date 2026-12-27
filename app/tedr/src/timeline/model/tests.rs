@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+#[ignore = "release timing fixture"]
+fn stream_cost() {
+    for turns in [2,10,100,1000] {
+        let mut data = Transcript::default();
+        let mut b = batch("");
+        b.entries.clear();
+        for i in 0..turns {
+            for kind in ["user", "assistant"] {
+                b.entries.push(Entry { id:format!("{kind}-{i}"), kind:kind.into(), text:"a".into(), ..Default::default() });
+            }
+        }
+        data.apply(b);
+        let start = std::time::Instant::now();
+        for i in 1..=100 {
+            let mut delta = batch("b");
+            delta.entries[0].id = format!("assistant-{}",turns-1);
+            delta.entries[0].offset = Some(i);
+            data.apply(delta);
+        }
+        eprintln!("{turns} turns, 100 deltas: {:?}",start.elapsed());
+        assert_eq!(data.rows.last().unwrap().body.len(),101);
+        let before:Vec<_> = data.rows.iter().map(|r|(r.key,r.revision)).collect();
+        data.prepare(true);
+        assert_eq!(before,data.rows.iter().map(|r|(r.key,r.revision)).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn pending_prompt_survives_empty_window_and_is_reconciled_once() {
     let mut t = Transcript::default();
     t.begin_prompt(42, "hi".into());

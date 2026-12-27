@@ -222,6 +222,47 @@ fn open(w: &mut Window, name: &str, last: usize) -> Result<()> {
 }
 #[test]
 #[ignore="hidden GPUI"]
+fn rail_search()->Result<()> {
+    let dir=tempfile::tempdir()?;
+    let root=dir.path();
+    tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+        let db=Store::open(root)?;
+        let record=fresh(&json!({"agent":"codex","native":"rail","title":"导航测试","cwd":root,"updatedAt":1}));
+        let key=record["id"].as_str().unwrap();
+        db.put("sessions",key,&record).await?;
+        let entries=(1..=300).map(|i|if i%2==1{row(i,"user",format!("第 {} 轮：如何验证滚动位置？",(i+1)/2))}else{row(i,"assistant",format!("第 {i} 条回答"))}).collect();
+        db.upsert(key,entries).await
+    })?;
+    let _backend=spawn(root,false)?;
+    for _ in 0..100 {if root.join("endpoint.json").exists(){break;} pause(25);}
+    let mut w=Window::new(root)?;
+    w.wait(|t|node(t,"session:local:local:codex:rail").is_some())?;
+    let start=Instant::now();
+    w.click("session:local:local:codex:rail")?;
+    w.wait(|t|node(t,"assistant:row-300").is_some())?;
+    eprintln!("open to visible: {:?}",start.elapsed());
+    pause(350);
+    w.wait(|t|node(t,"turn-mark:149").is_some())?;
+    w.shot("rail")?;
+    w.call("hover", &["turn-mark:149"])?;
+    pause(250);
+    w.call("scroll", &["turn-mark:149","8000"])?;
+    pause(300);
+    w.shot("rail-open")?;
+    w.wait(|t|node(t,"turn-mark:0").is_some() && node(t,"assistant:row-300").is_some())?;
+    w.call("key", &["ctrl-f"])?;
+    let start=Instant::now();
+    w.call("type", &["find-input","第 2 条回答"])?;
+    w.wait(|t|node(t,"assistant:row-2").is_some())?;
+    eprintln!("search to visible including debounce: {:?}",start.elapsed());
+    w.shot("rail-find")?;
+    w.call("key", &["escape"])?;
+    w.click("timeline-bottom")?;
+    w.wait(|t|node(t,"assistant:row-300").is_some())?;
+    Ok(())
+}
+#[test]
+#[ignore="hidden GPUI"]
 fn startup_resize()->Result<()>{run(|w,_|{
     open(w,"review",6)?;
     for (width,height) in [(1800,1170),(2560,1334),(1920,1182),(1800,1170)] {
@@ -270,15 +311,51 @@ fn sidebar_sections() -> Result<()> {
 }
 #[test]
 #[ignore="hidden GPUI"]
+fn topic_pins()->Result<()>{run(|w,root|{
+    open(w,"review",6)?;
+    let row = "session:local:local:codex:reading";
+    let star = "unpin:local:local:codex:reading";
+    let selected = "session:local:local:codex:review";
+    w.wait(|t|node(t,"composer-project").is_some_and(|n|n["text"]=="空"))?;
+    w.call("right-click", &[row])?;
+    pause(200);
+    w.call("key", &["P"])?;
+    let t = w.wait(|t|node(t,star).is_some() && node(t,"toggle-pinned").is_some())?;
+    let hit = node(&t,star).unwrap();
+    ensure!(hit["width"]==26. && hit["height"]==26.);
+    ensure!(y(&t,row)? < y(&t,"toggle-recent")?);
+    w.shot("topic-pinned")?;
+    w.click("toggle-pinned")?;
+    w.wait(|t|node(t,row).is_none() && node(t,selected).is_some())?;
+    w.click("toggle-pinned")?;
+    w.click(star)?;
+    w.wait(|t|node(t,"toggle-pinned").is_none() && node(t,selected).is_some_and(|n|n["selected"]==true))?;
+    w.call("right-click", &[row])?;
+    pause(200);
+    w.call("key", &["P"])?;
+    w.wait(|t|node(t,star).is_some())?;
+    pause(500);
+    *w = Window::new(root)?;
+    w.wait(|t|node(t,star).is_some())?;
+    w.click("add-project")?;
+    w.call("type", &["nav-input", root.to_str().unwrap()])?;
+    w.click("edit-accept")?;
+    w.wait(|t|node(t,star).is_some() && node(t,"toggle-pinned").is_none() && node(t,row).is_none()
+        && node(t,"project-session:local:local:codex:reading").is_some())?;
+    w.click("project-session:local:local:codex:review")?;
+    w.wait(|t|node(t,"composer-project").is_some_and(|n|n["text"] != "空"))?;
+    w.shot("topic-project-pin")?;
+    w.click(star)?;
+    w.wait(|t|node(t,star).is_none() && node(t,"project-session:local:local:codex:review").is_some_and(|n|n["selected"]==true))?;
+    Ok(())
+})}
+#[test]
+#[ignore="hidden GPUI"]
 fn topic_context()->Result<()>{run(|w,_|{
     open(w,"review",6)?;
     w.call("right-click", &["session:local:local:codex:reading"])?;
     pause(300);
     w.shot("topic-menu")?;
-    w.call("key", &["Up"])?;
-    w.call("key", &["Right"])?;
-    pause(300);
-    w.shot("topic-copy-menu")?;
     w.call("key", &["Escape"])?;
     pause(150);
     w.call("right-click", &["session:local:local:codex:reading"])?;

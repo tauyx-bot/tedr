@@ -37,6 +37,8 @@ mod stream;
 
 /// A session and what has to be reachable while its lock is held.
 pub struct Slot {
+    connecting: Mutex<()>,
+    importing: Mutex<()>,
     live: Mutex<Live>,
     tail: stream::Tail,
     stop: Arc<Notify>,
@@ -48,6 +50,8 @@ impl Slot {
             tail: live.stream.tail.clone(),
             stop: live.stop.clone(),
             live: Mutex::new(live),
+            connecting: Mutex::new(()),
+            importing: Mutex::new(()),
         }
     }
     pub async fn lock(&self) -> MutexGuard<'_, Live> {
@@ -254,13 +258,11 @@ impl Live {
     }
     pub async fn restore(core: &Arc<Core>, id: &str) -> Result<()> {
         let slot = core.slot(id)?;
+        let _connecting = slot.connecting.lock().await;
         let mut s = slot.lock().await;
         s.last = Instant::now();
         if s.agent.is_some() {
             return Ok(());
-        }
-        if let Err(e) = s.sync(core).await {
-            eprintln!("读取 {id} 的原生记录失败: {e}");
         }
         s.row.view.write_state = WriteState::Checking;
         s.row.view.write_reason.clear();
@@ -268,13 +270,22 @@ impl Live {
         let cwd = PathBuf::from(&s.row.view.cwd);
         let kind = s.kind().to_owned();
         let native = s.row.native.clone();
+        let generation = s.generation;
+        drop(s);
         let timeout = if kind == "cursor" { 50 } else { 10 };
-        let result = tokio::time::timeout(Duration::from_secs(timeout), async {
+        let init = async {
             ensure!(cwd.is_dir(), "原工作目录不可用");
-            let (mut a, events) = Agent::start(&kind, &cwd).await?;
+            tokio::time::timeout(Duration::from_secs(timeout),Agent::start(&kind,&cwd)).await?
+        };
+        let (started,history)=tokio::join!(init,Self::refresh(core,id));
+        if let Err(e)=history { eprintln!("读取 {id} 的原生记录失败: {e}"); }
+        let result = tokio::time::timeout(Duration::from_secs(timeout), async {
+            let (mut a, events) = started?;
             a.open(&cwd, Some(&native)).await?;
             let replay = a.pipe.take_replay();
             let entries = replay.project()?;
+            let _importing=slot.importing.lock().await;
+            ensure!(slot.lock().await.generation==generation,"会话已变化");
             if !entries.is_empty() && core.db.catch_up(id, entries).await? {
                 core.publish(json!({"type":"reload","sessionId":id}));
             }
@@ -283,6 +294,8 @@ impl Live {
         .await
         .map_err(|_| anyhow!("会话连接超时，请重新检查"))
         .and_then(|x| x);
+        let mut s=slot.lock().await;
+        ensure!(s.generation==generation && s.row.native==native,"会话已变化");
         match result {
             Ok((a, events)) => {
                 s.row.view.settings = a.settings.clone();
@@ -334,7 +347,7 @@ impl Live {
         let plan = args[..args.len() - 1].iter().any(|v| v == "--plan");
         ensure!(core.has_model(&kind, &model), "请选择可用模型");
         let r = Submission::new(request, message.clone(), images)?;
-        let (mut a, events) = Agent::start(&kind, &cwd).await?;
+        let (mut a, events) = core.startup(&kind, &cwd).await?;
         a.open(&cwd, None).await?;
         if a.settings.model.as_deref() != Some(model.as_str()) {
             a.set("set_model", &model).await?;
@@ -373,10 +386,6 @@ impl Live {
         }
         let message = r.text.as_str();
         ensure!(!message.trim().is_empty() || !paths.is_empty());
-        // What others wrote belongs above this message.
-        if let Err(e) = self.sync(core).await {
-            eprintln!("读取 {} 的原生记录失败: {e}", self.id());
-        }
         let stop = self.stop.clone();
         let result = self
             .agent
@@ -435,6 +444,10 @@ impl Live {
             return Ok(json!({"ok":true,"type":"check"}));
         }
         let slot = core.slot(&id.0)?;
+        if matches!(action,Action::Send{..}) {
+            let _connected=slot.connecting.lock().await;
+            Self::refresh(core,&id.0).await?;
+        }
         let mut s = match action {
             Action::Interrupt { .. } => slot.interrupt().await,
             _ => slot.lock().await,

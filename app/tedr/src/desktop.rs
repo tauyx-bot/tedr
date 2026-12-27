@@ -345,6 +345,7 @@ impl Render for Desk {
                     return;
                 }
                 let mods = e.keystroke.modifiers;
+                if d.chat_find_key(e, w, cx) { return; }
                 if mods.control && !mods.alt && d.nav.edit.is_none() {
                     match (e.keystroke.key.as_str(), mods.shift) {
                         ("k", false) => d.edit_nav(Edit::Search, w, cx),

@@ -51,29 +51,32 @@ async fn page(c: &Conn, core: &Core, sub: u64, watch: &mut Watch, stale: bool) -
     Ok(())
 }
 /// Shows a session, connects it, and keeps up with other clients for as long as it is watched.
-async fn follow(core: Arc<Core>, id: String, mode: tedr_protocol::WatchMode, sub: u64, first: mpsc::Sender<(u64, bool)>) {
+async fn follow(core: Arc<Core>, id: String, mode: tedr_protocol::WatchMode, sub: u64, first: mpsc::Sender<(u64, bool, Option<Vec<V>>)>) {
+    if mode == tedr_protocol::WatchMode::Interactive {
+        let (core, id) = (core.clone(), id.clone());
+        tokio::spawn(async move {
+            sleep(Duration::from_millis(150)).await;
+            if core.reading(&id) { let _ = Live::restore(&core, &id).await; }
+        });
+    }
     let shown = core.db.any(&id).await.unwrap_or(false);
     if shown {
-        let _ = first.send((sub, false)).await;
+        let _ = first.send((sub, false,None)).await;
+    } else if let Some(path)=core.preview_path(&id)
+        && let Ok(Ok(rows))=tokio::task::spawn_blocking(move ||crate::history::tail_preview(&path)).await
+        && !rows.is_empty() {
+        let _=first.send((sub,false,Some(rows))).await;
     }
     let mut stale = Live::refresh(&core, &id).await.is_err();
     if !shown || stale {
-        let _ = first.send((sub, stale)).await;
-    }
-    sleep(Duration::from_millis(150)).await;
-    if mode == tedr_protocol::WatchMode::Interactive && core.reading(&id) {
-        // Outlives this viewer: a half-started Agent must not be dropped.
-        let (core, id) = (core.clone(), id.clone());
-        tokio::spawn(async move {
-            let _ = Live::restore(&core, &id).await;
-        });
+        let _ = first.send((sub, stale,None)).await;
     }
     loop {
         sleep(Duration::from_secs(3)).await;
         let failed = Live::refresh(&core, &id).await.is_err();
         if failed != stale {
             stale = failed;
-            if first.send((sub, stale)).await.is_err() { return; }
+            if first.send((sub, stale,None)).await.is_err() { return; }
         }
     }
 }
@@ -110,7 +113,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     w.write_all(&frame(&core.snapshot())).await?;
     let c = Arc::new(Conn::default());
     let mut watches = HashMap::<u64, Watch>::new();
-    let (first, mut firsts) = mpsc::channel::<(u64, bool)>(64);
+    let (first, mut firsts) = mpsc::channel::<(u64,bool,Option<Vec<V>>)>(64);
     core.look.notify_one();
     let mut remote_watches = HashMap::<u64, crate::machines::Subscription>::new();
     let mut forwarding: Option<Arc<crate::machines::Link>> = None;
@@ -140,9 +143,11 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         for (sub,watch) in &mut watches{if watch.ready&&event["sessionId"]==watch.id{page(&c,&core,*sub,watch,false).await?;}}
                     }else{send(&c,&event);}
                 },
-                Some((sub,stale))=firsts.recv()=>{
+                Some((sub,stale,preview))=firsts.recv()=>{
                     if let Some(watch)=watches.get_mut(&sub){
-                        if watch.ready {
+                        if let Some(rows)=preview {
+                            send(&c,&json!({"sub":sub,"data":{"reset":true,"entries":rows,"hasMore":false,"stale":false}}));
+                        } else if watch.ready {
                             send(&c,&json!({"sub":sub,"data":{"reset":false,"stale":stale,"entries":[],"reason":stale.then_some("history_refresh_failed")}}));
                         } else {
                             page(&c,&core,sub,watch,stale).await?;

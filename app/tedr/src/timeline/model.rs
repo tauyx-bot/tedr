@@ -46,6 +46,9 @@ pub(super) struct Row {
 
 #[derive(Default)]
 pub(super) struct Transcript {
+    pub generation: u64,
+    pub size: usize,
+    tail: (usize, usize),
     messages: Vec<Message>,
     pub expanded: HashSet<String>,
     pub groups: HashSet<String>,
@@ -169,6 +172,25 @@ impl Transcript {
     pub fn content(&self,row:&Row)->&[tedr_protocol::timeline::ContentBlock] {
         self.messages.get(row.message).map_or(&[],|m|m.entry.blocks.as_slice())
     }
+    pub fn edge_id(&self, dir:i8)->Option<String> {
+        Some(if dir<0 { self.messages.first()? } else { self.messages.last()? }.entry.id.clone())
+    }
+    pub fn reveal(&mut self, id:&str)->bool {
+        let Some(index)=self.messages.iter().position(|m|m.entry.id==id) else{return false};
+        self.feed.hold();
+        for kind in ["process","tools"] {
+            if self.rows.iter().any(|r|r.message==index && !matches!(r.kind.as_ref(),"process"|"tools")){break;}
+            if let Some(row)=self.rows.iter().rev().find(|r|r.message<=index && r.kind.as_ref()==kind && !r.expanded) {
+                let key=row.id.to_string();
+                self.process(&key);
+            }
+        }
+        if let Some(i)=self.rows.iter().position(|r|r.message==index).or_else(||self.rows.iter().position(|r|r.message>=index)) {
+            self.feed.list.scroll_to(gpui::ListOffset{item_ix:i,offset_in_item:gpui::px(0.)});
+            return true;
+        }
+        false
+    }
     pub fn begin_prompt(&mut self, local_id: u64, text: String) {
         let id = format!("local-prompt:{local_id}");
         self.apply(Batch {
@@ -216,6 +238,18 @@ impl Transcript {
         }
         let reset = batch.reset && !batch.stale;
         let prepend = batch.prepend && !reset;
+        if !reset && !prepend && !batch.stale && let [delta] = batch.entries.as_slice()
+            && let Some(last) = self.messages.last_mut()
+            && last.entry.id == delta.id && delta.offset == Some(last.entry.text.len())
+            && matches!(last.entry.kind.as_str(), "assistant" | "thinking")
+            && !delta.text.is_empty() && self.size + delta.text.len() <= MAX_BYTES
+        {
+            last.entry.text.push_str(&delta.text);
+            self.size += delta.text.len();
+            update_blocks(&last.entry, &mut last.blocks);
+            self.project_from(self.tail);
+            return;
+        }
         let original = self.messages.len();
         let mut old = HashMap::new();
         if reset {
@@ -304,6 +338,7 @@ impl Transcript {
             self.has_more = false;
         }
         self.messages.drain(..self.messages.len() - keep);
+        self.size = total.min(MAX_BYTES);
         let live: HashSet<_> = self.messages.iter().map(|m| m.entry.id.as_str()).collect();
         self.expanded.retain(|id| live.contains(id.as_str()));
         self.groups.retain(|id| id.starts_with("turn:") || live.contains(id.as_str()));

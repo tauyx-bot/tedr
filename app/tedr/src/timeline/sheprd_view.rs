@@ -10,16 +10,19 @@ use gpui_component::{
 };
 
 impl Desk {
-    pub(crate) fn rich_jobs(&self) -> Option<Vec<Job>> {
-        let data = &self.chat.as_ref()?.data;
+    pub(crate) fn rich_jobs(&mut self) -> Option<Vec<Job>> {
+        let chat = self.chat.as_ref()?;
+        let data = &chat.data;
         let top = data
             .feed
             .list
             .logical_scroll_top()
             .item_ix
             .min(data.rows.len().saturating_sub(1));
+        let stamp = (chat.local_id, data.generation, top);
+        if self.rich.scanned == Some(stamp) { return None; }
         let mut jobs = Vec::new();
-        for row in data.rows.iter().skip(top.saturating_sub(8)).take(96) {
+        for row in data.rows[top..].iter().take(88).chain(data.rows[top.saturating_sub(8)..top].iter().rev()) {
             if !matches!(row.kind.as_ref(), "assistant" | "user" | "plan")
                 || (matches!(row.kind.as_ref(), "user" | "plan") && !row.title.is_empty() && !row.expanded)
                 || !row.body.contains([
@@ -39,6 +42,7 @@ impl Desk {
                 break;
             }
         }
+        if jobs.len() < 8 { self.rich.scanned = Some(stamp); }
         (!jobs.is_empty()).then_some(jobs)
     }
     pub(crate) fn remeasure_rich(&self, job: &Job) {
@@ -142,8 +146,10 @@ impl Desk {
                         ""
                     } else if data.loaded {
                         "暂无消息"
-                    } else {
+                    } else if chat.loading_hint {
                         "正在读取会话…"
+                    } else {
+                        ""
                     }),
             );
         }
@@ -160,7 +166,7 @@ impl Desk {
             .child(entries)
             .child(watch)
             .vertical_scrollbar(&feed.list);
-        if feed.away() {
+        if feed.away() || chat.nav.live.is_some() {
             let label = if feed.waiting() {
                 "新消息"
             } else {
@@ -171,7 +177,9 @@ impl Desk {
                 .label(label)
                 .on_click(cx.listener(|desk, _, _, cx| {
                     if let Some(chat) = &mut desk.chat {
+                        chat.resume_live();
                         chat.data.feed.jump();
+                        chat.sync_reading(&desk.rich);
                         cx.notify();
                     }
                 }));
@@ -188,7 +196,7 @@ impl Desk {
                 .right_4(),
             );
         }
-        Some(body.children(self.picture_overlay(cx)))
+        Some(body.children(self.navigation_ui(cx)).children(self.picture_overlay(cx)))
     }
     fn chat_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(chat) = self.chat.as_ref() else {
@@ -459,7 +467,7 @@ impl Desk {
                         |label, t| label.opacity(0.55 + 0.45 * (t * std::f32::consts::TAU).cos().abs())),
             );
         }
-        let lane = div().w_full().flex().justify_center().child(lane);
+        let lane = div().w_full().flex().justify_center().when(chat.selected_hit(&row.id),|v|v.bg(rgba(0xffbf0030))).child(lane);
         self.tagged(lane, name, "listitem", visible, row.expanded)
             .into_any_element()
     }

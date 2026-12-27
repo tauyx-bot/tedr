@@ -59,11 +59,11 @@ impl Desk {
             if self.project_info(&path).is_some_and(|p| !p.collapsed) {
                 let key = (self.state.machine.clone().unwrap_or_default(),path.clone());
                 let limit = self.nav.project_limits.get(&key).copied().unwrap_or(20);
-                let mut sessions = self.state.sessions.iter().filter(|s|s.cwd == path);
-                for session in sessions.by_ref().take(limit) {
+                let (pinned, sessions) = self.nav.split_pins(self.state.sessions.iter().filter(|s|s.cwd == path));
+                for session in pinned.into_iter().chain(sessions.iter().copied().take(limit)) {
                     list = list.child(self.session_row(session,true,cx));
                 }
-                if sessions.next().is_some() {
+                if sessions.len() > limit {
                     list = list.child(Button::new(SharedString::from(format!("more-sessions:{path}")))
                         .ghost().compact().label("加载更多").on_click(cx.listener(move |desk,_,_,cx| {
                             desk.nav.project_limits.insert(key.clone(),limit+20);
@@ -77,7 +77,7 @@ impl Desk {
     pub(super) fn paths(&self) -> Vec<String> {
         self.state.projects()
     }
-    pub(super) fn project_info(&self, path: &str) -> Option<&Project> {
+    pub(crate) fn project_info(&self, path: &str) -> Option<&Project> {
         self.state
             .data
             .projects
@@ -86,6 +86,7 @@ impl Desk {
     }
     pub(crate) fn project_name(&self, path: &str) -> String {
         self.project_info(path)
+            .filter(|p| !p.name.trim().is_empty())
             .map(|p| p.name.clone())
             .unwrap_or_else(|| basename(path))
     }

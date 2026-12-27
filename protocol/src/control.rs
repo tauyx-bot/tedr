@@ -16,6 +16,9 @@ pub struct Request {
     rename_all_fields = "camelCase"
 )]
 pub enum Action {
+    Outline { query: String, after: i64 },
+    Warm { provider: String, cwd: String },
+    Locate { anchor: String, direction: i8 },
     Manage{operation:Management},
     Check,
     Setting {
@@ -72,6 +75,8 @@ pub enum Action {
 
 #[derive(Debug, PartialEq)]
 pub enum Reply {
+    Outline(Vec<(i64,String,String)>, bool),
+    Located(Vec<timeline::Entry>, bool, bool),
     Managed(Managed),
     Project(String),
     Directories(Vec<String>),
@@ -91,6 +96,8 @@ pub enum Reply {
     rename_all_fields = "camelCase"
 )]
 pub enum Response {
+    Outline { hits: Vec<(i64,String,String)>, more: bool },
+    Located { entries: Vec<timeline::Entry>, older: bool, newer: bool },
     Managed{result:Managed},
     Project { path: String },
     Directories { paths: Vec<String> },
@@ -100,6 +107,7 @@ pub enum Response {
     Check,
     Setting,
     Models,
+    Warm,
     Run { session_id: SessionId },
     Send { delivery: DeliveryState },
     Interrupt,
@@ -117,6 +125,8 @@ fn decode(v: &Value) -> Reply {
         None => return Reply::Unconfirmed,
     }
     match serde_json::from_value(v.clone()) {
+        Ok(Response::Outline{hits,more})=>Reply::Outline(hits,more),
+        Ok(Response::Located{entries,older,newer})=>Reply::Located(entries,older,newer),
         Ok(Response::Managed{result})=>Reply::Managed(result),
         Ok(Response::Project { path }) => Reply::Project(path),
         Ok(Response::Directories { paths }) => Reply::Directories(paths),
@@ -128,6 +138,7 @@ fn decode(v: &Value) -> Reply {
             | Response::Check
             | Response::Setting
             | Response::Models
+            | Response::Warm
             | Response::Send {
                 delivery: DeliveryState::Submitted,
             },

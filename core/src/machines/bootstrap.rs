@@ -88,6 +88,9 @@ impl Target {
         Ok(result.stdout)
     }
     pub async fn bootstrap(&self) -> Result<RemoteEndpoint> {
+        self.bootstrap_once(false).await
+    }
+    pub(super) async fn bootstrap_once(&self, restart: bool) -> Result<RemoteEndpoint> {
         self.validate()?;
         let dir = self.location()?;
         let path = std::env::var_os("TEDR_LINUX_CORE")
@@ -110,9 +113,10 @@ impl Target {
             let tmp = format!("incoming-{}", uuid::Uuid::new_v4());
             self.ssh(&format!("{setup}cat > {tmp}; echo '{build}  {tmp}' | sha256sum -c - >/dev/null; chmod 700 {tmp}; mv {tmp} tedr-core"),Some(data)).await?;
         }
+        let flag = if restart { "TEDR_RESTART_ONCE=1 " } else { "" };
         let out = self
             .ssh(
-                &format!("{setup}exec ./tedr-core --bootstrap {}", self.address),
+                &format!("{setup}{flag}exec ./tedr-core --bootstrap {}", self.address),
                 None,
             )
             .await?;
@@ -162,7 +166,7 @@ pub fn manage(dir: &std::path::Path, arg: &str) -> Result<()> {
     if let Some(old) = read()
         && owns(old.pid)
     {
-        if old.address.to_string() == arg && old.build == build {
+        if old.address.to_string() == arg && old.build == build && env::var_os("TEDR_RESTART_ONCE").is_none() {
             println!("{}", serde_json::to_string(&old)?);
             return Ok(());
         }

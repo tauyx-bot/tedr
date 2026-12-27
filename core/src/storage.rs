@@ -1,10 +1,16 @@
 use anyhow::{Result,ensure};
 use rusqlite::{Connection,params,OptionalExtension};
 use serde_json::{Value as V,json};
-use std::{path::Path,sync::{Arc,Mutex}};
+use std::{path::Path,sync::Arc};
+use tokio::sync::Mutex;
+mod navigation;
 
 #[derive(Clone)]
-pub struct Store(Arc<Mutex<Connection>>);
+pub struct Store {
+    writer: Arc<Mutex<Connection>>,
+    pages: Arc<Mutex<Connection>>,
+    search: Arc<Mutex<Connection>>,
+}
 impl Store {
     pub fn open(root:&Path)->Result<Self>{
         std::fs::create_dir_all(root)?;
@@ -13,11 +19,15 @@ impl Store {
           CREATE TABLE IF NOT EXISTS kv(bucket TEXT,k TEXT,v TEXT NOT NULL,PRIMARY KEY(bucket,k));
           CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,session TEXT NOT NULL,id TEXT NOT NULL,body TEXT NOT NULL,UNIQUE(session,id));
           CREATE INDEX IF NOT EXISTS timeline ON messages(session,seq);")?;
-        Ok(Self(Arc::new(Mutex::new(c))))
+        let reader=||Connection::open_with_flags(root.join("core.sqlite"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map(|c|Arc::new(Mutex::new(c)));
+        Ok(Self{writer:Arc::new(Mutex::new(c)),pages:reader()?,search:reader()?})
     }
     pub async fn query<T:Send+'static>(&self,f:impl FnOnce(&mut Connection)->Result<T>+Send+'static)->Result<T>{
-        let db=self.0.clone();
-        tokio::task::spawn_blocking(move||f(&mut *db.lock().map_err(|_|anyhow::anyhow!("storage unavailable"))?)).await?
+        Self::run(&self.writer,f).await
+    }
+    async fn run<T:Send+'static>(conn:&Arc<Mutex<Connection>>,f:impl FnOnce(&mut Connection)->Result<T>+Send+'static)->Result<T>{
+        let mut db=conn.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move||f(&mut db)).await?
     }
     pub async fn put(&self,bucket:&str,key:&str,value:&V)->Result<()>{
         let (b,k,v)=(bucket.to_owned(),key.to_owned(),serde_json::to_string(value)?);
@@ -25,12 +35,12 @@ impl Store {
     }
     pub async fn get(&self,bucket:&str,key:&str)->Result<V>{
         let (b,k)=(bucket.to_owned(),key.to_owned());
-        self.query(move|c|{let raw:Option<String>=c.query_row("SELECT v FROM kv WHERE bucket=? AND k=?",params![b,k],|r|r.get(0)).optional()?;
+        Self::run(&self.pages,move|c|{let raw:Option<String>=c.query_row("SELECT v FROM kv WHERE bucket=? AND k=?",params![b,k],|r|r.get(0)).optional()?;
             Ok(serde_json::from_str(raw.as_deref().unwrap_or("null"))?)}).await
     }
     pub async fn list(&self,bucket:&str)->Result<Vec<V>>{
         let b=bucket.to_owned();
-        self.query(move|c|{let mut q=c.prepare("SELECT v FROM kv WHERE bucket=? ORDER BY rowid")?;
+        Self::run(&self.pages,move|c|{let mut q=c.prepare("SELECT v FROM kv WHERE bucket=? ORDER BY rowid")?;
             let mut result=Vec::new();for item in q.query_map([b],|r|r.get::<_,String>(0))?{result.push(serde_json::from_str(&item?)?);}
             Ok(result)}).await
     }
@@ -53,7 +63,7 @@ impl Store {
     }
     pub async fn any(&self,key:&str)->Result<bool>{
         let key=key.to_owned();
-        self.query(move|c|Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE session=?)",[key],|r|r.get(0))?)).await
+        Self::run(&self.pages,move|c|Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE session=?)",[key],|r|r.get(0))?)).await
     }
     /// Stores rows read from an Agent's own record together with how far it was read.
     pub async fn import(&self,key:&str,mut entries:Vec<V>,mark:V,replace:bool)->Result<()>{
@@ -151,7 +161,7 @@ impl Store {
     }
     pub async fn page(&self,key:&str,before:i64)->Result<(Vec<V>,i64,bool)>{
         let key=key.to_owned();
-        self.query(move|c|{
+        Self::run(&self.pages,move|c|{
             let mut stmt=c.prepare_cached("SELECT seq,body FROM messages WHERE session=? AND seq<? ORDER BY seq DESC LIMIT 101")?;
             let mut rows=stmt.query(params![key,before])?;
             let mut result=vec![];let mut last=before;let mut more=false;

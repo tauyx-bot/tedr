@@ -31,11 +31,16 @@ impl Transcript {
         self.prepare(false);
     }
     pub(super) fn prepare(&mut self, _reset: bool) {
+        self.project_from((0, 0));
+    }
+    pub(super) fn project_from(&mut self, (first_message, first_row): (usize, usize)) {
+        self.generation = self.generation.wrapping_add(1);
         let mut rows = Vec::new();
-        let mut start = 0;
+        let mut start = first_message;
         let mut active = HashSet::new();
         let mut headers = HashSet::new();
         while start < self.messages.len() {
+            self.tail = (start, first_row + rows.len());
             let head = &self.messages[start].entry;
             let mut end = start + 1;
             let mut native = head.turn.id.as_str();
@@ -204,12 +209,17 @@ impl Transcript {
             }
             start = end;
         }
-        self.groups
-            .retain(|id| !id.starts_with("turn:") || headers.contains(id));
-        self.manual_closed.retain(|id| headers.contains(id));
-        self.auto_open = active;
-        self.feed.sync(&self.rows, &rows);
-        self.rows = rows;
+        if first_message == 0 {
+            self.groups.retain(|id| !id.starts_with("turn:") || headers.contains(id));
+            self.manual_closed.retain(|id| headers.contains(id));
+            self.auto_open = active;
+        } else {
+            self.auto_open.retain(|id| !headers.contains(id));
+            self.auto_open.extend(active);
+        }
+        self.feed.sync_from(&self.rows, &rows, first_row);
+        self.rows.truncate(first_row);
+        self.rows.extend(rows);
     }
     fn header(
         &self,

@@ -136,7 +136,8 @@ impl Tray {
         self.registered = unsafe { Shell_NotifyIconW(NIM_ADD, &self.data()) != 0 };
     }
 }
-pub fn refresh(sessions: &[Session], options: &tedr_protocol::drafts::DesktopOptions) {
+pub fn refresh(snapshot: &Snapshot, options: &tedr_protocol::drafts::DesktopOptions) {
+    let sessions = &snapshot.sessions;
     TRAY.with_borrow_mut(|state| {
         if let Some(t) = state {
             let count = |status| sessions.iter().filter(|s| s.status == status).count();
@@ -274,6 +275,7 @@ unsafe extern "system" fn proc(
                     (4, format!("正在运行    {running}")),
                     (0, String::new()),
                     (5, "设置".into()),
+                    (9, "重启应用".into()),
                     (6, "退出桌面".into()),
                 ] {
                     let label: Vec<u16> = label.encode_utf16().chain([0]).collect();
@@ -303,7 +305,7 @@ unsafe extern "system" fn proc(
             _ => 0,
         };
         if action != 0 {
-            if action != 6 {
+            if matches!(action, 1..=5 | 7) {
                 restore(h);
             }
             TRAY.with_borrow(|t| {
@@ -411,6 +413,7 @@ pub fn install(window: &mut Window, cx: &mut App, desk: &Entity<Desk>) {
                                 }
                             }
                             5 => d.open_settings(0, cx),
+                            9 => d.restart_app(false, cx),
                             6 => {
                                 if let Some(t) = TRAY.take() {
                                     unsafe {

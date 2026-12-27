@@ -64,6 +64,9 @@ impl Fleet {
         config: MachineConfig,
         force: bool,
     ) -> Result<()> {
+        self.install_target(core, config, force, false)
+    }
+    pub(super) fn install_target(&self, core: &Arc<Core>, config: MachineConfig, force: bool, mut restart: bool) -> Result<()> {
         let t = Target::from(&config);
         t.validate()?;
         let mut map = self.0.write().unwrap();
@@ -102,7 +105,8 @@ impl Fleet {
                     None,
                     None,
                 );
-                match t.bootstrap().await {
+                // Only the explicit first attempt may stop a running process.
+                match t.bootstrap_once(std::mem::take(&mut restart)).await {
                     Ok(info) => {
                         for attempt in 0..3 {
                             core.fleet.status(

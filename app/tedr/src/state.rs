@@ -231,6 +231,22 @@ mod tests {
         assert_eq!(s.recent_sessions().len(), 2);
     }
     #[test]
+    fn pin_order_is_machine_scoped_and_outside_recent_pages() {
+        let sample = fixture().sessions[0].clone();
+        let rows: Vec<_> = (0..23).map(|i| Session {
+            id: i.to_string(), updated_at: 100 - i, ..sample.clone()
+        }).collect();
+        let mut nav = crate::sidebar::Navigation::default();
+        nav.pinned = vec![("b".into(), "0".into()), ("a".into(), "22".into()), ("a".into(), "2".into())];
+        let (pins, rest) = nav.split_pins(&rows);
+        assert_eq!(pins.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["22", "2"]);
+        assert_eq!(rest.len(), 21);
+        assert_eq!(rest[0].id, "0");
+        assert_eq!(crate::sidebar::recent_limit(&rest, None), 20);
+        nav.pinned.clear();
+        assert_eq!(nav.split_pins(&rows).1[2].id, "2");
+    }
+    #[test]
     fn recent_pages_keep_order_when_selecting_and_inserting() {
         for count in [0, 19, 20, 21, 45] {
             let mut data = fixture();

@@ -39,7 +39,7 @@ impl Desk {
                                     #[cfg(all(windows, not(feature = "automation")))]
                                     if desk.settings.loaded {
                                         crate::tray::refresh(
-                                            &desk.state.data.sessions,
+                                            &desk.state.data,
                                             &desk.settings.options,
                                         );
                                     }
@@ -141,8 +141,9 @@ impl Desk {
                 #[cfg(all(windows, not(feature = "automation")))]
                 crate::tray::apply_placement(self.settings.options.placement);
                 self.settings.loaded = true;
+                self.nav.pinned.clone_from(&prefs.pinned);
                 #[cfg(all(windows, not(feature = "automation")))]
-                crate::tray::refresh(&self.state.data.sessions, &self.settings.options);
+                crate::tray::refresh(&self.state.data, &self.settings.options);
                 if !self.state.touched {
                     self.nav.home = prefs.home || prefs.recent.is_empty();
                     self.nav.collapsed = prefs.collapsed;
@@ -187,6 +188,7 @@ impl Desk {
                 desktop: self.settings.options.clone(),
                 agents: self.controls.agents.clone(),
                 titles: self.nav.titles.clone(),
+                pinned: self.nav.pinned.clone(),
                 collapsed: self.nav.collapsed,
                 home: self.is_home(),
                 project: self.state.project.clone(),

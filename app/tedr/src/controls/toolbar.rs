@@ -117,7 +117,7 @@ impl Desk {
                 .files
                 .get(key)
                 .is_some_and(|items| !items.is_empty());
-        let mut row = div().flex().items_center().gap_1().h(px(tedr_theme::TOOL));
+        let mut row = div().flex().min_w_0().items_center().gap_1().h(px(tedr_theme::TOOL));
         let mut send = div()
             .flex()
             .flex_none()
@@ -136,8 +136,20 @@ impl Desk {
                 Glyph::Plus,
                 !busy && !checking,
                 cx,
-            ));
+            ).flex_none());
         }
+        let path = if home { self.state.project.as_deref() } else {
+            self.state.current.as_ref().map(|s| s.cwd.as_str())
+        }.filter(|path| self.project_info(path).is_some());
+        let name = path.map(|p| self.project_name(p)).unwrap_or_else(|| "空".into());
+        row = row.child(self.tracked(div(), "composer-project", "label", name.clone(), false)
+            .id("composer-project-label").flex().items_center().min_w_0().max_w(px(200.))
+            .overflow_hidden().gap_1().text_size(px(13.)).text_color(rgb(self.p.muted))
+            .child(Icon::new(Glyph::Folder).size(px(15.)).flex_none())
+            .child(div().min_w_0().truncate().child(name))
+            .when_some(path.map(str::to_owned), |el, path| el.tooltip(move |w, cx| {
+                gpui_component::tooltip::Tooltip::new(path.clone()).build(w, cx)
+            })));
         if home {
             send = send.child(self.chip(
                 "agent-trigger",

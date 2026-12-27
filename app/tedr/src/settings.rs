@@ -439,7 +439,7 @@ impl Desk {
             ),
         )
     }
-    fn restart_local(&mut self, apply: bool, cx: &mut Context<Self>) {
+    pub(crate) fn restart_app(&mut self, apply: bool, cx: &mut Context<Self>) {
         if self.settings.restarting {
             return;
         }
@@ -448,14 +448,9 @@ impl Desk {
             cx.notify();
             return;
         }
+        self.save_preferences();
         self.settings.restarting = true;
-        let rx = submit(
-            "local",
-            None,
-            Action::Manage {
-                operation: Op::ShutdownLocal,
-            },
-        );
+        let rx = submit("local", None, Action::Manage { operation: Op::ShutdownLocal });
         cx.spawn(async move |this, cx| {
             let accepted =
                 matches!(rx.await, Ok(Reply::Managed(Managed::Saved)));
@@ -470,8 +465,18 @@ impl Desk {
                         Err(e) => d.settings.message = e.to_string(),
                     }
                 } else {
-                    d.settings.message =
-                        "正在重新连接本机 Core…".into();
+                    if let Err(e) = tedr_protocol::endpoint::request_remote_restart(&tedr_protocol::endpoint::root()) {
+                        d.settings.message = format!("无法登记远程重启：{e}");
+                        cx.notify();
+                        return;
+                    }
+                    match std::env::current_exe().and_then(|exe| {
+                        std::process::Command::new(exe.with_file_name("tedr.exe"))
+                            .arg("--restart-desktop").spawn()
+                    }) {
+                        Ok(_) => cx.quit(),
+                        Err(e) => d.settings.message = format!("桌面重启失败：{e}"),
+                    }
                 }
                 cx.notify();
             });
@@ -481,22 +486,18 @@ impl Desk {
     }
 
     fn maintenance(&self, cx: &mut Context<Self>) -> Div {
-        let mut panel = div().flex().flex_col().gap_2();
+        let panel = div().flex().flex_col().gap_2();
         if self.settings.restarting {
             return panel.child("正在重启…");
         }
-        for (id, label, apply) in [("restart-core", "重启本机 Core", false), ("apply-update", "重启并应用更新", true)] {
-            if apply && !crate::update::ready() {continue;}
-            let button = Button::new(id).label(label);
-            let button = if apply {button.primary()} else {button};
-            panel = panel.child(button.on_click(cx.listener(move |d,_,w,cx| {
+        if !crate::update::ready() { return panel; }
+        let label = "重启并应用更新";
+        panel.child(Button::new("apply-update").label(label).primary().on_click(cx.listener(move |d,_,w,cx| {
                 let count = d.state.data.sessions.iter().filter(|s| s.machine_id == "local" && matches!(s.status,
                     tedr_protocol::SessionStatus::Working | tedr_protocol::SessionStatus::Blocked | tedr_protocol::SessionStatus::Unknown)).count();
-                if apply && count == 0 && d.state.link == Link::Live {d.restart_local(true,cx);return;}
-                Self::confirm_risk(&format!("{label}？"), &format!("本机有 {count} 个活动或状态未知的任务，重启可能中断任务。"),label,w,cx,move |d,_,cx|d.restart_local(apply,cx));
-            })));
-        }
-        panel
+                if count == 0 && d.state.link == Link::Live {d.restart_app(true,cx);return;}
+                Self::confirm_risk(&format!("{label}？"), &format!("本机有 {count} 个活动或状态未知的任务，重启可能中断任务。"),label,w,cx,move |d,_,cx|d.restart_app(true,cx));
+            })))
     }
     pub(crate) fn settings_page(&self, cx: &mut Context<Self>) -> Div {
         let tabs = ["常规", "机器", "Agent", "关于"];

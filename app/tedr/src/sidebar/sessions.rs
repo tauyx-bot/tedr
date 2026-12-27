@@ -23,6 +23,20 @@ impl Desk {
             }
         );
         let (right, color) = self.session_marker(s);
+        let star = self.nav.pin_rank(s).map(|_| {
+            let target = (mid.clone(), id.clone());
+            let button = format!("unpin:{mid}:{id}");
+            self.tracked(div(), button.clone(), "button", "取消置顶", false)
+                .size(px(26.)).flex_none().child(
+                    Button::new(SharedString::from(button)).ghost().size(px(26.))
+                        .icon(Icon::new(Glyph::StarFill).size(px(14.)).text_color(rgb(0xc38b26)))
+                        .tooltip("取消置顶")
+                        .on_click(cx.listener(move |d, _, _, cx| {
+                            cx.stop_propagation();
+                            d.set_pinned(target.clone(), false, cx);
+                        }))
+                )
+        });
         let item = div().id(SharedString::from(key.clone())).cursor_pointer()
             .flex().h(px(31.)).w_full().items_center().rounded(px(10.))
             .pl(px(if in_tree {31.} else {8.})).pr_2().text_size(px(14.))
@@ -31,7 +45,8 @@ impl Desk {
             .hover(move |s|s.bg(rgb(if active {0xebebec} else {0xefeff0})))
             .child(svg().path(crate::agent_icon(&s.agent)).size(px(14.)).flex_none().mr(px(7.)).text_color(rgb(0x626265)))
             .child(div().flex_1().min_w_0().truncate().child(title.clone()))
-            .child(div().text_size(px(12.)).text_color(rgb(color)).child(right.to_owned()))
+            .child(div().flex_none().text_size(px(12.)).text_color(rgb(color)).child(right.to_owned()))
+            .children(star)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.nav.home = false;
                 this.nav.pending = None;

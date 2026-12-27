@@ -195,10 +195,11 @@ impl Viewport {
     pub fn runway(&self) -> Pixels {
         px(self.runway.get())
     }
-    pub fn sync(&self, old: &[Row], new: &[Row]) {
-        let Some((range, count)) = diff_rows(old, new) else {
+    pub fn sync_from(&self, old: &[Row], new: &[Row], base: usize) {
+        let Some((local, count)) = diff_rows(&old[base..], new) else {
             return;
         };
+        let range = base + local.start..base + local.end;
         let anchor = (!self.following())
             .then(|| ViewportAnchor::capture(old, self.list.logical_scroll_top()))
             .flatten();
@@ -207,11 +208,16 @@ impl Viewport {
             self.list.remeasure_items(range.clone());
         } else {
             self.list.splice(range.clone(), count);
-            if let Some(top) = anchor.and_then(|v| v.resolve(new)) {
+            if let Some(top) = anchor.and_then(|v| {
+                if v.fallback_ix < base { return None; }
+                let mut v = v;
+                v.fallback_ix -= base;
+                v.resolve(new).map(|mut top| { top.item_ix += base; top })
+            }) {
                 self.list.scroll_to(top);
             }
         }
-        if after < new.len() {
+        if after < new.len() + base {
             self.list.remeasure_items(after..after + 1);
         }
         if old.is_empty() {

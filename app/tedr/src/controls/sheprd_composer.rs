@@ -1,7 +1,6 @@
 // Sheprd c0c291e3, chat/view/layout.rs and layout/bubbles.rs, Apache-2.0.
 // Adapted for tedr: host palette, toolbar slots, no terminal, voice or auto-accept.
 use gpui::{prelude::*, *};
-use gpui_component::toolbar::Toolbar;
 use tedr_theme::Palette;
 
 pub(super) struct ComposerParts {
@@ -45,10 +44,10 @@ impl ComposerParts {
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .map(chat_list::code_block::scroll_sideways)
+                            .overflow_hidden()
                             .items_center()
                             .gap(px(6.))
-                            .child(Toolbar::new("composer-tools").content(self.settings)),
+                            .child(self.settings),
                     )
                     .child(self.send),
             )

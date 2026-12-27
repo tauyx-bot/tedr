@@ -234,6 +234,50 @@ fn checkpoint(path:&Path,offset:u64)->Result<[u8;32]> {
     Ok(digest.finalize().into())
 }
 
+#[test]
+fn preview_matches_complete_tail() -> Result<()> {
+    let dir=tempfile::tempdir()?;
+    let path=dir.path().join("session.jsonl");
+    let mut lines=String::from("{\"type\":\"session_meta\",\"payload\":{}}\n");
+    for i in 0..1200 {
+        lines.push_str(&json!({"type":"event_msg","payload":{"type":"user_message","message":format!("{i} {}","a".repeat(960))}}).to_string());
+        lines.push('\n');
+    }
+    lines.push_str("{\"partial\":");
+    fs::write(&path,lines)?;
+    let tail=tail_preview(&path)?;
+    assert!(tail.len()>=30);
+    let all=read(&path,"codex",None)?.rows;
+    assert_eq!(all[all.len()-tail.len()..],tail);
+    Ok(())
+}
+
+// Disposable first paint only. Never commit the partial parser's checkpoint.
+pub(crate) fn tail_preview(path:&Path)->Result<Vec<V>> {
+    if path.extension().is_none_or(|s|s!="jsonl") || packed(path).is_some() {return Ok(vec![]);}
+    let mut file=BufReader::new(fs::File::open(path)?);
+    let end=file.get_ref().metadata()?.len();
+    if end<1024*1024 {return Ok(vec![]);}
+    let mut header=Vec::new();
+    file.by_ref().take(65536).read_until(b'\n',&mut header)?;
+    let meta:V=serde_json::from_slice(&header)?;
+    if meta["type"]!="session_meta" || !meta["payload"]["history_base"].is_null() {return Ok(vec![]);}
+    for len in [65536,262144,1048576] {
+        let start=end-len;
+        file.seek(SeekFrom::Start(start))?;
+        let skip=file.by_ref().take(len).skip_until(b'\n')? as u64;
+        let mut reader=Reader{replace:false,mark:Default::default(),rows:vec![]};
+        reader.mark.offset=start+skip;
+        reader.lines(file.by_ref().take(len-skip),"codex")?;
+        let n=reader.rows.len();
+        if n<30 && len<1048576 {continue;}
+        if let Some(first)=reader.rows.iter().enumerate().skip(n.saturating_sub(100)).find(|(_,e)|e["kind"]=="user").map(|(i,_)|i) {
+            return Ok(reader.rows.split_off(first));
+        }
+    }
+    Ok(vec![])
+}
+
 /// Reads what was added since `mark`, or everything when there is none.
 pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     let cursor = path.extension().is_some_and(|x| x == "db");

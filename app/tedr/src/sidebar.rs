@@ -18,7 +18,33 @@ use gpui_component::{
 use gpui_kit_assets::IconName as Glyph;
 use tedr_protocol::drafts::Project;
 
+#[derive(Clone, Copy)]
+enum Section { Projects, Pinned, Recent }
+
+impl Navigation {
+    fn pin_rank(&self, s: &Session) -> Option<usize> {
+        self.pinned.iter().position(|(m, id)| *m == s.machine_id && *id == s.id)
+    }
+
+    pub(super) fn split_pins<'a>(&self, rows: impl IntoIterator<Item = &'a Session>) -> (Vec<&'a Session>, Vec<&'a Session>) {
+        let mut pinned = Vec::new();
+        let mut ordinary = Vec::new();
+        for row in rows {
+            if let Some(rank) = self.pin_rank(row) { pinned.push((rank, row)); }
+            else { ordinary.push(row); }
+        }
+        pinned.sort_unstable_by_key(|(rank, _)| *rank);
+        (pinned.into_iter().map(|(_, row)| row).collect(), ordinary)
+    }
+}
+
 impl Desk {
+    fn set_pinned(&mut self, key: DraftKey, pinned: bool, cx: &mut Context<Self>) {
+        self.nav.pinned.retain(|item| item != &key);
+        if pinned { self.nav.pinned.insert(0, key); }
+        self.save_preferences();
+        cx.notify();
+    }
     fn nav_popover(
         &self,
         id: &'static str,
@@ -38,19 +64,22 @@ impl Desk {
                 cx.notify();
             }))
     }
-    fn section_toggle(&self, projects: bool, cx: &Context<Self>) -> Div {
-        let (id, label, closed) = if projects {
-            ("toggle-projects", "项目", self.nav.projects_closed)
-        } else {
-            ("toggle-recent", "最近", self.nav.recent_closed)
+    fn section_toggle(&self, section: Section, cx: &Context<Self>) -> Div {
+        let (id, label, closed) = match section {
+            Section::Projects => ("toggle-projects", "项目", self.nav.projects_closed),
+            Section::Pinned => ("toggle-pinned", "置顶", self.nav.pinned_closed),
+            Section::Recent => ("toggle-recent", "最近", self.nav.recent_closed),
         };
         self.tracked(div(), id, "button", label, !closed).flex_1().child(
             div().id(id).flex().items_center().gap_1().h(px(32.)).pl_2().cursor_pointer()
                 .text_color(rgb(0x89898d)).hover(|s| s.text_color(rgb(0x535357)))
                 .child(label).child(icon(if closed {"chevron-right"} else {"chevron-down"}, 13., 0x89898d))
                 .on_click(cx.listener(move |desk, _, _, cx| {
-                    if projects { desk.nav.projects_closed = !closed; }
-                    else { desk.nav.recent_closed = !closed; }
+                    match section {
+                        Section::Projects => desk.nav.projects_closed = !closed,
+                        Section::Pinned => desk.nav.pinned_closed = !closed,
+                        Section::Recent => desk.nav.recent_closed = !closed,
+                    }
                     cx.notify();
                 })),
         )
@@ -142,12 +171,18 @@ impl Desk {
         }
         let mut recent = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px_1()
             .child(div().flex().flex_none().items_center().mt_3()
-                .child(self.section_toggle(true,cx)).child(self.new_project_button("add-project",cx)));
+                .child(self.section_toggle(Section::Projects,cx)).child(self.new_project_button("add-project",cx)));
         if !self.nav.projects_closed { recent = recent.child(self.project_tree(cx)); }
-        recent = recent.child(div().flex().flex_none().mt_3().child(self.section_toggle(false,cx)));
+        let (pinned, matches) = self.nav.split_pins(self.state.recent_sessions());
+        if !pinned.is_empty() {
+            recent = recent.child(div().flex().flex_none().mt_3().child(self.section_toggle(Section::Pinned,cx)));
+            if !self.nav.pinned_closed {
+                for s in pinned { recent = recent.child(self.session_row(s,false,cx)); }
+            }
+        }
+        recent = recent.child(div().flex().flex_none().mt_3().child(self.section_toggle(Section::Recent,cx)));
         if !self.nav.recent_closed {
         let machine = self.state.machine.clone().unwrap_or_default();
-        let matches = self.state.recent_sessions();
         let cursor = self.nav.recent_cursor.get(&machine);
         let limit = recent_limit(&matches, cursor);
         for s in matches.iter().take(limit) {
@@ -194,6 +229,8 @@ pub(super) struct Navigation {
     search_cursor: usize,
     search_scroll: ScrollHandle,
     projects_closed: bool,
+    pinned_closed: bool,
+    pub pinned: Vec<DraftKey>,
     recent_closed: bool,
     pub home: bool,
     pub collapsed: bool,
@@ -214,6 +251,8 @@ impl Default for Navigation {
             search_cursor: 0,
             search_scroll: ScrollHandle::new(),
             projects_closed: false,
+            pinned_closed: false,
+            pinned: Vec::new(),
             recent_closed: false,
             home: true,
             collapsed: false,

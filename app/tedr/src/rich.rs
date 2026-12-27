@@ -3,44 +3,42 @@ use chat_list::{Document, Ink};
 use gpui::{AppContext, Context, SharedString};
 use std::{collections::VecDeque, time::Duration};
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Job {
     pub text: SharedString,
     pub user: bool,
 }
 struct Cached {
-    job: Job,
     doc: Option<Document>,
     cost: usize,
 }
 #[derive(Default)]
 pub(crate) struct Cache {
     pub(crate) bookmarks: VecDeque<crate::timeline::Bookmark>,
-    entries: VecDeque<Cached>,
+    entries: std::collections::HashMap<Job, Cached>,
+    order: VecDeque<Job>,
+    pub scanned: Option<(u64,u64,usize)>,
     bytes: usize,
 }
 impl Cache {
     pub fn contains(&self, job: &Job) -> bool {
-        self.entries.iter().any(|e| e.job == *job)
+        self.entries.contains_key(job)
     }
     pub fn get(&self, body: &SharedString, user: bool) -> Option<&Document> {
-        self.entries
-            .iter()
-            .rev()
-            .find(|e| e.job.user == user && e.job.text == *body)?
-            .doc
-            .as_ref()
+        self.entries.get(&Job { text: body.clone(), user })?.doc.as_ref()
     }
     fn insert(&mut self, job: Job, doc: Option<Document>) {
+        if self.contains(&job) { return; }
         let cost = doc.as_ref().map_or(0, Document::texture_bytes);
         while self.entries.len() >= 256 || self.bytes + cost > 32 * 1024 * 1024 {
-            let Some(old) = self.entries.pop_front() else {
+            let Some(old) = self.order.pop_front().and_then(|key| self.entries.remove(&key)) else {
                 break;
             };
             self.bytes -= old.cost;
         }
         self.bytes += cost;
-        self.entries.push_back(Cached { job, doc, cost });
+        self.order.push_back(job.clone());
+        self.entries.insert(job, Cached { doc, cost });
     }
 }
 impl Desk {

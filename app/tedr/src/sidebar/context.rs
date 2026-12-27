@@ -135,15 +135,22 @@ impl Desk {
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let desk = cx.weak_entity();
-        let (mid, id, path, title) = (
+        let (mid, id, title) = (
             s.machine_id.clone(),
             s.id.clone(),
-            s.cwd.clone(),
             self.display_title(s),
         );
-        move |menu, w, cx| {
+        let pinned = self.nav.pin_rank(s).is_some();
+        move |menu, _, cx| {
             let (rename, target, machine) = (desk.clone(), id.clone(), mid.clone());
-            let mut menu = menu.min_w(px(232.)).item(command(
+            let (pin, key) = (desk.clone(), (mid.clone(), id.clone()));
+            menu.min_w(px(198.)).item(command(
+                cx, if pinned { Glyph::StarFill } else { Glyph::Star },
+                if pinned { "取消置顶" } else { "置顶话题" }, "P",
+                move |_, cx| {
+                    let _ = pin.update(cx, |d, cx| d.set_pinned(key.clone(), !pinned, cx));
+                },
+            )).item(command(
                 cx,
                 Glyph::Pencil,
                 "重命名话题",
@@ -164,38 +171,10 @@ impl Desk {
                         d.edit_nav(Edit::Session(target.clone()), w, cx);
                     });
                 },
-            ));
-            if !path.is_empty() {
-                let (new, cwd) = (desk.clone(), path.clone());
-                menu = menu.item(command(
-                    cx,
-                    Glyph::SquarePen,
-                    "在此新建聊天",
-                    "N",
-                    move |w, cx| {
-                        let _ = new.update(cx, |d, cx| d.new_page(Some(cwd.clone()), w, cx));
-                    },
-                ));
-                menu = folder(menu, cx, &mid, &path);
-            }
-            let (name, key, cwd) = (title.clone(), id.clone(), path.clone());
-            menu.submenu_with_icon(
-                Some(Icon::new(Glyph::Copy)),
-                "复制",
-                w,
-                cx,
-                move |sub, _, cx| {
-                    let sub = sub
-                        .min_w(px(198.))
-                        .item(copy(cx, "复制标题", "C", name.clone()))
-                        .item(copy(cx, "复制会话 ID", "I", key.clone()));
-                    if cwd.is_empty() {
-                        sub
-                    } else {
-                        sub.item(copy(cx, "复制路径", "P", cwd.clone()))
-                    }
-                },
-            )
+            ))
+            .separator()
+            .item(copy(cx, "复制标题", "C", title.clone()))
+            .item(copy(cx, "复制会话 ID", "I", id.clone()))
         }
     }
 }
