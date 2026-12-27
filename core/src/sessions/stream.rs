@@ -9,6 +9,7 @@ const FLUSH: Duration = Duration::from_millis(30);
 const SAVE: Duration = Duration::from_secs(1);
 
 pub(super) struct Part {
+    closed: bool,
     entry: Entry,
     sent: usize,
     saved: usize,
@@ -132,6 +133,7 @@ impl Live {
             };
             let row = json!(entry);
             let part = Part {
+                closed: true,
                 saved: entry.text.len(),
                 sent: entry.text.len(),
                 entry,
@@ -167,8 +169,10 @@ impl Live {
             let found = tail.iter_mut().find(|p| p.entry.id == id);
             let new = found.is_none();
             match found {
+                Some(part) if part.closed => return Ok(()),
                 Some(part) => part.entry.text.push_str(text),
                 None => tail.push(Part {
+                    closed: false,
                     entry: Entry {
                         blocks: vec![],
                         turn: tedr_protocol::timeline::TurnMeta {

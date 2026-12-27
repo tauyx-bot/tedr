@@ -123,6 +123,7 @@ pub fn run() -> Result<()> {
                             event("item/started",json!({"item":{"type":"agentMessage","id":key,"phase":phase}}));
                             event("item/agentMessage/delta",json!({"itemId":key,"delta":"待校正"}));
                             event("item/completed",json!({"item":{"type":"agentMessage","id":key,"phase":phase,"text":body}}));
+                            event("item/agentMessage/delta",json!({"itemId":key,"delta":"迟到"}));
                             if key=="first"{event("item/completed",json!({"item":{"type":"commandExecution","id":"inspect","command":"检查","exitCode":1}}));}
                         }
                         event("turn/completed",json!({"turn":{"status":"completed"}}));
@@ -131,7 +132,9 @@ pub fn run() -> Result<()> {
                             emit(json!({"type":"turn_start"}));
                             emit(json!({"type":"message_start","message":{"role":"assistant"}}));
                             emit(json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"待校正"}}));
-                            emit(json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":body}]}}));
+                            emit(json!({"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":body}}));
+                            emit(json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"迟到"}}));
+                            emit(json!({"type":"message_end","message":{"role":"assistant","content":[]}}));
                             if body=="开始检查"{emit(json!({"type":"tool_execution_end","toolCallId":"inspect","toolName":"bash","isError":true}));}
                             emit(json!({"type":"turn_end"}));
                         }
