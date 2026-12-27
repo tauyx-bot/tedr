@@ -28,17 +28,17 @@ impl Live{
         }
         ensure!(!options.is_empty()||!questions.is_empty(),"请求没有可用选项");
         let kind=if questions.is_empty(){"approval"}else{"question"};
-        if !questions.is_empty(){self.row["questionnaire"]=json!({"id":token,"questions":questions});}else{
+        if !questions.is_empty(){self.row.view.questionnaire=Some(tedr_protocol::Questionnaire{id:token.clone(),questions:serde_json::from_value(json!(questions))?});}else{
             let mut changes=items(&p["changes"]).iter().map(|file|json!({"path":text(&file["path"]),"diff":text(&file["diff"])})).collect::<Vec<_>>();
             if changes.is_empty() && (p["path"].is_string() || p["diff"].is_string()) {
                 changes.push(json!({"path":text(&p["path"]),"diff":text(&p["diff"])}));
             }
             let reason=["reason","title","message","plan","grantRoot"].iter().filter_map(|k|p[*k].as_str())
                 .chain(p["toolCall"]["title"].as_str()).collect::<Vec<_>>().join("\n");
-            self.row["approval"]=json!({"id":token,"kind":m,"command":text(&p["command"]),"cwd":p["cwd"].as_str().unwrap_or(text(&self.row["cwd"])),"reason":reason,"changes":changes});
+            self.row.view.approval=Some(serde_json::from_value(json!({"id":token,"kind":m,"command":text(&p["command"]),"cwd":p["cwd"].as_str().unwrap_or(&self.row.view.cwd),"reason":reason,"changes":changes}))?);
         }
-        self.row["actions"]=json!(options.iter().enumerate().map(|(i,(_,label))|(format!("{token}:{i}"),label)).collect::<Vec<_>>());
-        self.ask=Some(json!({"method":m,"id":id,"params":p,"token":token,"choices":options}));self.row["status"]=json!("blocked");self.publish(core);
+        self.row.view.actions=options.iter().enumerate().map(|(i,(_,label))|(format!("{token}:{i}"),label.clone())).collect();
+        self.ask=Some(json!({"method":m,"id":id,"params":p,"token":token,"choices":options}));self.row.view.status=SessionStatus::Blocked;self.publish(core);
         self.record(core,json!({"id":format!("ask:{token}"),"kind":kind,"text":if title.is_empty(){"需要确认".to_string()}else{title}}),None).await
     }
     pub(super) async fn answer(&mut self,core:&Core,answer:Option<(&str,&std::collections::BTreeMap<String,Vec<String>>)>,selected:Option<&str>)->Result<()>{
@@ -46,14 +46,15 @@ impl Live{
         let a=self.agent.as_ref().ok_or_else(||anyhow!("连接不可用"))?;
         let p=&ask["params"];let id=&ask["id"];let method=text(&ask["method"]);
         let answers=&json!(answer.map(|(_,values)|values));
-        let choice=if let Some((ask_id,_))=answer{
-            ensure!(ask["token"]==ask_id&&self.row["questionnaire"].is_object(),"问题已失效");
-            ensure!(answers.as_object().is_some_and(|a|a.len()==items(&self.row["questionnaire"]["questions"]).len()),"回答数量错误");
-            for q in items(&self.row["questionnaire"]["questions"]){
-                let v=items(&answers[text(&q["id"])]);ensure!(!v.is_empty()&&(q["multiSelect"]==true||v.len()==1)&&v.iter().all(|x|!text(x).trim().is_empty()&&(q["allowOther"]==true||items(&q["options"]).contains(x))),"回答无效");
+        let choice=if let Some((ask_id,values))=answer{
+            let form=self.row.view.questionnaire.as_ref().filter(|q|q.id==ask_id).ok_or_else(||anyhow!("问题已失效"))?;
+            ensure!(values.len()==form.questions.len(),"回答数量错误");
+            for q in &form.questions{
+                let v=values.get(&q.id).ok_or_else(||anyhow!("缺少回答"))?;
+                ensure!(!v.is_empty()&&(q.multi_select||v.len()==1)&&v.iter().all(|x|!x.trim().is_empty()&&(q.allow_other||q.options.contains(x))),"回答无效");
             }""
         }else{
-            let i=items(&self.row["actions"]).iter().position(|v|v[0].as_str()==selected).ok_or_else(||anyhow!("选项已失效"))?;
+            let i=self.row.view.actions.iter().position(|(id,_)|Some(id.as_str())==selected).ok_or_else(||anyhow!("选项已失效"))?;
             text(&ask["choices"][i][0])
         };
         let reply=match method{
@@ -71,22 +72,22 @@ impl Live{
             _=>json!({"decision":choice})
         };
         let reply=if method=="extension_ui_request"{let mut v=reply;v["type"]=json!("extension_ui_response");v["id"]=id.clone();v}else{json!({"jsonrpc":"2.0","id":id,"result":reply})};
-        a.pipe.write(reply).await?;self.clear_ask();self.row["status"]=json!("working");self.publish(core);Ok(())
+        a.pipe.write(reply).await?;self.clear_ask();self.row.view.status=SessionStatus::Working;self.publish(core);Ok(())
     }
-    pub(super) fn clear_ask(&mut self){self.ask=None;self.row["actions"]=json!([]);self.row["questionnaire"]=V::Null;self.row["approval"]=V::Null;}
+    pub(super) fn clear_ask(&mut self){self.ask=None;self.row.view.actions.clear();self.row.view.questionnaire=None;self.row.view.approval=None;}
     pub(super) async fn finish(&mut self,core:&Arc<Core>,error:&str)->Result<()>{
         if self.turn.is_empty(){return Ok(())}
         if self.cli.take().is_some(){self.generation+=1;}
         let pending=self.partial.drain().map(|(_,v)|v).collect::<Vec<_>>();
         if !pending.is_empty(){core.db.upsert(self.id(),pending).await?;}
         self.turn.clear();self.clear_ask();self.last=Instant::now();
-        self.row["status"]=json!(if error.is_empty(){"idle"}else{"error"});
+        self.row.view.status=if error.is_empty(){SessionStatus::Idle}else{SessionStatus::Error};
         if !error.is_empty(){self.stopped=true;self.record(core,json!({"id":Uuid::new_v4().to_string(),"kind":"error","text":error}),None).await?;}
         self.publish(core);self.save(core).await?;self.next(core).await
     }
     pub(super) async fn event(&mut self,core:&Arc<Core>,v:V)->Result<()>{
         let method=v["method"].as_str().unwrap_or(text(&v["type"]));let p=&v["params"];
-        if self.row["cli"]==true&&method=="result"{
+        if self.row.cli==Some(true)&&method=="result"{
             if !self.streamed&&v["result"].is_string(){self.record(core,json!({"kind":"assistant","id":format!("{}:result",self.turn),"text":v["result"]}),None).await?;}
             return self.finish(core,if v["is_error"]==true{"Cursor 任务失败"}else{""}).await;
         }
@@ -95,25 +96,25 @@ impl Live{
             if matches!(method,"cursor/update_todos"|"cursor/task"|"cursor/generate_image"){return self.agent.as_ref().unwrap().pipe.write(json!({"jsonrpc":"2.0","id":v["id"],"result":{}})).await;}
             return self.ask(core,method,&v["id"],p).await;
         }
-        if method=="session/update"&&p["sessionId"].is_string()&&p["sessionId"]!=self.row["native"]{return Ok(());}
+        if method=="session/update"&&p["sessionId"].is_string()&&p["sessionId"]!=self.row.native{return Ok(());}
         if method=="response"&&v["success"]==false{return self.finish(core,text(&v["error"])).await;}
         if method.is_empty()&&v["id"]==self.turn{return self.finish(core,text(&v["error"]["message"])).await;}
         let update=&p["update"];
         let cli_text;
         let (kind,delta,item)=match method{
-            "assistant" if self.row["cli"]==true=>{
+            "assistant" if self.row.cli==Some(true)=>{
                 let partial=v.get("timestamp_ms").is_some()&&v.get("model_call_id").is_none();
                 if self.streamed&&!partial{return Ok(());}
                 self.streamed=true;cli_text=history::content(&v["message"]["content"]);("assistant",cli_text.as_str(),"")
             },
-            "thinking" if self.row["cli"]==true=>("thinking",text(&v["text"]),""),
+            "thinking" if self.row.cli==Some(true)=>("thinking",text(&v["text"]),""),
             "turn/completed"=>{if p["turn"]["status"]=="interrupted"{self.stopped=true;}return self.finish(core,text(&p["turn"]["error"]["message"])).await;},
             "agent_end" if v["willRetry"]!=true=>return self.finish(core,text(&v["error"])).await,
-            "thread/tokenUsage/updated"=>{let u=&p["tokenUsage"];self.row["settings"]["usage"]=json!({"used":u["last"]["totalTokens"].as_u64().unwrap_or_default(),"limit":u["modelContextWindow"].as_u64().unwrap_or_default()});self.publish(core);return Ok(())},
+            "thread/tokenUsage/updated"=>{let u=&p["tokenUsage"];self.row.view.settings.usage=Some(tedr_protocol::Usage{used:u["last"]["totalTokens"].as_f64().unwrap_or_default(),limit:u["modelContextWindow"].as_f64().unwrap_or_default()});self.publish(core);return Ok(())},
             "item/agentMessage/delta"=>("assistant",text(&p["delta"]),text(&p["itemId"])),
             "item/reasoning/summaryTextDelta"|"item/reasoning/textDelta"|"item/plan/delta"=>("thinking",text(&p["delta"]),text(&p["itemId"])),
             "message_update"=>{let x=&v["assistantMessageEvent"];(if x["type"]=="thinking_delta"{"thinking"}else{"assistant"},text(&x["delta"]),"")},
-            "session/update" if update["sessionUpdate"]=="config_option_update"=>{let a=self.agent.as_mut().unwrap();a.config(&update["configOptions"]);self.row["settings"]=a.settings.clone();self.publish(core);return self.save(core).await;},
+            "session/update" if update["sessionUpdate"]=="config_option_update"=>{let a=self.agent.as_mut().unwrap();a.config(&update["configOptions"]);self.row.view.settings=serde_json::from_value(a.settings.clone())?;self.publish(core);return self.save(core).await;},
             "session/update" if matches!(text(&update["sessionUpdate"]),"agent_message_chunk"|"agent_thought_chunk")=>(if update["sessionUpdate"]=="agent_thought_chunk"{"thinking"}else{"assistant"},text(&update["content"]["text"]),text(&update["messageId"])),
             "item/started"|"item/completed"|"tool_execution_start"|"tool_execution_end"|"session/update"=>{
                 let it=if method=="session/update"{update}else if p["item"].is_object(){&p["item"]}else{&v};

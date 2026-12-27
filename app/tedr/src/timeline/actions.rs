@@ -66,7 +66,7 @@ impl Desk {
     }
     pub(super) fn user_actions(&self, row: &Row, cx: &Context<Self>) -> Div {
         let can_send = self.state.current.as_ref().is_some_and(|s| {
-            s.write_state == "writable" && s.capabilities.iter().any(|cap| cap == "send")
+            s.write_state == tedr_protocol::WriteState::Writable && s.capabilities.iter().any(|cap| cap == "send")
         });
         let retry = can_send.then(|| {
             let id = row.id.clone();
@@ -97,7 +97,7 @@ impl Desk {
                     .state
                     .current
                     .as_ref()
-                    .is_none_or(|s| s.write_state != "writable")
+                    .is_none_or(|s| s.write_state != tedr_protocol::WriteState::Writable)
                 {
                     return;
                 }

@@ -720,11 +720,11 @@ impl Default for Navigation {
         }
     }
 }
-fn status_dot(status: &str, p: Palette) -> (&'static str, u32) {
+fn status_dot(status: &tedr_protocol::SessionStatus, p: Palette) -> (&'static str, u32) {
     match status {
-        "working" => ("●", p.accent),
-        "blocked" => ("◉", p.warning),
-        "error" => ("!", p.warning),
+        tedr_protocol::SessionStatus::Working => ("●", p.accent),
+        tedr_protocol::SessionStatus::Blocked => ("◉", p.warning),
+        tedr_protocol::SessionStatus::Error => ("!", p.warning),
         _ => ("", p.muted),
     }
 }

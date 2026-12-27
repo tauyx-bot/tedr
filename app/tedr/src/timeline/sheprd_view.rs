@@ -437,7 +437,7 @@ impl Desk {
                 .state
                 .current
                 .as_ref()
-                .is_some_and(|s| s.status == "working" && s.write_state == "writable")
+                .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Working && s.write_state == tedr_protocol::WriteState::Writable)
         {
             lane = lane.child(
                 div()

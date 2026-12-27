@@ -89,14 +89,11 @@ fn allowed(state: &State, key: &DraftKey, cap: &str) -> bool {
     online(state, &key.0)
         && state.current.as_ref().is_some_and(|s| {
             s.machine_id == key.0
-                && s.write_state == "writable"
+                && s.write_state == tedr_protocol::WriteState::Writable
                 && s.id == key.1
-                && (cap == "choose" || !s.status.eq_ignore_ascii_case("blocked"))
+                && (cap == "choose" || s.status != tedr_protocol::SessionStatus::Blocked)
                 && s.capabilities.iter().any(|c| c == cap)
         })
-}
-fn unknown(status: &str) -> bool {
-    status.trim().is_empty() || status.eq_ignore_ascii_case("unknown")
 }
 fn run_action(command: &str, cwd: &str) -> Option<Action> {
     if command.contains(['\0', '\n', '\r']) || cwd.contains(['\0', '\n', '\r']) {
@@ -162,7 +159,7 @@ impl Desk {
                 .state
                 .current
                 .as_ref()
-                .is_some_and(|s| unknown(&s.status))
+                .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Unknown)
             || !selected
                 .as_ref()
                 .is_some_and(|k| allowed(&self.state, k, "interrupt"))
@@ -182,7 +179,7 @@ impl Desk {
             .state
             .current
             .as_ref()
-            .is_some_and(|s| unknown(&s.status))
+            .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Unknown)
         {
             self.controls.confirm = Some(key.clone());
             self.controls.rejected_interrupt = None;
@@ -264,7 +261,7 @@ impl Desk {
                 .state
                 .current
                 .as_ref()
-                .is_none_or(|s| s.write_state != "writable" || !s.capabilities.iter().any(|v|v=="send"))
+                .is_none_or(|s| s.write_state != tedr_protocol::WriteState::Writable || !s.capabilities.iter().any(|v|v=="send"))
         {
             return;
         }
@@ -291,7 +288,7 @@ impl Desk {
             .state
             .current
             .as_ref()
-            .is_some_and(|s| unknown(&s.status));
+            .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Unknown);
         if needs && (!confirmed || self.controls.confirm.as_ref() != Some(&key)) {
             self.controls.confirm = Some(key);
             cx.notify();

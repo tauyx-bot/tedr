@@ -149,7 +149,7 @@ impl Render for Desk {
             && !home
             && self.nav.edit.is_none()
             && self.state.current.as_ref().is_some_and(|s| {
-                s.machine_id == previous.0 && s.id == previous.1 && s.write_state == "writable"
+                s.machine_id == previous.0 && s.id == previous.1 && s.write_state == tedr_protocol::WriteState::Writable
             })
             && let Some(input) = &self.input
         {
@@ -221,7 +221,7 @@ impl Render for Desk {
                     .state
                     .current
                     .as_ref()
-                    .is_some_and(|s| s.status == "finished")
+                    .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Finished)
                 {
                     "会话已结束"
                 } else if self

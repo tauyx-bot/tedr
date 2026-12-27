@@ -63,10 +63,10 @@ pub struct ApprovalChange {
     pub path: String,
     pub diff: String,
 }
-#[derive(Clone, Debug, Serialize,Deserialize)]
+#[derive(Clone, Debug, Serialize,Deserialize,Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
-    #[serde(default)]pub write_state:String,
+    #[serde(default)]pub write_state:WriteState,
     #[serde(default)]pub write_reason:String,
     #[serde(default)]pub settings:Settings,
     #[serde(default)]
@@ -82,7 +82,7 @@ pub struct Session {
     pub id: String,
     pub machine_id: String,
     pub title: String,
-    pub status: String,
+    pub status: SessionStatus,
     pub cwd: String,
     pub capabilities: Vec<String>,
 }
@@ -101,7 +101,7 @@ pub struct Delivery {
     pub machine_id:String,
     pub session_id:String,
     pub request_id:String,
-    pub delivery:String,
+    pub delivery:DeliveryState,
     pub preview:String,
     pub restore:Option<String>,
     pub error:Option<String>,

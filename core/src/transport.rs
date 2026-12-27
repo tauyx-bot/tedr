@@ -56,7 +56,7 @@ pub async fn serve<S:AsyncRead+AsyncWrite+Unpin>(socket:S,core:Arc<Core>,token:&
                         if let Some(status)=entry["status"].as_str(){
                             let mut session=core.snapshot()["sessions"].as_array().unwrap().iter().find(|s|s["id"]==key).cloned().ok_or_else(||io::Error::from(io::ErrorKind::NotFound))?;
                             session["status"]=json!(status);
-                            core.patch(&session);
+                            core.patch(&serde_json::from_value(session)?);
                         }
                         core.db.upsert(key,vec![entry.clone()]).await?;
                         core.publish(json!({"type":"entry","sessionId":key,"data":{"reset":false,"entries":[entry],"stale":false}}));

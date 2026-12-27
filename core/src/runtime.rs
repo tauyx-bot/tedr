@@ -9,12 +9,11 @@ use tokio::sync::{broadcast,Mutex};
 pub fn now()->u64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()as u64}
 pub fn key(agent:&str,native:&str)->String{format!("local:{agent}:{native}")}
 pub const AGENTS:[&str;3]=["codex","pi","cursor"];
-pub fn fresh(record:&V)->V{
-    let agent=text(&record["agent"]);let id=key(agent,text(&record["native"]));
-    json!({"machineId":"local","id":id,"agent":agent,"title":text(&record["title"]),"cwd":text(&record["cwd"]),"updatedAt":record["updatedAt"],"status":"idle","writeState":"checking","writeReason":"","capabilities":["timeline"],"actions":[],"settings":record["settings"].as_object().cloned().unwrap_or_default(),"native":record["native"],"path":record["path"],"cli":record["cli"]})
-}
+mod record;
+pub use record::Record;
+pub fn fresh(record:&V)->V{json!(Record::from_history(record))}
 #[derive(Default)]struct Book{
-    projects:Vec<tedr_protocol::drafts::Project>,sessions:HashMap<String,V>,catalogs:HashMap<String,V>,
+    projects:Vec<tedr_protocol::drafts::Project>,sessions:HashMap<String,Record>,catalogs:HashMap<String,V>,
     live:HashMap<String,Arc<Mutex<Live>>>,readers:HashMap<String,usize>,probes:HashSet<String>,
 }
 pub struct Core{
@@ -26,7 +25,7 @@ impl Core{
     pub async fn start(root:PathBuf,home:PathBuf)->Result<Arc<Self>>{
         let db=Store::open(&root)?;let mut book=Book::default();
         let projects=db.get("desktop","projects").await?;if !projects.is_null(){book.projects=serde_json::from_value(projects)?;}
-        for row in db.list("sessions").await?{book.sessions.insert(text(&row["id"]).into(),fresh(&row));}
+        for row in db.list("sessions").await?{let row=Record::from_history(&row).disconnected();book.sessions.insert(row.view.id.clone(),row);}
         for mut row in db.list("catalogs").await?{
             let agent=text(&row["agent"]).to_owned();row["refreshing"]=json!(false);row["stale"]=json!(now().saturating_sub(row["verified"].as_u64().unwrap_or_default())>=21600000);
             book.catalogs.insert(agent,row);
@@ -46,16 +45,16 @@ impl Core{
     pub async fn index(&self,rows:Vec<V>){
         let mut changed=vec![];
         for record in rows{
-            let mut row=fresh(&record);let id=text(&row["id"]).to_owned();
+            let mut row=Record::from_history(&record);let id=row.view.id.clone();
             {let mut b=self.state.write().unwrap();
             if b.live.contains_key(&id){continue;}
             if let Some(old)=b.sessions.get(&id){
-                if old["updatedAt"].as_u64()>=row["updatedAt"].as_u64()&&(!old["path"].is_null()||row["path"].is_null()){continue;}
-                row["settings"]=old["settings"].clone();
-                if row["path"].is_null(){row["path"]=old["path"].clone();}
+                if old.view.updated_at>=row.view.updated_at&&(old.path.is_some()||row.path.is_none()){continue;}
+                row.view.settings=old.view.settings.clone();
+                if row.path.is_none(){row.path=old.path.clone();}
             }
             b.sessions.insert(id.clone(),row.clone());}
-            let _=self.db.put("sessions",&id,&row).await;changed.push(row);
+            let _=self.db.put("sessions",&id,&json!(row)).await;changed.push(row);
         }
         if !changed.is_empty(){self.publish(json!({"type":"patch","sessions":changed}));}
     }
@@ -90,7 +89,7 @@ impl Core{
                 if !session.can_expire(now){return true;}
                 session.invalidate();
                 release.push(slot.clone());
-                if let Some(row)=sessions.get_mut(id){*row=fresh(row);expired.push(row.clone());}
+                if let Some(row)=sessions.get_mut(id){*row=row.disconnected();expired.push(row.clone());}
                 false
             });
         }
@@ -102,7 +101,7 @@ impl Core{
         let mut b=self.state.write().unwrap();let row=b.sessions.get(id).ok_or_else(||anyhow::anyhow!("会话不存在"))?.clone();
         Ok(b.live.entry(id.into()).or_insert_with(||Arc::new(Mutex::new(Live::new(row)))).clone())
     }
-    pub fn patch(&self,row:&V){self.state.write().unwrap().sessions.insert(text(&row["id"]).into(),row.clone());self.publish(json!({"type":"patch","sessions":[row]}));}
+    pub fn patch(&self,row:&Record){self.state.write().unwrap().sessions.insert(row.view.id.clone(),row.clone());self.publish(json!({"type":"patch","sessions":[row]}));}
     pub fn catalog(&self,agent:&str)->V{self.state.read().unwrap().catalogs.get(agent).cloned().unwrap_or_else(||json!({"agent":agent,"machine":"local","models":[],"stale":true,"efforts":{}}))}
     pub fn levels(&self,agent:&str,model:&str)->V{
         items(&self.catalog(agent)["models"]).iter().find(|m|m["id"]==model).map(|m|m["reasoning"].clone()).unwrap_or(json!([]))

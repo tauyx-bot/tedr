@@ -171,7 +171,7 @@ impl Desk {
             .state
             .current
             .as_ref()
-            .is_some_and(|s| s.write_state == "checking");
+            .is_some_and(|s| s.write_state == tedr_protocol::WriteState::Checking);
         if home || capable("put") || checking {
             row = row.child(self.circle(
                 "attach-trigger",
@@ -308,7 +308,7 @@ impl Desk {
                     .state
                     .current
                     .as_ref()
-                    .is_some_and(|s| s.status != "idle" && s.status != "finished")
+                    .is_some_and(|s| s.status != tedr_protocol::SessionStatus::Idle && s.status != tedr_protocol::SessionStatus::Finished)
             {
                 send = send.child(self.circle(
                     "interrupt",
@@ -325,13 +325,13 @@ impl Desk {
                         .state
                         .current
                         .as_ref()
-                        .is_none_or(|s| s.status != "working"))
+                        .is_none_or(|s| s.status != tedr_protocol::SessionStatus::Working))
             {
                 let label = if self
                     .state
                     .current
                     .as_ref()
-                    .is_some_and(|s| s.status == "working")
+                    .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Working)
                 {
                     "排队"
                 } else {
@@ -440,7 +440,7 @@ impl Desk {
             .state
             .deliveries
             .iter()
-            .filter(|d| d.machine_id == key.0 && d.session_id == key.1 && d.delivery == "queued")
+            .filter(|d| d.machine_id == key.0 && d.session_id == key.1 && d.delivery == tedr_protocol::DeliveryState::Queued)
             .peekable();
         items.peek()?;
         let count = items.clone().count();
@@ -526,10 +526,10 @@ impl Desk {
                 .get(key)
                 .is_none_or(|msg| msg == "已排队")
         {
-            match d.delivery.as_str() {
-                "queued" => "已排队",
-                "submitted" | "confirmed" => return None,
-                "failed" => "发送失败",
+            match d.delivery {
+                tedr_protocol::DeliveryState::Queued => "已排队",
+                tedr_protocol::DeliveryState::Submitted | tedr_protocol::DeliveryState::Confirmed => return None,
+                tedr_protocol::DeliveryState::Failed => "发送失败",
                 _ => "未确认",
             }
             .to_owned()
@@ -556,7 +556,7 @@ impl Desk {
         };
         if let Some(s) = &self.state.current
             && (!online(&self.state, &key.0)
-                || !matches!(s.write_state.as_str(), "checking" | "writable"))
+                || !matches!(s.write_state, tedr_protocol::WriteState::Checking | tedr_protocol::WriteState::Writable))
         {
             let label = if !online(&self.state, &key.0) {
                 "机器离线"

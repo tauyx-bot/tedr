@@ -17,7 +17,7 @@ impl Provider {
 pub enum WriteState {#[default] Checking,Writable,Occupied,Unavailable}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize,Default)]
 #[serde(rename_all="lowercase")]
-pub enum SessionStatus {#[default] Idle,Working,Blocked,Error}
+pub enum SessionStatus {#[default] Idle,Working,Blocked,Error,Finished,Unknown}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="lowercase")]
 pub enum DeliveryState {Queued,Submitted,Confirmed,Unconfirmed,Failed}
