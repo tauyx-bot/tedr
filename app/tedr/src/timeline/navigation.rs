@@ -40,6 +40,38 @@ pub(super) struct Navigator {
 }
 
 impl Chat {
+    pub(super) fn toggle_detail(&mut self, id: &str, group: bool) {
+        if group {
+            self.data.process(id);
+        } else {
+            self.data.toggle(id);
+        }
+        if let Some(origin) = &mut self.nav.origin {
+            let (current, saved) = if group {
+                (&self.data.groups, &mut origin.groups)
+            } else {
+                (&self.data.expanded, &mut origin.expanded)
+            };
+            if current.contains(id) {
+                saved.insert(id.to_owned());
+            } else {
+                saved.remove(id);
+            }
+        }
+    }
+    pub(super) fn leave_navigation(&mut self) {
+        self.resume_live();
+        if let Some(origin) = self.nav.origin.take() {
+            self.data.groups = origin.groups;
+            self.data.expanded = origin.expanded;
+            self.data.restore_folds();
+        }
+    }
+    pub(super) fn enter_history(&mut self, older: bool) {
+        self.live = Some(self.data.latest_page());
+        self.nav.older = older;
+        self.nav.newer = true;
+    }
     pub(super) fn highlight(&self, id: &str) -> Option<SharedString> {
         self.selected_hit(id)
             .then(|| self.nav.previous.trim().to_ascii_lowercase().into())
@@ -240,7 +272,12 @@ impl Desk {
         let Some(c) = self.chat.as_mut() else { return };
         c.nav.locate = None;
         c.restore = None;
-        if direction == 0 && c.data.reveal(&id) {
+        let query = if direction == 0 && c.selected_hit(&id) {
+            c.nav.previous.clone()
+        } else {
+            String::new()
+        };
+        if direction == 0 && c.data.reveal(&id, &query) {
             c.sync_reading(&self.rich);
             cx.notify();
             return;
@@ -287,6 +324,27 @@ impl Desk {
                     c.nav.newer = newer;
                 }
                 let edge = c.data.edge_id(direction);
+                let visible_hit = c
+                    .nav
+                    .matches
+                    .get(c.nav.selected)
+                    .filter(|(_, hit, _)| {
+                        direction != 0
+                            && c.data.rows.iter().enumerate().any(|(ix, row)| {
+                                row.id.as_ref() == hit
+                                    && c.data.feed.list.bounds_for_item(ix).is_some_and(|b| {
+                                        b.intersects(&c.data.feed.list.viewport_bounds())
+                                    })
+                            })
+                    })
+                    .map(|(_, hit, _)| hit.clone());
+                if direction != 0 && c.data.exceeds_window(&entries) {
+                    if direction < 0 {
+                        c.nav.newer = true;
+                    } else {
+                        c.nav.older = true;
+                    }
+                }
                 c.data.apply(tedr_protocol::timeline::Batch {
                     entries,
                     reset: direction == 0,
@@ -297,8 +355,13 @@ impl Desk {
                     reason: None,
                 });
                 if direction == 0 {
-                    c.data.reveal(&id);
-                } else if c.data.edge_id(direction) == edge {
+                    c.data.reveal(&id, &query);
+                } else if let Some(hit) = visible_hit
+                    && !c.data.rows.iter().any(|row| row.id.as_ref() == hit)
+                {
+                    c.data.reveal(&hit, &c.nav.previous);
+                }
+                if direction != 0 && c.data.edge_id(direction) == edge {
                     if direction < 0 {
                         c.nav.older = false;
                     } else {

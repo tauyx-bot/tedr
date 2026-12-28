@@ -2,8 +2,13 @@
 use super::*;
 use tedr_protocol::timeline::Entry;
 
-pub(crate) fn message_id(counts: &mut std::collections::HashMap<String,usize>, turn: &str, kind: &str, message: &str) -> String {
-    let key = stream_key(turn,kind,message);
+pub(crate) fn message_id(
+    counts: &mut std::collections::HashMap<String, usize>,
+    turn: &str,
+    kind: &str,
+    message: &str,
+) -> String {
+    let key = stream_key(turn, kind, message);
     let index = counts.entry(key.clone()).or_default();
     let id = format!("{key}:{index}");
     *index += 1;
@@ -11,7 +16,11 @@ pub(crate) fn message_id(counts: &mut std::collections::HashMap<String,usize>, t
 }
 
 pub(crate) fn stream_key(turn: &str, kind: &str, message: &str) -> String {
-    format!("cursor:replay:{}:{turn}:{kind}:{}:{message}", turn.len(), message.len())
+    format!(
+        "cursor:replay:{}:{turn}:{kind}:{}:{message}",
+        turn.len(),
+        message.len()
+    )
 }
 
 #[derive(Default)]
@@ -57,7 +66,10 @@ impl Replay {
     }
 
     pub(super) fn config(&self) -> Option<&V> {
-        self.frames.iter().rev().map(|p| &p["update"])
+        self.frames
+            .iter()
+            .rev()
+            .map(|p| &p["update"])
             .find(|u| u["sessionUpdate"] == "config_option_update" && u["configOptions"].is_array())
             .map(|u| &u["configOptions"])
     }
@@ -107,7 +119,8 @@ impl Replay {
                     "tool_call" | "tool_call_update" | "plan" | "plan_update" | "plan_removed"
                 )
             {
-                let previous = u["toolCallId"].as_str()
+                let previous = u["toolCallId"]
+                    .as_str()
                     .and_then(|id| positions.get(&tedr_protocol::timeline::tool_row_id(owner, id)))
                     .map(|&i| &rows[i]);
                 let changes = match cursor::update(&p, previous) {
@@ -173,14 +186,23 @@ impl Replay {
             // Delayed blocks can belong to an earlier prompt without changing
             // the active prompt for subsequent untagged frames.
             let scope = prompts.get(prompt).unwrap_or(&turn);
-            input = input.filter(|&i| kind == "user" && continuation && last_group == group
-                && rows[i].turn.id == *scope && rows[i].turn.item_id.as_deref() == Some(message));
+            input = input.filter(|&i| {
+                kind == "user"
+                    && continuation
+                    && last_group == group
+                    && rows[i].turn.id == *scope
+                    && rows[i].turn.item_id.as_deref() == Some(message)
+            });
             let body = match cursor::replay_chunk(&p) {
                 events::Event::Media(mut entry) => {
                     if kind == "user" && entry.output_image() {
                         entry.blocks.clear();
                         if input.is_none() {
-                            let mut opener = Entry { kind:kind.into(), id:message_id(&mut occurrences,scope,kind,group), ..Default::default() };
+                            let mut opener = Entry {
+                                kind: kind.into(),
+                                id: message_id(&mut occurrences, scope, kind, group),
+                                ..Default::default()
+                            };
                             opener.turn.id.clone_from(scope);
                             opener.turn.item_id = Some(message.into());
                             input = Some(rows.len());
@@ -235,9 +257,15 @@ impl Replay {
             rows.push(entry);
         }
         rows.retain_mut(|row| {
-            if row.kind != "user" || row.text.is_empty() { return true; }
-            let Some(body) = cursor::visible_input(&row.text).filter(|s| !s.is_empty()) else { return false; };
-            if body.len() != row.text.len() { row.text = body.into(); }
+            if row.kind != "user" || row.text.is_empty() {
+                return true;
+            }
+            let Some(body) = cursor::visible_input(&row.text).filter(|s| !s.is_empty()) else {
+                return false;
+            };
+            if body.len() != row.text.len() {
+                row.text = body.into();
+            }
             true
         });
         for row in &mut rows {
@@ -342,8 +370,12 @@ fn replay_scopes_named_channels_and_marked_followups() {
 #[test]
 fn tool_companions_follow_path_across_reordered_snapshots() {
     use tedr_protocol::timeline::ContentBlock;
-    let mut replay = Replay { session: "s".into(), ..Default::default() };
-    let diff = |path: &str, body: &str| json!({"type":"diff","path":path,"oldText":null,"newText":body});
+    let mut replay = Replay {
+        session: "s".into(),
+        ..Default::default()
+    };
+    let diff =
+        |path: &str, body: &str| json!({"type":"diff","path":path,"oldText":null,"newText":body});
     for update in [
         json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"edit"}}),
         json!({"sessionUpdate":"tool_call","toolCallId":"c","title":"Edit","rawInput":{"path":"a"},
@@ -357,18 +389,32 @@ fn tool_companions_follow_path_across_reordered_snapshots() {
         json!({"sessionUpdate":"tool_call","toolCallId":"c","title":"stale","rawInput":{"path":"old"},"content":[diff("a","stale")]}),
         json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"in_progress","title":"stale","content":[diff("b","stale")]}),
     ] {
-        replay.frames.push(json!({"sessionId":"s","_meta":{"promptId":"p"},"update":update}));
+        replay
+            .frames
+            .push(json!({"sessionId":"s","_meta":{"promptId":"p"},"update":update}));
     }
     let rows = replay.project().unwrap();
     assert_eq!(rows.len(), 7);
-    assert!(rows[1..].iter().all(|r| r.call_id.as_deref()==Some("c") && r.turn.id=="p"));
-    assert_eq!(rows[1].status.as_deref(),Some("completed"));
-    assert_eq!(rows[1].name.as_deref(),Some("Edit"));
+    assert!(
+        rows[1..]
+            .iter()
+            .all(|r| r.call_id.as_deref() == Some("c") && r.turn.id == "p")
+    );
+    assert_eq!(rows[1].status.as_deref(), Some("completed"));
+    assert_eq!(rows[1].name.as_deref(), Some("Edit"));
     assert_eq!(rows[1].text, "Edited a.rs");
-    assert!(matches!(&rows[1].blocks[0], ContentBlock::ToolCall {input: Some(args), exit_code: Some(0), ..} if args == r#"{"path":"a"}"#));
+    assert!(
+        matches!(&rows[1].blocks[0], ContentBlock::ToolCall {input: Some(args), exit_code: Some(0), ..} if args == r#"{"path":"a"}"#)
+    );
     assert_eq!(rows[2].name.as_deref(), Some("a"));
-    assert_eq!(rows[2].text, "--- /dev/null\n+++ a\n@@ -0,0 +1,1 @@\n+final\n\\ No newline at end of file\n");
-    assert_eq!(rows[3].text, "--- /dev/null\n+++ b\n@@ -0,0 +1,1 @@\n+second\n\\ No newline at end of file\n");
+    assert_eq!(
+        rows[2].text,
+        "--- /dev/null\n+++ a\n@@ -0,0 +1,1 @@\n+final\n\\ No newline at end of file\n"
+    );
+    assert_eq!(
+        rows[3].text,
+        "--- /dev/null\n+++ b\n@@ -0,0 +1,1 @@\n+second\n\\ No newline at end of file\n"
+    );
     assert_eq!(rows[4].text, "output");
     assert!(rows[5].output_image());
     assert_eq!(rows[6].kind, "resource");
@@ -383,7 +429,9 @@ fn cancelled_tool_keeps_its_input_and_ignores_late_start() {
         json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"cancelled"}),
         json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"pending","title":"old"}),
     ] {
-        replay.frames.push(json!({"_meta":{"promptId":"p"},"update":update}));
+        replay
+            .frames
+            .push(json!({"_meta":{"promptId":"p"},"update":update}));
     }
     let rows = replay.project().unwrap();
     assert_eq!(rows[1].status.as_deref(), Some("interrupted"));
@@ -409,14 +457,18 @@ fn delayed_blocks_use_explicit_owner_without_switching_active_prompt() {
         } else {
             json!({"type":"text","text":body})
         };
-        replay.frames.push(json!({"_meta":{"promptId":prompt},"update":{
-            "sessionUpdate":kind,"messageId":message,"content":content,
-            "_meta":{"interjection":message=="follow"}
-        }}));
+        replay
+            .frames
+            .push(json!({"_meta":{"promptId":prompt},"update":{
+                "sessionUpdate":kind,"messageId":message,"content":content,
+                "_meta":{"interjection":message=="follow"}
+            }}));
     }
     let rows = replay.project().unwrap();
-    assert_eq!(rows.iter().map(|r| r.turn.id.as_str()).collect::<Vec<_>>(),
-        ["a", "b", "a", "a", "a", "a", "b"]);
+    assert_eq!(
+        rows.iter().map(|r| r.turn.id.as_str()).collect::<Vec<_>>(),
+        ["a", "b", "a", "a", "a", "a", "b"]
+    );
     assert_eq!(rows[2].text, "answer!");
     assert_eq!(rows[5].kind, "resource");
     assert_eq!(rows[6].text, "active");
@@ -426,13 +478,15 @@ fn delayed_blocks_use_explicit_owner_without_switching_active_prompt() {
 #[test]
 fn markdown_plan_is_not_a_removal() {
     let mut r = Replay::default();
-    r.begin(1,"s");
+    r.begin(1, "s");
     for update in [
         json!({"sessionUpdate":"user_message_chunk","messageId":"q","content":{"type":"text","text":"plan"}}),
         json!({"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"a","content":"# First"}}),
         json!({"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"a","content":"# Revised"}}),
     ] {
-        assert!(r.route(&json!({"method":"session/update","params":{"sessionId":"s","update":update}})));
+        assert!(
+            r.route(&json!({"method":"session/update","params":{"sessionId":"s","update":update}}))
+        );
     }
     let rows = r.project().unwrap();
     assert_eq!(rows.len(), 2);

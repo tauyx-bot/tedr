@@ -40,11 +40,26 @@ impl Desk {
                             if op == "remove" {
                                 let target = target.clone();
                                 let queue_id = id.clone();
-                                Desk::confirm_risk("撤回这条排队消息？", "撤回后，这条消息将不再发送。", "撤回消息", w, cx, move |d,_,cx| {
-                                    if current(&d.state).as_ref() == Some(&target) {
-                                        d.start_action(target, Action::Queue {queue_id, op: "remove".into()}, false, cx);
-                                    }
-                                });
+                                Desk::confirm_risk(
+                                    "撤回这条排队消息？",
+                                    "撤回后，这条消息将不再发送。",
+                                    "撤回消息",
+                                    w,
+                                    cx,
+                                    move |d, _, cx| {
+                                        if current(&d.state).as_ref() == Some(&target) {
+                                            d.start_action(
+                                                target,
+                                                Action::Queue {
+                                                    queue_id,
+                                                    op: "remove".into(),
+                                                },
+                                                false,
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                );
                                 return;
                             }
                             desk.start_action(

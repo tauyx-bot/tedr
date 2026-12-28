@@ -195,14 +195,14 @@ async fn excludes_terminal_history_and_respects_codex_writer() -> Result<()> {
         ("codex", "occupied", blocked),
     ] {
         let record = json!({"cwd":root,"agent":agent,"native":id,"cli":agent=="cursor"});
-        let mut saved=tedr_core::runtime::fresh(&record);
-        if agent=="cursor" {
-            saved["cli"]=json!(true);
-            saved["path"]=json!(root.join(".cursor/chats/bucket/id/store.db"));
-            db.upsert(key,vec![json!({"id":"old","kind":"user","text":"hidden"})]).await?;
+        let mut saved = tedr_core::runtime::fresh(&record);
+        if agent == "cursor" {
+            saved["cli"] = json!(true);
+            saved["path"] = json!(root.join(".cursor/chats/bucket/id/store.db"));
+            db.upsert(key, vec![json!({"id":"old","kind":"user","text":"hidden"})])
+                .await?;
         }
-        db.put("sessions", key, &saved)
-            .await?;
+        db.put("sessions", key, &saved).await?;
     }
     drop(db);
     let mut b = Backend::launch(root).await?;
@@ -222,10 +222,24 @@ async fn excludes_terminal_history_and_respects_codex_writer() -> Result<()> {
     );
     ensure!(entries(&b.watch(blocked, 1).await?).is_empty());
     assert_eq!(b.request("drafts", V::Null).await?[0][2], "未发送");
-    ensure!(!b.events[0]["sessions"].as_array().unwrap().iter().any(|s|s["id"]==cursor));
-    ensure!(entries(&b.watch(&cursor,2).await?).is_empty());
-    ensure!(b.call(json!({"type":"check","sessionId":cursor})).await.is_err());
-    ensure!(b.call(json!({"type":"send","sessionId":cursor,"text":"blocked"})).await.is_err());
+    ensure!(
+        !b.events[0]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == cursor)
+    );
+    ensure!(entries(&b.watch(&cursor, 2).await?).is_empty());
+    ensure!(
+        b.call(json!({"type":"check","sessionId":cursor}))
+            .await
+            .is_err()
+    );
+    ensure!(
+        b.call(json!({"type":"send","sessionId":cursor,"text":"blocked"}))
+            .await
+            .is_err()
+    );
     ensure!(Store::open(root)?.any(&cursor).await?);
     Ok(())
 }

@@ -4,14 +4,43 @@ use super::*;
 
 impl Desk {
     pub(super) fn warm_agent(&mut self, cx: &mut Context<Self>) {
-        if !self.is_home() || self.engaging() || !self.settings.loaded { return; }
-        let (Some(machine),Some(cwd),Some(provider))=(&self.state.machine,&self.state.project,self.controls.agent.provider()) else{return};
-        if !matches!(provider,"codex"|"cursor") || !self.settings.options.enabled(machine,provider) {return;}
-        let target=(machine.clone(),cwd.clone(),provider);
-        if self.controls.last_hint.as_ref().is_some_and(|(prev,t)|prev==&target && t.elapsed().as_secs()<2) {return;}
-        self.controls.last_hint=Some((target,std::time::Instant::now()));
-        let rx=tedr_protocol::control::submit(machine,None,tedr_protocol::control::Action::Warm{provider:provider.into(),cwd:cwd.clone()});
-        cx.spawn(async move |_,_| {let _=rx.await;}).detach();
+        if !self.is_home() || self.engaging() || !self.settings.loaded {
+            return;
+        }
+        let (Some(machine), Some(cwd), Some(provider)) = (
+            &self.state.machine,
+            &self.state.project,
+            self.controls.agent.provider(),
+        ) else {
+            return;
+        };
+        if !matches!(provider, "codex" | "cursor")
+            || !self.settings.options.enabled(machine, provider)
+        {
+            return;
+        }
+        let target = (machine.clone(), cwd.clone(), provider);
+        if self
+            .controls
+            .last_hint
+            .as_ref()
+            .is_some_and(|(prev, t)| prev == &target && t.elapsed().as_secs() < 2)
+        {
+            return;
+        }
+        self.controls.last_hint = Some((target, std::time::Instant::now()));
+        let rx = tedr_protocol::control::submit(
+            machine,
+            None,
+            tedr_protocol::control::Action::Warm {
+                provider: provider.into(),
+                cwd: cwd.clone(),
+            },
+        );
+        cx.spawn(async move |_, _| {
+            let _ = rx.await;
+        })
+        .detach();
     }
     pub(super) fn composer_node(
         &self,
@@ -141,7 +170,9 @@ impl Desk {
                 tedr_protocol::DeliveryState::Submitted
                 | tedr_protocol::DeliveryState::Confirmed => return None,
                 tedr_protocol::DeliveryState::Failed => match &d.error {
-                    Some(error) => return self.status_line(&format!("发送失败，内容已退回输入框：{error}")),
+                    Some(error) => {
+                        return self.status_line(&format!("发送失败，内容已退回输入框：{error}"));
+                    }
                     None => "发送失败",
                 },
                 _ => "未确认",
@@ -279,10 +310,15 @@ impl Desk {
             cx.defer(move |cx| {
                 let _ = desk.update(cx, |desk, cx| {
                     if let Some(field) = desk.input.as_ref().filter(|f| f.entity_id() == id) {
-                        let changes = cx.subscribe(field, move |d, field, _: &multiline_input::Changed, cx| {
-                            cx.notify();
-                            if !field.read(cx).text().trim().is_empty() {d.warm_agent(cx);}
-                        });
+                        let changes = cx.subscribe(
+                            field,
+                            move |d, field, _: &multiline_input::Changed, cx| {
+                                cx.notify();
+                                if !field.read(cx).text().trim().is_empty() {
+                                    d.warm_agent(cx);
+                                }
+                            },
+                        );
                         desk.controls.input_watch = Some((id, changes));
                     }
                 });
@@ -297,7 +333,11 @@ impl Desk {
         }
         let (settings, send) = self.toolbar(&key, cx);
         let card = super::sheprd_composer::ComposerParts {
-            chips: if self.engaging() && self.is_home() { None } else { self.attachment_strip(&key, cx) },
+            chips: if self.engaging() && self.is_home() {
+                None
+            } else {
+                self.attachment_strip(&key, cx)
+            },
             draft: self.composer_input(input),
             settings,
             send,

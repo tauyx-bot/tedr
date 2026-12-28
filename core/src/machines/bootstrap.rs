@@ -166,7 +166,10 @@ pub fn manage(dir: &std::path::Path, arg: &str) -> Result<()> {
     if let Some(old) = read()
         && owns(old.pid)
     {
-        if old.address.to_string() == arg && old.build == build && env::var_os("TEDR_RESTART_ONCE").is_none() {
+        if old.address.to_string() == arg
+            && old.build == build
+            && env::var_os("TEDR_RESTART_ONCE").is_none()
+        {
             println!("{}", serde_json::to_string(&old)?);
             return Ok(());
         }

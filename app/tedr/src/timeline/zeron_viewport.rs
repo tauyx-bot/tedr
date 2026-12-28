@@ -186,7 +186,9 @@ impl Default for Viewport {
 }
 impl Viewport {
     pub fn on_own_send(&self, id: EntryId) {
-        if self.own_turn.get()==Some(id) {return;}
+        if self.own_turn.get() == Some(id) {
+            return;
+        }
         self.own_turn.set(Some(id));
         self.pinned.set(true);
         self.input.set(false);
@@ -210,10 +212,15 @@ impl Viewport {
         } else {
             self.list.splice(range.clone(), count);
             if let Some(top) = anchor.and_then(|v| {
-                if v.fallback_ix < base { return None; }
+                if v.fallback_ix < base {
+                    return None;
+                }
                 let mut v = v;
                 v.fallback_ix -= base;
-                v.resolve(new).map(|mut top| { top.item_ix += base; top })
+                v.resolve(new).map(|mut top| {
+                    top.item_ix += base;
+                    top
+                })
             }) {
                 self.list.scroll_to(top);
             }
@@ -247,10 +254,12 @@ impl Viewport {
         self.pinned.set(true);
         self.input.set(false);
         self.motion.set(Motion::default());
-        self.list.scroll_to(ListOffset {
-            item_ix: self.list.item_count(),
-            offset_in_item: px(0.),
-        });
+        self.list.scroll_to_end();
+    }
+    pub(super) fn settle_history(&self) {
+        if self.following() && self.own_turn.get().is_none() && !self.list.is_scrollbar_dragging() {
+            self.list.scroll_to_end();
+        }
     }
     pub fn away(&self) -> bool {
         !self.following()

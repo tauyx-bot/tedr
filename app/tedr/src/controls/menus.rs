@@ -5,8 +5,8 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     list::ListItem,
     popover::Popover,
-    slider::{Slider,SliderEvent,SliderState},
     searchable_list::{SearchableListDelegate, SearchableVec},
+    slider::{Slider, SliderEvent, SliderState},
 };
 
 #[derive(Clone, PartialEq)]
@@ -152,7 +152,9 @@ impl Desk {
         .detach();
     }
     pub(crate) fn sync_model_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.controls.menu != Some(Menu::Effort) { self.controls.effort_slider = None; }
+        if self.controls.menu != Some(Menu::Effort) {
+            self.controls.effort_slider = None;
+        }
         if self.controls.menu != Some(Menu::Model) {
             return;
         }
@@ -217,8 +219,9 @@ impl Desk {
         trigger: Button,
         cx: &mut Context<Self>,
     ) -> Popover {
-        let matches_menu = move |current| current == Some(menu)
-            || (menu == Menu::Model && current == Some(Menu::Effort));
+        let matches_menu = move |current| {
+            current == Some(menu) || (menu == Menu::Model && current == Some(Menu::Effort))
+        };
         let open = matches_menu(self.controls.menu);
         let mut pop = Popover::new(id)
             .anchor(if self.controls.menu == Some(Menu::Effort) {
@@ -238,7 +241,11 @@ impl Desk {
             .open(open)
             .on_open_change(cx.listener(move |desk, next: &bool, w, cx| {
                 if *next {
-                    let first = if menu == Menu::Model && !desk.levels().is_empty() { Menu::Effort } else { menu };
+                    let first = if menu == Menu::Model && !desk.levels().is_empty() {
+                        Menu::Effort
+                    } else {
+                        menu
+                    };
                     desk.open_controls_menu(first, w, cx);
                 } else if matches_menu(desk.controls.menu) {
                     desk.controls.menu = None;
@@ -263,25 +270,50 @@ impl Desk {
                 .iter()
                 .position(|v| Some(v.as_str()) == self.selected_effort())
                 .unwrap_or(usize::MAX);
-            let levels=self.levels().to_vec();
-            let model=self.selected_model().map(str::to_owned);
-            let key=self.composer_key();
-            let agent=self.provider().map(str::to_owned);
-            if levels.len()>1 {
-                let initial=if self.controls.model_cursor<levels.len(){self.controls.model_cursor}else{0};
-                let slider=cx.new(|_|SliderState::new().min(0.).max((levels.len()-1) as f32).step(1.).default_value(initial as f32));
-                cx.subscribe_in(&slider,w,move |desk,source,event:&SliderEvent,w,cx| {
-                    if desk.controls.menu!=Some(Menu::Effort) || desk.controls.effort_slider.as_ref()!=Some(&source)
-                        || desk.composer_key()!=key || desk.selected_model()!=model.as_deref()
-                        || desk.provider()!=agent.as_deref() || desk.levels()!=levels.as_slice(){return;}
-                    let (SliderEvent::Change(value)|SliderEvent::Release(value))=event;
-                    let index=value.end().round() as usize;
-                    let Some(level)=levels.get(index) else {return};
-                    desk.controls.model_cursor=index;
-                    if matches!(event,SliderEvent::Release(_)) {desk.set_option("set_thinking",level.clone(),w,cx);}
-                    cx.notify();
-                }).detach();
-                self.controls.effort_slider=Some(slider);
+            let levels = self.levels().to_vec();
+            let model = self.selected_model().map(str::to_owned);
+            let key = self.composer_key();
+            let agent = self.provider().map(str::to_owned);
+            if levels.len() > 1 {
+                let initial = if self.controls.model_cursor < levels.len() {
+                    self.controls.model_cursor
+                } else {
+                    0
+                };
+                let slider = cx.new(|_| {
+                    SliderState::new()
+                        .min(0.)
+                        .max((levels.len() - 1) as f32)
+                        .step(1.)
+                        .default_value(initial as f32)
+                });
+                cx.subscribe_in(
+                    &slider,
+                    w,
+                    move |desk, source, event: &SliderEvent, w, cx| {
+                        if desk.controls.menu != Some(Menu::Effort)
+                            || desk.controls.effort_slider.as_ref() != Some(&source)
+                            || desk.composer_key() != key
+                            || desk.selected_model() != model.as_deref()
+                            || desk.provider() != agent.as_deref()
+                            || desk.levels() != levels.as_slice()
+                        {
+                            return;
+                        }
+                        let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                        let index = value.end().round() as usize;
+                        let Some(level) = levels.get(index) else {
+                            return;
+                        };
+                        desk.controls.model_cursor = index;
+                        if matches!(event, SliderEvent::Release(_)) {
+                            desk.set_option("set_thinking", level.clone(), w, cx);
+                        }
+                        cx.notify();
+                    },
+                )
+                .detach();
+                self.controls.effort_slider = Some(slider);
             }
         }
         if menu == Menu::Model {
@@ -386,7 +418,9 @@ impl Desk {
                     ("agent-pi", Agent::Pi),
                     ("agent-cursor", Agent::Cursor),
                 ] {
-                    if !self.agent_enabled(agent.provider().unwrap_or_default()){continue;}
+                    if !self.agent_enabled(agent.provider().unwrap_or_default()) {
+                        continue;
+                    }
                     panel = panel.child(self.option(
                         id,
                         agent.label(),
@@ -401,39 +435,97 @@ impl Desk {
                 let cursor = self.controls.model_cursor;
                 let label = levels.get(cursor).map_or("选择强度", |v| effort_label(v));
                 let model = self.model_label(self.selected_model().unwrap_or("选择模型"));
-                let link = div().id("choose-model").flex().items_center().justify_center().gap_1()
-                    .cursor_pointer().text_color(rgb(p.muted)).text_size(px(13.))
+                let link = div()
+                    .id("choose-model")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_color(rgb(p.muted))
+                    .text_size(px(13.))
                     .hover(|s| s.text_color(rgb(p.text)))
                     .child(div().max_w(px(218.)).truncate().child(model.clone()))
                     .child(Icon::new(Glyph::ChevronRight).size(px(14.)))
-                    .on_click(cx.listener(|desk, _, w, cx| desk.open_controls_menu(Menu::Model, w, cx)));
-                panel = panel.w(px(256.)).p_2().gap_2()
-                    .child(div().text_center().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(0x2879ed)).child(label.to_owned()))
+                    .on_click(
+                        cx.listener(|desk, _, w, cx| desk.open_controls_menu(Menu::Model, w, cx)),
+                    );
+                panel = panel
+                    .w(px(256.))
+                    .p_2()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_center()
+                            .truncate()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x2879ed))
+                            .child(label.to_owned()),
+                    )
                     .child(self.composer_node(link, "choose-model", "button", &model, false));
-                if let Some(slider)=&self.controls.effort_slider && levels.len()>1 {
-                    let track=Slider::new(slider).horizontal().accessibility_label("思考强度")
-                        .bg(rgb(0x7293d8)).text_color(rgb(0xffffff));
-                    let rail=div().flex().items_center().h(px(26.)).w_full().child(track);
-                    #[cfg(feature="automation")]
-                    let rail=if let Some(layout)=self.layout.clone(){
-                        let stops=levels.to_vec();
-                        rail.on_children_prepainted(move |bounds,w,_|{
-                            if let Some(b)=bounds.first(){
-                                for (i,level) in stops.iter().enumerate(){
-                                    let x=(b.size.width-px(4.))*(i as f32/(stops.len()-1) as f32);
-                                    let stop=Bounds::new(point(b.origin.x+x,b.origin.y),size(px(4.),b.size.height));
-                                    layout.record(&format!("effort:{i}"),"slider",level,cursor==i,false,stop,w);
+                if let Some(slider) = &self.controls.effort_slider
+                    && levels.len() > 1
+                {
+                    let track = Slider::new(slider)
+                        .horizontal()
+                        .accessibility_label("思考强度")
+                        .bg(rgb(0x7293d8))
+                        .text_color(rgb(0xffffff));
+                    let rail = div().flex().items_center().h(px(26.)).w_full().child(track);
+                    #[cfg(feature = "automation")]
+                    let rail = if let Some(layout) = self.layout.clone() {
+                        let stops = levels.to_vec();
+                        rail.on_children_prepainted(move |bounds, w, _| {
+                            if let Some(b) = bounds.first() {
+                                for (i, level) in stops.iter().enumerate() {
+                                    let x = (b.size.width - px(4.))
+                                        * (i as f32 / (stops.len() - 1) as f32);
+                                    let stop = Bounds::new(
+                                        point(b.origin.x + x, b.origin.y),
+                                        size(px(4.), b.size.height),
+                                    );
+                                    layout.record(
+                                        &format!("effort:{i}"),
+                                        "slider",
+                                        level,
+                                        cursor == i,
+                                        false,
+                                        stop,
+                                        w,
+                                    );
                                 }
                             }
                         })
-                    }else{rail};
-                    let position=if cursor<levels.len(){format!("{} / {}",cursor+1,levels.len())}else{format!("{} 档",levels.len())};
-                    panel=panel.child(div().px_2().child(rail))
-                        .child(div().flex().justify_between().text_color(rgb(p.muted)).text_size(px(12.)).px_2()
-                            .child(div().truncate().max_w(px(82.)).child(effort_label(&levels[0]).to_owned()))
+                    } else {
+                        rail
+                    };
+                    let position = if cursor < levels.len() {
+                        format!("{} / {}", cursor + 1, levels.len())
+                    } else {
+                        format!("{} 档", levels.len())
+                    };
+                    panel = panel.child(div().px_2().child(rail)).child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .text_color(rgb(p.muted))
+                            .text_size(px(12.))
+                            .px_2()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .max_w(px(82.))
+                                    .child(effort_label(&levels[0]).to_owned()),
+                            )
                             .child(position)
-                            .child(div().truncate().max_w(px(82.)).child(effort_label(&levels[levels.len()-1]).to_owned())));
+                            .child(
+                                div()
+                                    .truncate()
+                                    .max_w(px(82.))
+                                    .child(effort_label(&levels[levels.len() - 1]).to_owned()),
+                            ),
+                    );
                 }
             }
             Menu::Tools => {
@@ -611,9 +703,14 @@ impl Desk {
         if self.controls.menu == Some(Menu::Effort) {
             let i = self.controls.model_cursor;
             match e.keystroke.key.as_str() {
-                "up" | "left" => self.controls.model_cursor = i.saturating_sub(1).min(self.levels().len().saturating_sub(1)),
+                "up" | "left" => {
+                    self.controls.model_cursor = i
+                        .saturating_sub(1)
+                        .min(self.levels().len().saturating_sub(1))
+                }
                 "down" | "right" => {
-                    self.controls.model_cursor = i.wrapping_add(1).min(self.levels().len().saturating_sub(1))
+                    self.controls.model_cursor =
+                        i.wrapping_add(1).min(self.levels().len().saturating_sub(1))
                 }
                 "enter" => {
                     if let Some(value) = self.levels().get(i).cloned() {
@@ -628,9 +725,11 @@ impl Desk {
                 }
                 _ => return false,
             }
-            if let Some(slider)=self.controls.effort_slider.as_ref() && self.controls.menu==Some(Menu::Effort) {
-                let value=self.controls.model_cursor as f32;
-                slider.update(cx,|state,cx|state.set_value(value,w,cx));
+            if let Some(slider) = self.controls.effort_slider.as_ref()
+                && self.controls.menu == Some(Menu::Effort)
+            {
+                let value = self.controls.model_cursor as f32;
+                slider.update(cx, |state, cx| state.set_value(value, w, cx));
             }
             cx.stop_propagation();
             w.prevent_default();

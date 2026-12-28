@@ -124,19 +124,27 @@ impl Desk {
     }
     pub(super) fn disclosure(&self, r: &Row, cx: &Context<Self>) -> Div {
         let p = self.p;
-        let summary = matches!(r.kind.as_ref(),"process"|"tools");
+        let summary = matches!(r.kind.as_ref(), "process" | "tools");
         let diff = r.kind.as_ref() == "diff";
         let plan = matches!(r.kind.as_ref(), "user" | "plan");
-        let failure = r.kind.as_ref()=="error";
+        let failure = r.kind.as_ref() == "error";
         use tedr_protocol::timeline::ToolClass;
         let (symbol, label) = match ToolClass::of(&r.title) {
-            _ if failure => (IconName::FileText, if r.expanded {"收起详情"} else {"查看详情"}.into()),
+            _ if failure => (
+                IconName::FileText,
+                if r.expanded {
+                    "收起详情"
+                } else {
+                    "查看详情"
+                }
+                .into(),
+            ),
             _ if plan && r.expanded => (IconName::FileText, "收起计划".into()),
             _ if plan => (IconName::FileText, r.title.to_string()),
             _ if summary => (IconName::Terminal, r.title.to_string()),
-            _ if r.kind.as_ref()=="compaction" => (IconName::FileText, r.title.to_string()),
+            _ if r.kind.as_ref() == "compaction" => (IconName::FileText, r.title.to_string()),
             _ if diff => (IconName::Pencil, "修改了文件".into()),
-            _ if r.kind.as_ref()=="thinking" => (IconName::Sparkles, r.title.to_string()),
+            _ if r.kind.as_ref() == "thinking" => (IconName::Sparkles, r.title.to_string()),
             ToolClass::SubAgent => (IconName::Terminal, "子任务".into()),
             ToolClass::Read => (IconName::FileText, "读取了文件".into()),
             ToolClass::Edit => (IconName::Pencil, "修改了文件".into()),
@@ -147,17 +155,18 @@ impl Desk {
             ToolClass::Other(_) => (IconName::Wrench, r.title.to_string()),
         };
         let target = r.id.clone();
-        let item =
-            div().id(("disclosure",r.key.0)).cursor_pointer().flex().items_center().min_h(px(26.)).on_click(cx.listener(move |d, _, _, cx| {
+        let item = div()
+            .id(("disclosure", r.key.0))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .min_h(px(26.))
+            .on_click(cx.listener(move |d, _, _, cx| {
                 if let Some(chat) = &mut d.chat {
                     let list = chat.data.feed.list.clone();
                     let top = list.logical_scroll_top();
                     chat.data.feed.hold();
-                    if summary {
-                        chat.data.process(&target)
-                    } else {
-                        chat.data.toggle(&target)
-                    }
+                    chat.toggle_detail(&target, summary);
                     chat.sync_reading(&d.rich);
                     list.scroll_to(top);
                     cx.notify();
@@ -165,15 +174,18 @@ impl Desk {
             }));
         let mut head = div()
             .flex()
-            .when(!summary,|v|v.w_full())
+            .when(!summary, |v| v.w_full())
             .min_w_0()
             .items_center()
             .gap_1()
-            .hover(|v|v.text_color(rgb(p.text)))
+            .hover(|v| v.text_color(rgb(p.text)))
             .text_size(px(13.))
             .line_height(px(20.))
             .text_color(rgb(p.muted))
-            .children((r.kind.as_ref()!="process" && r.kind.as_ref()!="thinking").then(||icon(symbol,13.)))
+            .children(
+                (r.kind.as_ref() != "process" && r.kind.as_ref() != "thinking")
+                    .then(|| icon(symbol, 13.)),
+            )
             .child(
                 div()
                     .when(!plan, |v| v.flex_none())
@@ -181,7 +193,7 @@ impl Desk {
                     .when(r.failed && !summary, |v| v.text_color(rgb(0xba3434)))
                     .child(label.clone()),
             );
-        if !summary && !plan && !failure && !matches!(r.kind.as_ref(),"thinking"|"compaction") {
+        if !summary && !plan && !failure && !matches!(r.kind.as_ref(), "thinking" | "compaction") {
             let preview = match &self.chat {
                 Some(chat) if r.kind.as_ref() == "tool" => chat.data.preview(r),
                 _ => r.body.as_ref(),
@@ -204,10 +216,21 @@ impl Desk {
                 head = head.child(div().text_color(rgb(0xba3434)).child("失败"));
             }
         }
-        head=head.child(icon(if r.expanded {IconName::ChevronDown}else{IconName::ChevronRight}, 13.));
+        head = head.child(icon(
+            if r.expanded {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            },
+            13.,
+        ));
         self.tagged(
             item.child(head),
-            format!("{}:{}", if summary { r.kind.as_ref() } else { "toggle" }, r.id),
+            format!(
+                "{}:{}",
+                if summary { r.kind.as_ref() } else { "toggle" },
+                r.id
+            ),
             "button",
             label.into(),
             r.expanded,

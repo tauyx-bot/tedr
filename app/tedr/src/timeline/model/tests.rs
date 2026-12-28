@@ -1,48 +1,132 @@
 use super::*;
 
 #[test]
-fn pending_send_is_reconciled_by_id_only(){
-    let mut t=Transcript::default();
-    t.apply(batch("previous"));
-    t.pending_send("failed",Some(&"question".into()));
-    assert_eq!(t.rows.len(),2);
-    t.pending_send("failed",None);
-    assert_eq!(t.rows.len(),1);
-    t.pending_send("accepted",Some(&"question".into()));
-    let mut b=batch("question");
-    b.entries[0].id="accepted".into();
-    b.entries[0].kind="user".into();
+fn interrupted_notice_is_not_a_search_result() {
+    let mut t = Transcript::default();
+    let mut b = batch("target");
+    b.entries[0].turn.id = "interrupted".into();
+    b.entries[0].turn.phase = tedr_protocol::timeline::MessagePhase::Commentary;
+    b.entries[0].turn.status = Some(tedr_protocol::timeline::TurnStatus::Interrupted);
+    let mut tool = b.entries[0].clone();
+    tool.kind = "tool".into();
+    tool.id = "tool".into();
+    tool.text = "run".into();
+    b.entries.push(tool);
     t.apply(b);
-    t.pending_send("accepted",None);
-    assert_eq!(t.rows.len(),2);
+    assert!(t.reveal("same", "target"));
+    assert_eq!(
+        t.rows[t.feed.list.logical_scroll_top().item_ix]
+            .body
+            .as_ref(),
+        "target"
+    );
+    let mut later = batch("final");
+    later.entries[0].turn.id = "interrupted".into();
+    later.entries[0].id = "last".into();
+    t.apply(later);
+    assert!(t.reveal("same", "target"));
+    assert_eq!(
+        t.rows[t.feed.list.logical_scroll_top().item_ix]
+            .body
+            .as_ref(),
+        "target"
+    );
+}
+
+#[test]
+fn full_history_window_keeps_the_requested_edge() {
+    let mut t = Transcript::default();
+    let mut b = batch("");
+    b.entries = (1..=MAX_ENTRIES)
+        .map(|i| Entry {
+            id: i.to_string(),
+            kind: "user".into(),
+            text: "a".into(),
+            ..Default::default()
+        })
+        .collect();
+    t.apply(b);
+    let mut older = batch("earlier");
+    older.prepend = true;
+    older.has_more = Some(true);
+    t.apply(older);
+    assert_eq!(t.edge_id(-1).as_deref(), Some("same"));
+    assert!(t.has_more);
+    assert_eq!(t.messages.len(), MAX_ENTRIES);
+    let mut newer = batch("latest");
+    newer.entries[0].id = MAX_ENTRIES.to_string();
+    t.apply(newer);
+    assert_eq!(t.edge_id(1), Some(MAX_ENTRIES.to_string()));
+    assert_eq!(t.edge_id(-1).as_deref(), Some("1"));
+}
+
+#[test]
+fn search_reveals_the_matching_block() {
+    let mut t = Transcript::default();
+    t.apply(batch(&format!(
+        "{}target phrase",
+        "line text\n\n".repeat(950)
+    )));
+    assert!(t.rows.len() > 1);
+    assert!(t.reveal("same", "TARGET PHRASE"));
+    let ix = t.feed.list.logical_scroll_top().item_ix;
+    assert!(t.rows[ix].body.contains("target phrase"));
+}
+
+#[test]
+fn pending_send_is_reconciled_by_id_only() {
+    let mut t = Transcript::default();
+    t.apply(batch("previous"));
+    t.pending_send("failed", Some(&"question".into()));
+    assert_eq!(t.rows.len(), 2);
+    t.pending_send("failed", None);
+    assert_eq!(t.rows.len(), 1);
+    t.pending_send("accepted", Some(&"question".into()));
+    let mut b = batch("question");
+    b.entries[0].id = "accepted".into();
+    b.entries[0].kind = "user".into();
+    t.apply(b);
+    t.pending_send("accepted", None);
+    assert_eq!(t.rows.len(), 2);
     assert!(t.sending.is_none());
 }
 
 #[test]
 #[ignore = "release timing fixture"]
 fn stream_cost() {
-    for turns in [2,10,100,1000] {
+    for turns in [2, 10, 100, 1000] {
         let mut data = Transcript::default();
         let mut b = batch("");
         b.entries.clear();
         for i in 0..turns {
             for kind in ["user", "assistant"] {
-                b.entries.push(Entry { id:format!("{kind}-{i}"), kind:kind.into(), text:"a".into(), ..Default::default() });
+                b.entries.push(Entry {
+                    id: format!("{kind}-{i}"),
+                    kind: kind.into(),
+                    text: "a".into(),
+                    ..Default::default()
+                });
             }
         }
         data.apply(b);
         let start = std::time::Instant::now();
         for i in 1..=100 {
             let mut delta = batch("b");
-            delta.entries[0].id = format!("assistant-{}",turns-1);
+            delta.entries[0].id = format!("assistant-{}", turns - 1);
             delta.entries[0].offset = Some(i);
             data.apply(delta);
         }
-        eprintln!("{turns} turns, 100 deltas: {:?}",start.elapsed());
-        assert_eq!(data.rows.last().unwrap().body.len(),101);
-        let before:Vec<_> = data.rows.iter().map(|r|(r.key,r.revision)).collect();
+        eprintln!("{turns} turns, 100 deltas: {:?}", start.elapsed());
+        assert_eq!(data.rows.last().unwrap().body.len(), 101);
+        let before: Vec<_> = data.rows.iter().map(|r| (r.key, r.revision)).collect();
         data.prepare(true);
-        assert_eq!(before,data.rows.iter().map(|r|(r.key,r.revision)).collect::<Vec<_>>());
+        assert_eq!(
+            before,
+            data.rows
+                .iter()
+                .map(|r| (r.key, r.revision))
+                .collect::<Vec<_>>()
+        );
     }
 }
 
@@ -65,13 +149,13 @@ fn pending_prompt_survives_empty_window_and_is_reconciled_once() {
 }
 
 #[test]
-fn unsupported_frame_is_never_a_selection_source(){
-    let mut b=batch("PRIVATE_FRAME");
-    b.entries[0].kind="unknown".into();
-    let mut transcript=Transcript::default();
+fn unsupported_frame_is_never_a_selection_source() {
+    let mut b = batch("PRIVATE_FRAME");
+    b.entries[0].kind = "unknown".into();
+    let mut transcript = Transcript::default();
     transcript.apply(b);
-    assert_eq!(transcript.text(&transcript.rows[0]),"暂不支持此消息类型");
-    assert_eq!(transcript.rows[0].body.as_ref(),"暂不支持此消息类型");
+    assert_eq!(transcript.text(&transcript.rows[0]), "暂不支持此消息类型");
+    assert_eq!(transcript.rows[0].body.as_ref(), "暂不支持此消息类型");
 }
 #[test]
 fn compaction_summary_folds_and_transient_activity_clears() {
@@ -100,83 +184,169 @@ fn compaction_summary_folds_and_transient_activity_clears() {
 
 #[test]
 fn failure_details_are_virtualized_only_after_disclosure() {
-    let full=format!("编译失败\n{}结束", "诊断行\n".repeat(900));
-    let mut b=batch(&full);
-    b.entries[0].kind="error".into();
-    let mut t=Transcript::default();
+    let full = format!("编译失败\n{}结束", "诊断行\n".repeat(900));
+    let mut b = batch(&full);
+    b.entries[0].kind = "error".into();
+    let mut t = Transcript::default();
     t.apply(b);
-    assert_eq!(t.rows.len(),1);
+    assert_eq!(t.rows.len(), 1);
     assert!(t.rows[0].collapsed());
-    assert_eq!(t.rows[0].title.as_ref(),"编译失败");
-    let id=t.rows[0].id.clone();
-    let key=t.rows[0].key;
+    assert_eq!(t.rows[0].title.as_ref(), "编译失败");
+    let id = t.rows[0].id.clone();
+    let key = t.rows[0].key;
     t.toggle(&id);
-    assert!(t.rows.len()>1);
-    assert_eq!(t.text(&t.rows[0]),full);
-    let details=t.rows.iter().map(|r|r.body.as_ref()).collect::<String>();
-    assert_eq!(format!("{}\n{details}",t.rows[0].title),full);
+    assert!(t.rows.len() > 1);
+    assert_eq!(t.text(&t.rows[0]), full);
+    let details = t.rows.iter().map(|r| r.body.as_ref()).collect::<String>();
+    assert_eq!(format!("{}\n{details}", t.rows[0].title), full);
     t.toggle(&id);
-    assert_eq!(t.rows.len(),1);
-    assert_eq!(t.rows[0].key,key);
+    assert_eq!(t.rows.len(), 1);
+    assert_eq!(t.rows[0].key, key);
 }
 
 #[test]
-fn visible_commentary_is_copyable(){
-    let mut b=batch("用户追加前的答复");
-    b.entries[0].turn.phase=tedr_protocol::timeline::MessagePhase::Commentary;
-    let mut transcript=Transcript::default();
+fn visible_commentary_is_copyable() {
+    let mut b = batch("用户追加前的答复");
+    b.entries[0].turn.phase = tedr_protocol::timeline::MessagePhase::Commentary;
+    let mut transcript = Transcript::default();
     transcript.apply(b);
-    assert_eq!(transcript.answer(transcript.rows.last().unwrap().answer.as_deref().unwrap()),"用户追加前的答复");
+    assert_eq!(
+        transcript.answer(transcript.rows.last().unwrap().answer.as_deref().unwrap()),
+        "用户追加前的答复"
+    );
 }
 #[test]
 fn interleaved_answer_copies_only_its_own_parts() {
     let mut b = batch("");
-    b.entries = [("a", "user"), ("a", "assistant"), ("b", "user"), ("b", "assistant"),
-        ("a", "assistant")].iter().enumerate().map(|(i,&(turn,kind))| {
-        let mut row = Entry { id:format!("r{i}"), kind:kind.into(), text:format!("part{i}"), ..Default::default() };
+    b.entries = [
+        ("a", "user"),
+        ("a", "assistant"),
+        ("b", "user"),
+        ("b", "assistant"),
+        ("a", "assistant"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, &(turn, kind))| {
+        let mut row = Entry {
+            id: format!("r{i}"),
+            kind: kind.into(),
+            text: format!("part{i}"),
+            ..Default::default()
+        };
         row.turn.id = turn.into();
         row
-    }).collect();
+    })
+    .collect();
     let mut t = Transcript::default();
     t.apply(b);
-    let answers = t.rows.iter().filter_map(|r| r.answer.as_deref().map(|a| t.answer(a))).collect::<Vec<_>>();
+    let answers = t
+        .rows
+        .iter()
+        .filter_map(|r| r.answer.as_deref().map(|a| t.answer(a)))
+        .collect::<Vec<_>>();
     assert_eq!(answers, ["part3", "part1\n\npart4"]);
 }
 #[test]
 fn late_activity_keeps_one_disclosure_and_its_own_prompt() {
     let mut b = batch("");
-    b.entries = [("a", "user"), ("a", "tool"), ("b", "user"), ("b", "assistant"),
-        ("a", "tool"), ("a", "assistant")].iter().enumerate().map(|(i,&(turn,kind))| {
-        let mut row = Entry { id:format!("r{i}"), kind:kind.into(), text:format!("words{i}"), ..Default::default() };
+    b.entries = [
+        ("a", "user"),
+        ("a", "tool"),
+        ("b", "user"),
+        ("b", "assistant"),
+        ("a", "tool"),
+        ("a", "assistant"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, &(turn, kind))| {
+        let mut row = Entry {
+            id: format!("r{i}"),
+            kind: kind.into(),
+            text: format!("words{i}"),
+            ..Default::default()
+        };
         row.turn.id = turn.into();
         row
-    }).collect();
-    let mut t=Transcript::default();
+    })
+    .collect();
+    let mut t = Transcript::default();
     t.apply(b);
-    assert_eq!(t.rows.iter().filter(|r| r.kind.as_ref()=="process").count(),1);
-    let last=t.rows.last().unwrap();
-    assert_eq!(last.prompt,Some(0));
+    assert_eq!(
+        t.rows
+            .iter()
+            .filter(|r| r.kind.as_ref() == "process")
+            .count(),
+        1
+    );
+    let last = t.rows.last().unwrap();
+    assert_eq!(last.prompt, Some(0));
     assert_eq!(t.prompt_id(last.prompt.unwrap()), t.rows[0].id.as_ref());
-    assert_eq!(t.text(last),last.body.as_ref());
-    assert_eq!(t.answer(last.answer.as_deref().unwrap()),"words5");
+    assert_eq!(t.text(last), last.body.as_ref());
+    assert_eq!(t.answer(last.answer.as_deref().unwrap()), "words5");
     t.process("turn:a");
-    assert_eq!(t.rows.iter().filter(|r| r.kind.as_ref()=="tools").count(),2);
-    assert_eq!(t.rows.iter().filter(|r| r.kind.as_ref()=="assistant").map(|r|r.message).collect::<Vec<_>>(),[3,5]);
+    assert_eq!(
+        t.rows.iter().filter(|r| r.kind.as_ref() == "tools").count(),
+        2
+    );
+    assert_eq!(
+        t.rows
+            .iter()
+            .filter(|r| r.kind.as_ref() == "assistant")
+            .map(|r| r.message)
+            .collect::<Vec<_>>(),
+        [3, 5]
+    );
 }
 #[test]
 fn steer_keeps_previous_and_first_split_reply() {
-    let mut b=batch("");
-    let seed=b.entries.pop().unwrap();
-    for (i,kind) in ["user","assistant","tool","user","image","tool","assistant","thinking","assistant","tool","assistant","tool","assistant"].iter().enumerate() {
-        let mut e=Entry{id:format!("r{i}"),kind:kind.to_string(),text:format!("part{i}"),..seed.clone()};
-        e.turn.id="opener".into();
-        if i==1 {e.turn.phase=tedr_protocol::timeline::MessagePhase::Commentary;}
+    let mut b = batch("");
+    let seed = b.entries.pop().unwrap();
+    for (i, kind) in [
+        "user",
+        "assistant",
+        "tool",
+        "user",
+        "image",
+        "tool",
+        "assistant",
+        "thinking",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut e = Entry {
+            id: format!("r{i}"),
+            kind: kind.to_string(),
+            text: format!("part{i}"),
+            ..seed.clone()
+        };
+        e.turn.id = "opener".into();
+        if i == 1 {
+            e.turn.phase = tedr_protocol::timeline::MessagePhase::Commentary;
+        }
         b.entries.push(e);
     }
-    let mut t=Transcript::default();
+    let mut t = Transcript::default();
     t.apply(b);
-    assert_eq!(t.rows.iter().filter(|r|r.kind.as_ref()!="process").map(|r|r.message).collect::<Vec<_>>(),[0,1,4,3,6,8,12]);
-    assert_eq!(t.answer(t.rows.last().unwrap().answer.as_deref().unwrap()),"part12");
+    assert_eq!(
+        t.rows
+            .iter()
+            .filter(|r| r.kind.as_ref() != "process")
+            .map(|r| r.message)
+            .collect::<Vec<_>>(),
+        [0, 1, 4, 3, 6, 8, 12]
+    );
+    assert_eq!(
+        t.answer(t.rows.last().unwrap().answer.as_deref().unwrap()),
+        "part12"
+    );
 }
 
 #[test]
@@ -195,42 +365,113 @@ fn implementation_prompt_folds_without_replacing_original() {
 }
 
 #[test]
-fn whole_turn_is_one_disclosure_after_pagination_and_settle(){
-    use tedr_protocol::timeline::{MessagePhase,TurnStatus};
-    let mut b=batch("");let template=b.entries.pop().unwrap();
-    for (n,k) in ["user","assistant","tool","assistant","tool","assistant","assistant"].iter().enumerate(){
-        let mut e=template.clone();e.id=format!("id-{n}");e.kind=k.to_string();e.text=format!("text-{n}");e.turn.id="native".into();
-        e.turn.phase=match n{1|3=>MessagePhase::Commentary,5|6=>MessagePhase::FinalAnswer,_=>MessagePhase::Unknown};
-        if n==0{e.turn.status=Some(TurnStatus::Running);}
-        if n==2{e.status=Some("failed".into());}
+fn whole_turn_is_one_disclosure_after_pagination_and_settle() {
+    use tedr_protocol::timeline::{MessagePhase, TurnStatus};
+    let mut b = batch("");
+    let template = b.entries.pop().unwrap();
+    for (n, k) in [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+        "assistant",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut e = template.clone();
+        e.id = format!("id-{n}");
+        e.kind = k.to_string();
+        e.text = format!("text-{n}");
+        e.turn.id = "native".into();
+        e.turn.phase = match n {
+            1 | 3 => MessagePhase::Commentary,
+            5 | 6 => MessagePhase::FinalAnswer,
+            _ => MessagePhase::Unknown,
+        };
+        if n == 0 {
+            e.turn.status = Some(TurnStatus::Running);
+        }
+        if n == 2 {
+            e.status = Some("failed".into());
+        }
         b.entries.push(e);
     }
-    let mut t=Transcript::default();let mut earlier=batch("");earlier.entries=b.entries.drain(..3).collect();earlier.prepend=true;
-    t.apply(b);let last=t.rows.last().unwrap().key;t.apply(earlier);
-    assert_eq!(t.rows.iter().filter(|r|r.kind.as_ref()=="tools").count(),2);
-    let mut finished=batch("");let mut opener=t.messages[0].entry.clone();opener.turn.status=Some(TurnStatus::Completed);opener.turn.duration_ms=Some(86000);finished.entries=vec![opener];t.apply(finished);
-    assert_eq!(t.rows.len(),4);assert_eq!(t.rows[1].title.as_ref(),"用时 1分钟26秒");
-    assert_eq!(t.answer(t.rows.last().unwrap().answer.as_deref().unwrap()),"text-5\n\ntext-6");
-    t.process("turn:native");assert_eq!(t.rows.last().unwrap().key,last);
-    assert_eq!(t.rows.iter().filter(|r|r.answer.is_some()).count(),1);
-    assert!(!t.rows.iter().any(|r|r.kind.as_ref()=="tool"));
+    let mut t = Transcript::default();
+    let mut earlier = batch("");
+    earlier.entries = b.entries.drain(..3).collect();
+    earlier.prepend = true;
+    t.apply(b);
+    let last = t.rows.last().unwrap().key;
+    t.apply(earlier);
+    assert_eq!(
+        t.rows.iter().filter(|r| r.kind.as_ref() == "tools").count(),
+        2
+    );
+    let mut finished = batch("");
+    let mut opener = t.messages[0].entry.clone();
+    opener.turn.status = Some(TurnStatus::Completed);
+    opener.turn.duration_ms = Some(86000);
+    finished.entries = vec![opener];
+    t.apply(finished);
+    assert_eq!(t.rows.len(), 4);
+    assert_eq!(t.rows[1].title.as_ref(), "用时 1分钟26秒");
+    assert_eq!(
+        t.answer(t.rows.last().unwrap().answer.as_deref().unwrap()),
+        "text-5\n\ntext-6"
+    );
+    t.process("turn:native");
+    assert_eq!(t.rows.last().unwrap().key, last);
+    assert_eq!(t.rows.iter().filter(|r| r.answer.is_some()).count(), 1);
+    assert!(!t.rows.iter().any(|r| r.kind.as_ref() == "tool"));
 }
 
 #[test]
 fn process_never_overtakes_an_answer_or_new_prompt() {
-    let mut b=batch("");
-    let seed=b.entries.pop().unwrap();
-    for (i,k) in ["user","assistant","tool","approval","thinking","assistant","user","user","assistant"].into_iter().enumerate(){
-        b.entries.push(Entry{id:format!("row-{i}"),kind:k.into(),text:format!("message {i}"),..seed.clone()});
+    let mut b = batch("");
+    let seed = b.entries.pop().unwrap();
+    for (i, k) in [
+        "user",
+        "assistant",
+        "tool",
+        "approval",
+        "thinking",
+        "assistant",
+        "user",
+        "user",
+        "assistant",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        b.entries.push(Entry {
+            id: format!("row-{i}"),
+            kind: k.into(),
+            text: format!("message {i}"),
+            ..seed.clone()
+        });
     }
-    let mut t=Transcript::default();
+    let mut t = Transcript::default();
     t.apply(b);
-    assert_eq!(t.rows.iter().filter(|r|r.kind.as_ref()=="process").count(),1);
-    assert!(t.rows.iter().any(|r|r.kind.as_ref()=="approval"));
+    assert_eq!(
+        t.rows
+            .iter()
+            .filter(|r| r.kind.as_ref() == "process")
+            .count(),
+        1
+    );
+    assert!(t.rows.iter().any(|r| r.kind.as_ref() == "approval"));
     t.process("turn:row-0");
-    let visible=t.rows.iter().filter(|r|!matches!(r.kind.as_ref(),"process"|"process-end")).map(|r|r.message).collect::<Vec<_>>();
-    assert_eq!(visible,(0..9).collect::<Vec<_>>());
-    assert_eq!(t.rows.last().unwrap().prompt,Some(7));
+    let visible = t
+        .rows
+        .iter()
+        .filter(|r| !matches!(r.kind.as_ref(), "process" | "process-end"))
+        .map(|r| r.message)
+        .collect::<Vec<_>>();
+    assert_eq!(visible, (0..9).collect::<Vec<_>>());
+    assert_eq!(t.rows.last().unwrap().prompt, Some(7));
 }
 
 #[test]
@@ -262,14 +503,16 @@ fn tool_status_patch_never_appends_an_unloaded_tool() {
     tool.turn.id = "a".into();
     t.apply(page);
     let mut patch = batch("");
-    patch.entries = ["older", "loaded"].map(|id| {
-        let mut e = batch("").entries.pop().unwrap();
-        e.kind = "toolUpdate".into();
-        e.id = id.into();
-        e.turn.id = "a".into();
-        e.status = Some("failed".into());
-        e
-    }).into();
+    patch.entries = ["older", "loaded"]
+        .map(|id| {
+            let mut e = batch("").entries.pop().unwrap();
+            e.kind = "toolUpdate".into();
+            e.id = id.into();
+            e.turn.id = "a".into();
+            e.status = Some("failed".into());
+            e
+        })
+        .into();
     t.apply(patch);
     assert_eq!(t.messages.len(), 1);
     assert_eq!(t.messages[0].entry.status.as_deref(), Some("failed"));
@@ -282,12 +525,14 @@ fn settle_without_loaded_opener_keeps_paginated_rows() {
     let mut t = Transcript::default();
     let mut page = batch("");
     page.has_more = Some(true);
-    page.entries = (0..101).map(|i| {
-        let mut e = batch("answer").entries.pop().unwrap();
-        e.id = i.to_string();
-        e.turn.id = if i % 2 == 0 { "a" } else { "b" }.into();
-        e
-    }).collect();
+    page.entries = (0..101)
+        .map(|i| {
+            let mut e = batch("answer").entries.pop().unwrap();
+            e.id = i.to_string();
+            e.turn.id = if i % 2 == 0 { "a" } else { "b" }.into();
+            e
+        })
+        .collect();
     t.apply(page);
     let mut patch = batch("");
     let e = &mut patch.entries[0];
@@ -298,11 +543,11 @@ fn settle_without_loaded_opener_keeps_paginated_rows() {
     e.turn.duration_ms = Some(5000);
     t.apply(patch);
     assert!(t.has_more);
-    assert_eq!(t.messages.len(),101);
-    for (i,m) in t.messages.iter().enumerate() {
-        assert_eq!(m.entry.id,i.to_string());
-        assert_eq!(m.entry.text,"answer");
-        assert_eq!(m.entry.turn.duration_ms,(i%2==0).then_some(5000));
+    assert_eq!(t.messages.len(), 101);
+    for (i, m) in t.messages.iter().enumerate() {
+        assert_eq!(m.entry.id, i.to_string());
+        assert_eq!(m.entry.text, "answer");
+        assert_eq!(m.entry.turn.duration_ms, (i % 2 == 0).then_some(5000));
     }
 }
 
@@ -315,8 +560,8 @@ fn batch(text: &str) -> Batch {
         stale: false,
         reason: None,
         entries: vec![Entry {
-            blocks:vec![],
-            turn:Default::default(),
+            blocks: vec![],
+            turn: Default::default(),
             status: None,
             time: None,
             id: "same".into(),
@@ -334,38 +579,59 @@ fn batch(text: &str) -> Batch {
 fn process_links_results_and_preserves_answer_target() {
     let mut turn = batch("");
     let seed = turn.entries[0].clone();
-    turn.entries = ["user", "thinking", "tool", "result", "diff", "image", "resource", "assistant"]
-        .into_iter()
-        .enumerate()
-        .map(|(i, k)| {
-            let mut e = seed.clone();
-            e.id = format!("row-{}", i + 1);
-            e.kind = k.into();
-            e.text = format!("text-{i}");
-            if k == "tool" {
-                e.blocks.push(tedr_protocol::timeline::ContentBlock::ToolCall {
-                    name:"bash".into(), input:Some("git status --short".into()), exit_code:Some(0),
+    turn.entries = [
+        "user",
+        "thinking",
+        "tool",
+        "result",
+        "diff",
+        "image",
+        "resource",
+        "assistant",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, k)| {
+        let mut e = seed.clone();
+        e.id = format!("row-{}", i + 1);
+        e.kind = k.into();
+        e.text = format!("text-{i}");
+        if k == "tool" {
+            e.blocks
+                .push(tedr_protocol::timeline::ContentBlock::ToolCall {
+                    name: "bash".into(),
+                    input: Some("git status --short".into()),
+                    exit_code: Some(0),
                 });
-            }
-            if matches!(k, "tool" | "result" | "image" | "resource") {
-                e.call_id = Some("call".into());
-            }
-            e
-        })
-        .collect();
+        }
+        if matches!(k, "tool" | "result" | "image" | "resource") {
+            e.call_id = Some("call".into());
+        }
+        e
+    })
+    .collect();
     let mut data = Transcript::default();
     data.apply(turn);
     assert_eq!(data.rows.len(), 3);
-    assert_eq!(data.rows[1].title.as_ref(),"查看过程");
+    assert_eq!(data.rows[1].title.as_ref(), "查看过程");
     assert_eq!(data.rows[2].prompt, Some(0));
     data.process("turn:row-1");
     data.process("row-3");
-    assert!(!data.rows.iter().any(|r| matches!(r.id.as_ref(), "row-4" | "row-6" | "row-7")));
+    assert!(
+        !data
+            .rows
+            .iter()
+            .any(|r| matches!(r.id.as_ref(), "row-4" | "row-6" | "row-7"))
+    );
     data.toggle("row-3");
-    let tool = data.rows.iter().find(|r|r.id.as_ref()=="row-3" && r.kind.as_ref()=="tool").unwrap();
-    assert_eq!(tool.body.as_ref(),"git status --short");
-    assert_eq!(data.preview(tool),"text-2");
-    assert_eq!(data.text(tool),tool.body.as_ref());
+    let tool = data
+        .rows
+        .iter()
+        .find(|r| r.id.as_ref() == "row-3" && r.kind.as_ref() == "tool")
+        .unwrap();
+    assert_eq!(tool.body.as_ref(), "git status --short");
+    assert_eq!(data.preview(tool), "text-2");
+    assert_eq!(data.text(tool), tool.body.as_ref());
     for id in ["row-6", "row-7"] {
         assert!(data.rows.iter().any(|r| r.id.as_ref() == id && r.expanded));
     }
@@ -402,10 +668,14 @@ fn collapsed_summary_counts_files_once_even_when_result_arrives_first() {
     }
     let mut t = Transcript::default();
     t.apply(b);
-    assert_eq!(t.rows[0].title.as_ref(),"查看过程");
-    assert_eq!(t.rows.len(),2);
+    assert_eq!(t.rows[0].title.as_ref(), "查看过程");
+    assert_eq!(t.rows.len(), 2);
     t.process("turn:part0");
-    assert!(t.rows.iter().any(|r|r.title.as_ref()=="修改 1 个文件 · 1 项失败"));
+    assert!(
+        t.rows
+            .iter()
+            .any(|r| r.title.as_ref() == "修改 1 个文件 · 1 项失败")
+    );
 }
 #[test]
 fn image_only_input_has_no_empty_bubble_and_keeps_retry_target() {
@@ -413,12 +683,29 @@ fn image_only_input_has_no_empty_bubble_and_keeps_retry_target() {
         let mut b = batch(text);
         b.entries[0].kind = "user".into();
         let id = b.entries[0].id.clone();
-        b.entries.push(Entry { id:"photo".into(), kind:"image".into(), image:Some("data:image/png;base64,AA==".into()), ..Default::default() });
-        b.entries.push(Entry { id:"reply".into(), kind:"assistant".into(), text:"done".into(), ..Default::default() });
+        b.entries.push(Entry {
+            id: "photo".into(),
+            kind: "image".into(),
+            image: Some("data:image/png;base64,AA==".into()),
+            ..Default::default()
+        });
+        b.entries.push(Entry {
+            id: "reply".into(),
+            kind: "assistant".into(),
+            text: "done".into(),
+            ..Default::default()
+        });
         let mut t = Transcript::default();
         t.apply(b);
-        let expected: &[&str] = if text.is_empty() { &["image", "assistant"] } else { &["image", "user", "assistant"] };
-        assert_eq!(t.rows.iter().map(|r| r.kind.as_ref()).collect::<Vec<_>>(), expected);
+        let expected: &[&str] = if text.is_empty() {
+            &["image", "assistant"]
+        } else {
+            &["image", "user", "assistant"]
+        };
+        assert_eq!(
+            t.rows.iter().map(|r| r.kind.as_ref()).collect::<Vec<_>>(),
+            expected
+        );
         assert_eq!(t.prompt_id(t.rows.last().unwrap().prompt.unwrap()), id);
     }
 }
@@ -473,7 +760,7 @@ fn transient_stale_preserves_content_until_same_id_recovers() {
         reset: true,
         stale: true,
         entries: vec![],
-        reason: Some("offline".into()),
+        reason: Some(tedr_protocol::timeline::HistoryIssue::Offline),
     });
     assert_eq!(data.stale.as_deref(), Some("机器离线"));
     assert_eq!(data.rows[0].body.as_ref(), "first");

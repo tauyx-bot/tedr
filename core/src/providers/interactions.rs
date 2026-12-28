@@ -1,7 +1,7 @@
 use super::*;
 use agent_client_protocol::v1::schema as acp;
-use serde::Deserialize;
 use anyhow::anyhow;
+use serde::Deserialize;
 use uuid::Uuid;
 fn strings(v: &V) -> Vec<String> {
     items(v)
@@ -134,8 +134,12 @@ impl Interaction {
     }
     pub async fn cancel_permission(&self, agent: &Agent) -> Result<()> {
         if self.method == "session/request_permission" {
-            let result = acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Cancelled);
-            agent.pipe.write(json!({"jsonrpc":"2.0","id":self.id,"result":result})).await?;
+            let result =
+                acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Cancelled);
+            agent
+                .pipe
+                .write(json!({"jsonrpc":"2.0","id":self.id,"result":result}))
+                .await?;
         }
         Ok(())
     }
@@ -186,9 +190,11 @@ impl Interaction {
                 json!({"outcome":{"outcome":if choice=="accept"{"accepted"}else{"cancelled"}}})
             }
             "session/request_permission" => {
-                json!(acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Selected(
-                    acp::SelectedPermissionOutcome::new(choice.to_owned()),
-                )))
+                json!(acp::RequestPermissionResponse::new(
+                    acp::RequestPermissionOutcome::Selected(acp::SelectedPermissionOutcome::new(
+                        choice.to_owned()
+                    ),)
+                ))
             }
             "cursor/ask_question" => {
                 let mut rows = vec![];

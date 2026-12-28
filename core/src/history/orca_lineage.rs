@@ -223,6 +223,11 @@ impl Reader {
                 if rollout_line(&mut input, &mut line, LINE_LIMIT)? == 0 {
                     break;
                 }
+                // Some paginated writers include the opening brace of the next record.
+                // Every preceding line, including the last ordinal, has already passed validation.
+                if ordinal == end.end_ordinal_exclusive && input.limit() == 0 && line == b"{" {
+                    break;
+                }
                 ensure!(line.last() == Some(&b'\n'), "Codex 父记录行边界无效");
                 if line.iter().all(u8::is_ascii_whitespace) {
                     continue;
@@ -305,7 +310,10 @@ mod tests {
     }
     #[test]
     fn ancestor_prefixes_oldest_first_exclude_later_turns() -> Result<()> {
-        for location in ["active", "archive", "compressed"] {
+        for (location, extra) in ["active", "archive", "compressed"]
+            .into_iter()
+            .flat_map(|location| [(location, 0), (location, 1), (location, 2)])
+        {
             let root = tempfile::tempdir()?;
             let sessions = root.path().join("sessions");
             let archive = root.path().join("archived_sessions");
@@ -323,6 +331,8 @@ mod tests {
                 "sky",
                 V::Null,
             )?;
+            let mut base = base;
+            base["end_byte_offset"] = json!(base["end_byte_offset"].as_u64().unwrap() + extra);
             let (_, base) = segment(&sessions, b, &b.to_string(), "leaves", base)?;
             let (child, _) = segment(&sessions, c, &c.to_string(), "ice", base)?;
             writeln!(
@@ -336,6 +346,10 @@ mod tests {
                     zstd::encode_all(fs::File::open(&parent)?, 0)?,
                 )?;
                 fs::remove_file(&parent)?;
+            }
+            if extra == 2 {
+                assert!(read(&child, "codex", None).is_err());
+                continue;
             }
             let result = read(&child, "codex", None)?;
             assert_eq!(

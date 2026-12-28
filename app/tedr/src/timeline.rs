@@ -1,12 +1,12 @@
 mod actions;
-mod navigation;
 mod cards;
 mod model;
-mod zeron_groups;
-mod zeron_viewport;
+mod navigation;
 mod sheprd_interaction;
 mod sheprd_pictures;
 mod sheprd_view;
+mod zeron_groups;
+mod zeron_viewport;
 use crate::{Desk, Link};
 use gpui::*;
 use model::Transcript;
@@ -56,7 +56,7 @@ pub(super) struct Chat {
     data: Transcript,
     poll: Option<Task<()>>,
     active: bool,
-    mode:tedr_protocol::WatchMode,
+    mode: tedr_protocol::WatchMode,
 }
 
 impl Chat {
@@ -64,18 +64,32 @@ impl Chat {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
-            phase, local_id: NEXT.fetch_add(1, Ordering::Relaxed), key, loading_hint: false, nav: Default::default(),
-            restore: None, display: Default::default(), live: None, subscription:0, loading_history:false,
+            phase,
+            local_id: NEXT.fetch_add(1, Ordering::Relaxed),
+            key,
+            loading_hint: false,
+            nav: Default::default(),
+            restore: None,
+            display: Default::default(),
+            live: None,
+            subscription: 0,
+            loading_history: false,
             #[cfg(feature = "automation")]
             measure: (0, 0.),
-            focus: cx.focus_handle(), reading: Default::default(), pictures: Default::default(),
-            data: Default::default(), poll: None, active: false,
+            focus: cx.focus_handle(),
+            reading: Default::default(),
+            pictures: Default::default(),
+            data: Default::default(),
+            poll: None,
+            active: false,
             mode: tedr_protocol::WatchMode::ReadOnly,
         }
     }
 
     pub(crate) fn engage(&mut self, text: String) -> Option<u64> {
-        if self.phase != Phase::Blank { return None; }
+        if self.phase != Phase::Blank {
+            return None;
+        }
         self.phase = Phase::Engaging;
         self.data.begin_prompt(self.local_id, text);
         Some(self.local_id)
@@ -92,33 +106,72 @@ impl Chat {
 }
 
 impl Desk {
-    pub(crate) fn pending_send(&mut self,key:&(String,String),id:&str,text:Option<&String>,cx:&mut Context<Self>){
-        let Some(c)=self.chat.as_mut().filter(|c|&c.key==key && c.phase==Phase::Active) else{return};
-        if text.is_some(){c.resume_live();}
-        c.data.pending_send(id,text);
+    pub(crate) fn pending_send(
+        &mut self,
+        key: &(String, String),
+        id: &str,
+        text: Option<&String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(c) = self
+            .chat
+            .as_mut()
+            .filter(|c| &c.key == key && c.phase == Phase::Active)
+        else {
+            return;
+        };
+        if text.is_some() {
+            c.resume_live();
+        }
+        c.data.pending_send(id, text);
         c.sync_reading(&self.rich);
         cx.notify();
     }
     pub(crate) fn engaging(&self) -> bool {
-        self.chat.as_ref().is_some_and(|c| c.phase == Phase::Engaging)
+        self.chat
+            .as_ref()
+            .is_some_and(|c| c.phase == Phase::Engaging)
     }
 
     pub(crate) fn bind_chat(&mut self, machine: &str, id: &str) {
-        let Some(chat) = self.chat.as_mut().filter(|c| c.phase == Phase::Engaging && c.key.0 == machine) else { return };
+        let Some(chat) = self
+            .chat
+            .as_mut()
+            .filter(|c| c.phase == Phase::Engaging && c.key.0 == machine)
+        else {
+            return;
+        };
         let key = (machine.to_owned(), id.to_owned());
         if let Some(field) = self.drafts.remove(&chat.key) {
             self.drafts.insert(key.clone(), field);
         }
         chat.key = key;
     }
-    pub(super) fn mark_read(&mut self){
-        if let Some(chat)=&self.chat && chat.data.loaded && chat.data.feed.following(){self.settings.unread.remove(&chat.key);}
+    pub(super) fn mark_read(&mut self) {
+        if let Some(chat) = &self.chat
+            && chat.data.loaded
+            && chat.data.feed.following()
+        {
+            self.settings.unread.remove(&chat.key);
+        }
     }
-    pub(super) fn copy_last_answer(&mut self,cx:&mut Context<Self>){
-        if let Some(chat)=&self.chat {
-            let busy=self.state.current.as_ref().is_some_and(|s|matches!(s.status,tedr_protocol::SessionStatus::Working|tedr_protocol::SessionStatus::Blocked));
-            if let Some(parts)=chat.data.rows.iter().rev().skip_while(|r|busy&&r.kind.as_ref()!="user").find_map(|r|r.answer.as_deref()){
-                self.copy_chat("last-answer".into(),chat.data.answer(parts),cx);
+    pub(super) fn copy_last_answer(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = &self.chat {
+            let busy = self.state.current.as_ref().is_some_and(|s| {
+                matches!(
+                    s.status,
+                    tedr_protocol::SessionStatus::Working | tedr_protocol::SessionStatus::Blocked
+                )
+            });
+            if let Some(parts) = chat
+                .data
+                .rows
+                .iter()
+                .rev()
+                .skip_while(|r| busy && r.kind.as_ref() != "user")
+                .find_map(|r| r.answer.as_deref())
+            {
+                self.copy_chat("last-answer".into(), chat.data.answer(parts), cx);
             }
         }
     }
@@ -126,6 +179,7 @@ impl Desk {
         let Some(mut chat) = self.chat.take() else {
             return;
         };
+        chat.leave_navigation();
         chat.pictures.release(cx);
         if chat.phase != Phase::Active || !chat.data.loaded {
             return;
@@ -134,21 +188,27 @@ impl Desk {
         chat.display.copied = None;
         let cache = &mut self.bookmarks;
         cache.retain(|b| b.key != chat.key);
+        let cacheable = !chat.data.pending_prompt() && chat.data.sending.is_none();
         cache.push_back(Bookmark {
-            view: None,
             key: chat.key,
             groups: chat.data.groups.clone(),
             expanded: chat.data.expanded.clone(),
             display: chat.display,
+            view: if cacheable {
+                Some(Box::new(chat.data))
+            } else {
+                None
+            },
         });
-        if !chat.data.pending_prompt() && chat.data.sending.is_none() && chat.live.is_none() {
-            cache.back_mut().unwrap().view = Some(Box::new(chat.data));
-        }
         let mut budget = 48usize * 1024 * 1024;
         for (i, mark) in cache.iter_mut().rev().enumerate() {
             if let Some(view) = &mark.view {
                 let cost = view.size * 2 + view.rows.len() * 512;
-                if i >= 6 || cost > budget { mark.view = None; } else { budget -= cost; }
+                if i >= 6 || cost > budget {
+                    mark.view = None;
+                } else {
+                    budget -= cost;
+                }
             }
         }
         if cache.len() > 32 {
@@ -167,11 +227,25 @@ impl Desk {
     pub(super) fn timeline_rows(&self) -> usize {
         self.chat.as_ref().map_or(0, |chat| chat.data.rows.len())
     }
+    #[cfg(feature = "automation")]
+    pub(super) fn reading_metrics(&self) -> serde_json::Value {
+        let Some(c) = &self.chat else {
+            return serde_json::Value::Null;
+        };
+        let list = &c.data.feed.list;
+        serde_json::json!({"gap": f32::from(list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y),
+            "loaded":c.data.loaded,"stale":c.data.stale.is_some(),"follow":c.data.feed.following(),"more":c.data.has_more,
+            "active":c.key.1,"top":list.logical_scroll_top().item_ix,"first":c.data.edge_id(-1),"last":c.data.edge_id(1)})
+    }
 
     pub(super) fn sync_chat(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &self.state.current else {
             if let Some(key) = self.composer_key() {
-                if self.chat.as_ref().is_some_and(|c| c.key == key && c.phase != Phase::Active) {
+                if self
+                    .chat
+                    .as_ref()
+                    .is_some_and(|c| c.key == key && c.phase != Phase::Active)
+                {
                     return;
                 }
                 self.remember_chat(cx);
@@ -183,7 +257,17 @@ impl Desk {
         };
         let key = (s.machine_id.clone(), s.id.clone());
         let capable = s.capabilities.iter().any(|v| v == "timeline");
-        let mode=if !self.settings.loaded||!self.settings.options.enabled(&key.0,&s.agent){tedr_protocol::WatchMode::ReadOnly}else{tedr_protocol::WatchMode::Interactive};
+        let mode = if !self.settings.loaded || !self.settings.options.enabled(&key.0, &s.agent) {
+            tedr_protocol::WatchMode::ReadOnly
+        } else {
+            tedr_protocol::WatchMode::Interactive
+        };
+        #[cfg(feature = "automation")]
+        let mode = if std::env::var_os("TEDR_AUDIT_READ_ONLY").is_some() {
+            tedr_protocol::WatchMode::ReadOnly
+        } else {
+            mode
+        };
         if self.chat.as_ref().is_some_and(|c| c.key != key) {
             self.remember_chat(cx);
         }
@@ -216,48 +300,76 @@ impl Desk {
                 .iter()
                 .position(|b| b.key == key)
                 .and_then(|i| cache.remove(i));
-            if let Some(view) = chat.restore.as_mut().and_then(|b|b.view.take()) {
+            if let Some(view) = chat.restore.as_mut().and_then(|b| b.view.take()) {
                 chat.data = *view;
                 chat.data.feed.jump();
                 chat.nav.dirty = true;
             }
             chat
         });
-        if chat.active && chat.mode==mode {
+        if chat.active && chat.mode == mode {
             return;
         }
         chat.sync_reading(&self.rich);
-        chat.poll=None;
-        chat.mode=mode;
+        chat.poll = None;
+        chat.mode = mode;
         chat.active = true;
-        let mut stream = Timeline::open(&key.0, &key.1,mode);
-        let sub=stream.subscription();
-        chat.subscription=sub;
-        chat.loading_history=false;
+        let mut stream = Timeline::open(&key.0, &key.1, mode);
+        let sub = stream.subscription();
+        chat.subscription = sub;
+        chat.loading_history = false;
         if !chat.data.loaded {
-            cx.spawn(async move |this,cx| {
-                cx.background_executor().timer(Duration::from_millis(200)).await;
-                let _=this.update(cx,|d,cx| if let Some(c)=d.chat.as_mut().filter(|c|c.subscription==sub && !c.data.loaded){c.loading_hint=true;cx.notify();});
-            }).detach();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let _ = this.update(cx, |d, cx| {
+                    if let Some(c) = d
+                        .chat
+                        .as_mut()
+                        .filter(|c| c.subscription == sub && !c.data.loaded)
+                    {
+                        c.loading_hint = true;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         chat.poll = Some(cx.spawn(async move |this, cx| {
             while let Some(batch) = stream.next().await {
                 if !matches!(
                     this.update(cx, |desk, cx| {
-                        let Some(chat) = desk.chat.as_mut().filter(|c| c.subscription == sub && c.active)
+                        let Some(chat) = desk
+                            .chat
+                            .as_mut()
+                            .filter(|c| c.subscription == sub && c.active)
                         else {
                             return false;
                         };
                         {
-                            if batch.reset || batch.prepend || batch.stale {chat.loading_history=false;}
-                            if batch.reset {chat.nav.dirty=true;}
-                            else if !batch.prepend {for e in batch.entries.iter().filter(|e|e.kind=="user"){chat.append_outline(e);}}
-                            let browsing=chat.live.is_some();
+                            if batch.reset || batch.prepend || batch.stale {
+                                chat.loading_history = false;
+                            }
+                            if batch.reset {
+                                chat.nav.dirty = true;
+                            } else if !batch.prepend {
+                                for e in batch.entries.iter().filter(|e| e.kind == "user") {
+                                    chat.append_outline(e);
+                                }
+                            }
+                            let browsing = chat.live.is_some();
                             if let Some(live) = &mut chat.live {
                                 if batch.own_turn.is_none() {
                                     live.apply(batch);
-                                    if live.gap { chat.active=false; desk.sync_chat(cx);return false; }
-                                    if chat.nav.dirty { desk.fetch_index(false, cx); }
+                                    if live.gap {
+                                        chat.active = false;
+                                        desk.sync_chat(cx);
+                                        return false;
+                                    }
+                                    if chat.nav.dirty {
+                                        desk.fetch_index(false, cx);
+                                    }
                                     return true;
                                 }
                                 chat.resume_live();
@@ -272,7 +384,12 @@ impl Desk {
                                 chat.data.expanded.clone_from(&mark.expanded);
                             }
                             let own = batch.own_turn.clone();
-                            chat.data.preserve_reading=!chat.data.feed.following()||chat.reading.active()||chat.reading.text().is_some();
+                            if batch.prepend && chat.data.exceeds_window(&batch.entries) {
+                                chat.enter_history(batch.has_more.unwrap_or(false));
+                            }
+                            chat.data.preserve_reading = !chat.data.feed.following()
+                                || chat.reading.active()
+                                || chat.reading.text().is_some();
                             chat.data.apply(batch);
                             if chat.phase == Phase::Engaging && !chat.data.pending_prompt() {
                                 chat.phase = Phase::Active;
@@ -296,7 +413,10 @@ impl Desk {
                             {
                                 chat.display = mark.display;
                             }
-                            chat.sync_from(&desk.rich,if browsing {0} else {chat.data.changed_from});
+                            chat.sync_from(
+                                &desk.rich,
+                                if browsing { 0 } else { chat.data.changed_from },
+                            );
                             chat.pictures.retain(&chat.data, cx);
                             #[cfg(feature = "automation")]
                             {
@@ -305,14 +425,18 @@ impl Desk {
                             }
                             cx.notify();
                         }
-                        if chat.nav.dirty { desk.fetch_index(false, cx); }
+                        if chat.nav.dirty {
+                            desk.fetch_index(false, cx);
+                        }
                         true
                     }),
                     Ok(true)
                 ) {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_millis(16)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
             }
         }));
     }

@@ -166,14 +166,22 @@ impl Chat {
 impl Desk {
     pub(super) fn thumbnail(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         let target = key(row);
-        let output = self.chat.as_ref().is_some_and(|chat|chat.data.content(row).contains(&tedr_protocol::timeline::ContentBlock::OutputImage));
+        let output = self.chat.as_ref().is_some_and(|chat| {
+            chat.data
+                .content(row)
+                .contains(&tedr_protocol::timeline::ContentBlock::OutputImage)
+        });
         let holder = div()
             .flex()
             .w_full()
             .items_start()
             .min_h(px(32.))
             .text_color(rgb(self.p.muted));
-        let holder=if output {holder.justify_start()} else {holder.justify_end()};
+        let holder = if output {
+            holder.justify_start()
+        } else {
+            holder.justify_end()
+        };
         match self.chat.as_ref().and_then(|c| c.pictures.get(target)) {
             Some(Some(pic)) => holder.child(
                 self.tagged(

@@ -134,12 +134,19 @@ impl Agent {
         for path in files {
             let inline = path.strip_prefix("data:");
             let bytes = if let Some(uri) = inline {
-                let (_, data) = uri.split_once(";base64,").ok_or_else(|| anyhow::anyhow!("图片格式无效"))?;
+                let (_, data) = uri
+                    .split_once(";base64,")
+                    .ok_or_else(|| anyhow::anyhow!("图片格式无效"))?;
                 ensure!(data.len() <= 12 << 20, "图片过大");
-                STANDARD.decode(data).map_err(|_| anyhow::anyhow!("图片不可用"))?
+                STANDARD
+                    .decode(data)
+                    .map_err(|_| anyhow::anyhow!("图片不可用"))?
             } else {
                 let meta = tokio::fs::metadata(path).await?;
-                ensure!(meta.is_file() && meta.len() <= 8 << 20, "附件不可用或图片过大");
+                ensure!(
+                    meta.is_file() && meta.len() <= 8 << 20,
+                    "附件不可用或图片过大"
+                );
                 tokio::fs::read(path).await?
             };
             ensure!(bytes.len() <= 8 << 20, "图片过大");
@@ -147,7 +154,21 @@ impl Agent {
                 [255, 216, ..] => "image/jpeg",
                 [137, 80, 78, 71, 13, 10, 26, 10, ..] => "image/png",
                 [b'G', b'I', b'F', b'8', ..] => "image/gif",
-                [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+                [
+                    b'R',
+                    b'I',
+                    b'F',
+                    b'F',
+                    _,
+                    _,
+                    _,
+                    _,
+                    b'W',
+                    b'E',
+                    b'B',
+                    b'P',
+                    ..,
+                ] => "image/webp",
                 _ => bail!("图片格式无效"),
             };
             let mut image = format!("data:{mime};base64,");
@@ -162,7 +183,9 @@ impl Agent {
             ensure!(size <= 15 << 20, "消息和图片超出传输限制");
             let data = &image[offset..];
             match self.kind {
-                Provider::Codex if inline.is_some() => input.push(json!({"type":"image","url":path})),
+                Provider::Codex if inline.is_some() => {
+                    input.push(json!({"type":"image","url":path}))
+                }
                 Provider::Codex => input.push(json!({"type":"localImage","path":path})),
                 Provider::Pi => input.push(json!({"type":"image","mimeType":mime,"data":data})),
                 Provider::Cursor => acp.push(ContentBlock::Image(ImageContent::new(data, mime))),

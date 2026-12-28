@@ -48,8 +48,14 @@ impl Agent {
                         rows.push(tedr_protocol::Model {
                             id: id.into(),
                             name: m["displayName"].as_str().unwrap_or(id).into(),
-                            reasoning: items(&m["supportedReasoningEfforts"]).iter()
-                                .filter_map(|e| e["reasoningEffort"].as_str().or(e.as_str()).map(str::to_owned))
+                            reasoning: items(&m["supportedReasoningEfforts"])
+                                .iter()
+                                .filter_map(|e| {
+                                    e["reasoningEffort"]
+                                        .as_str()
+                                        .or(e.as_str())
+                                        .map(str::to_owned)
+                                })
                                 .collect(),
                         });
                     }

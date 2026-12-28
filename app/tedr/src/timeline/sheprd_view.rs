@@ -20,11 +20,19 @@ impl Desk {
             .item_ix
             .min(data.rows.len().saturating_sub(1));
         let stamp = (chat.local_id, data.generation, top);
-        if self.rich.scanned == Some(stamp) { return None; }
+        if self.rich.scanned == Some(stamp) {
+            return None;
+        }
         let mut jobs = Vec::new();
-        for row in data.rows[top..].iter().take(88).chain(data.rows[top.saturating_sub(8)..top].iter().rev()) {
-            if !matches!(row.kind.as_ref(), "assistant" | "user" | "plan" | "compaction")
-                || row.collapsed()
+        for row in data.rows[top..]
+            .iter()
+            .take(88)
+            .chain(data.rows[top.saturating_sub(8)..top].iter().rev())
+        {
+            if !matches!(
+                row.kind.as_ref(),
+                "assistant" | "user" | "plan" | "compaction"
+            ) || row.collapsed()
                 || !row.body.contains([
                     '#', '*', '_', '`', '|', '~', '$', '\\', '[', '>', '\n', '-', '+', '.', ')',
                 ])
@@ -42,7 +50,9 @@ impl Desk {
                 break;
             }
         }
-        if jobs.len() < 8 { self.rich.scanned = Some(stamp); }
+        if jobs.len() < 8 {
+            self.rich.scanned = Some(stamp);
+        }
         (!jobs.is_empty()).then_some(jobs)
     }
     pub(crate) fn remeasure_rich(&self, job: &Job) {
@@ -57,9 +67,16 @@ impl Desk {
             .take(100)
         {
             if row.body == job.text
-                && (if job.user { row.kind.as_ref() == "user" } else { matches!(row.kind.as_ref(), "assistant" | "plan" | "compaction") })
+                && (if job.user {
+                    row.kind.as_ref() == "user"
+                } else {
+                    matches!(row.kind.as_ref(), "assistant" | "plan" | "compaction")
+                })
             {
                 chat.data.feed.list.remeasure_items(i..i + 1);
+                if !chat.reading.active() && !chat.pictures.opened() {
+                    chat.data.feed.settle_history();
+                }
             }
         }
     }
@@ -84,15 +101,25 @@ impl Desk {
     }
     pub(crate) fn chat_body(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         self.prepare_rich(cx);
-        let c=self.chat.as_mut()?;
+        let c = self.chat.as_mut()?;
         c.load_picture(cx);
-        if c.active && !c.loading_history && c.live.is_none() && c.data.has_more && c.data.stale.is_none()
-            && !c.data.feed.following() && c.data.feed.list.logical_scroll_top().item_ix<12 {
-            c.loading_history=super::Timeline::history(c.subscription);
+        if c.active
+            && !c.loading_history
+            && c.live.is_none()
+            && c.data.has_more
+            && c.data.stale.is_none()
+            && !c.data.feed.following()
+            && c.data.feed.list.logical_scroll_top().item_ix < 12
+        {
+            c.loading_history = super::Timeline::history(c.subscription);
         }
         let chat = self.chat.as_ref()?;
         let banner = chat.data.stale.as_ref().map(|reason| {
-            let text: SharedString = format!("记录已过期：{reason}").into();
+            let text: SharedString = if chat.data.rows.is_empty() {
+                reason.clone().into()
+            } else {
+                format!("{reason}，当前显示缓存内容").into()
+            };
             let mut banner = div()
                 .flex()
                 .items_center()
@@ -203,7 +230,10 @@ impl Desk {
                 .right_4(),
             );
         }
-        Some(body.children(self.navigation_ui(cx)).children(self.picture_overlay(cx)))
+        Some(
+            body.children(self.navigation_ui(cx))
+                .children(self.picture_overlay(cx)),
+        )
     }
     fn chat_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(chat) = self.chat.as_ref() else {
@@ -213,16 +243,19 @@ impl Desk {
             return div().into_any_element();
         };
         let p = self.p;
-        let scope = chat.reading.row(
-            row.key,
-            chat_list::Ink {
-                text: p.text,
-                border: p.selected,
-                surface: p.sidebar,
-                accent: p.accent,
-                muted: p.muted,
-            },
-        ).highlight(chat.highlight(&row.id));
+        let scope = chat
+            .reading
+            .row(
+                row.key,
+                chat_list::Ink {
+                    text: p.text,
+                    border: p.selected,
+                    surface: p.sidebar,
+                    accent: p.accent,
+                    muted: p.muted,
+                },
+            )
+            .highlight(chat.highlight(&row.id));
         let k = row.kind.as_ref();
         let id = row.key.0;
         let name = if k == "process" {
@@ -244,56 +277,114 @@ impl Desk {
             .line_height(px(font * 1.6));
         let mut visible = row.body.clone();
         let disclosure = row.disclosure();
-        if k=="error" && disclosure && row.first {
-            body=body.child(gpui_component::alert::Alert::error(("failure",id),row.title.clone()));
+        if k == "error" && disclosure && row.first {
+            body = body.child(gpui_component::alert::Alert::error(
+                ("failure", id),
+                row.title.clone(),
+            ));
         }
-        if matches!(k,"process"|"tools") || (disclosure && row.first) {
+        if matches!(k, "process" | "tools") || (disclosure && row.first) {
             body = body.child(self.disclosure(row, cx));
-            if !row.expanded || matches!(k,"process"|"tools") {
+            if !row.expanded || matches!(k, "process" | "tools") {
                 visible = row.title.clone();
             }
         }
         if (!disclosure || row.expanded) && !(k == "tool" && row.body.is_empty()) {
             use tedr_protocol::timeline::ContentBlock;
-            let blocks=chat.data.content(row);
+            let blocks = chat.data.content(row);
             // Sheprd chat/view/entries/previews.rs: one action per original, not per display chunk.
-            let copy_bar=if (matches!(k,"tool"|"result"|"diff"|"approval_diff") || (k=="error" && disclosure)) && (index==0 || chat.data.rows[index-1].id!=row.id || chat.data.rows[index-1].kind!=row.kind) {
-                let target=row.id.clone();
-                let key=format!("copy-tool:{target}");
-                let label=match k {"tool"=>"复制调用", "result"=>"复制输出", "error"=>"复制错误详情",_=>"复制补丁"};
-                let action=self.chat_action(key.clone(),gpui_kit_assets::IconName::Copy,label,24.,cx,move |desk,_,cx| {
-                    let Some(chat)=&desk.chat else {return};
-                    if let Some(r)=chat.data.rows.iter().find(|r|r.id==target) {
-                        desk.copy_chat(key.clone(),chat.data.text(r).to_owned(),cx);
-                    }
-                });
-                let mut bar=div().flex().items_center().gap_2().justify_end().text_size(px(12.)).text_color(rgb(p.muted));
-                if let Some(ContentBlock::ToolCall{exit_code:Some(code),..})=blocks.first() {
-                    bar=bar.child(format!("退出码 {code}"));
+            let copy_bar = if (matches!(k, "tool" | "result" | "diff" | "approval_diff")
+                || (k == "error" && disclosure))
+                && (index == 0
+                    || chat.data.rows[index - 1].id != row.id
+                    || chat.data.rows[index - 1].kind != row.kind)
+            {
+                let target = row.id.clone();
+                let key = format!("copy-tool:{target}");
+                let label = match k {
+                    "tool" => "复制调用",
+                    "result" => "复制输出",
+                    "error" => "复制错误详情",
+                    _ => "复制补丁",
+                };
+                let action = self.chat_action(
+                    key.clone(),
+                    gpui_kit_assets::IconName::Copy,
+                    label,
+                    24.,
+                    cx,
+                    move |desk, _, cx| {
+                        let Some(chat) = &desk.chat else { return };
+                        if let Some(r) = chat.data.rows.iter().find(|r| r.id == target) {
+                            desk.copy_chat(key.clone(), chat.data.text(r).to_owned(), cx);
+                        }
+                    },
+                );
+                let mut bar = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .justify_end()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted));
+                if let Some(ContentBlock::ToolCall {
+                    exit_code: Some(code),
+                    ..
+                }) = blocks.first()
+                {
+                    bar = bar.child(format!("退出码 {code}"));
                 }
                 Some(bar.flex_none().child(action))
-            } else {None};
+            } else {
+                None
+            };
             match k {
-                "error" if !disclosure => body=body.child(gpui_component::alert::Alert::error(("failure",id),row.body.clone())),
+                "error" if !disclosure => {
+                    body = body.child(gpui_component::alert::Alert::error(
+                        ("failure", id),
+                        row.body.clone(),
+                    ))
+                }
                 "resource" => {
                     for block in blocks {
-                        if let ContentBlock::Resource{name,uri}=block {
+                        if let ContentBlock::Resource { name, uri } = block {
                             if uri.starts_with("https://") || uri.starts_with("http://") {
-                                body=body.child(gpui_component::link::Link::new(("resource",id)).href(uri.clone()).child(name.clone()));
-                            } else {body=body.child(gpui_component::list::ListItem::new(("resource",id)).child(name.clone()));}
+                                body = body.child(
+                                    gpui_component::link::Link::new(("resource", id))
+                                        .href(uri.clone())
+                                        .child(name.clone()),
+                                );
+                            } else {
+                                body = body.child(
+                                    gpui_component::list::ListItem::new(("resource", id))
+                                        .child(name.clone()),
+                                );
+                            }
                         }
                     }
                 }
                 "plan" if !blocks.is_empty() => {
-                    for (index,block) in blocks.iter().enumerate() {
-                        if let ContentBlock::PlanStep{title,state}=block {
-                            let label=state.label();
-                            body=body.child(gpui_component::list::ListItem::new(SharedString::from(format!("step:{id}:{index}")))
-                                .child(div().flex().gap_2().child(div().flex_none().text_color(rgb(p.muted)).child(label)).child(title.clone())));
+                    for (index, block) in blocks.iter().enumerate() {
+                        if let ContentBlock::PlanStep { title, state } = block {
+                            let label = state.label();
+                            body = body.child(
+                                gpui_component::list::ListItem::new(SharedString::from(format!(
+                                    "step:{id}:{index}"
+                                )))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .child(
+                                            div().flex_none().text_color(rgb(p.muted)).child(label),
+                                        )
+                                        .child(title.clone()),
+                                ),
+                            );
                         }
                     }
                 }
-                "process"|"tools" => {}
+                "process" | "tools" => {}
                 "process-end" => {
                     let target = row.id.clone();
                     let close =
@@ -305,7 +396,7 @@ impl Desk {
                             .on_click(cx.listener(move |desk, _, _, cx| {
                                 if let Some(chat) = &mut desk.chat {
                                     chat.data.feed.hold();
-                                    chat.data.process(&target);
+                                    chat.toggle_detail(&target, true);
                                     chat.sync_reading(&desk.rich);
                                     if let Some(item_ix) = chat.data.rows.iter().position(|r| {
                                         r.kind.as_ref() == "process" && r.id == target
@@ -341,15 +432,24 @@ impl Desk {
                 "tool" | "result" | "error" => {
                     body = body.child(
                         div()
-                            .flex().items_start().gap_2()
-                            .pl(px(12.)).pr(px(4.))
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .pl(px(12.))
+                            .pr(px(4.))
                             .py(px(4.))
                             .rounded(px(8.))
                             .bg(rgb(self.block_fill()))
                             .font_family("Consolas")
                             .text_size(px(13.))
                             .line_height(px(20.))
-                            .child(div().flex_1().min_w_0().py(px(2.)).child(scope.plain(row.body.clone())))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .py(px(2.))
+                                    .child(scope.plain(row.body.clone())),
+                            )
                             .children(copy_bar),
                     )
                 }
@@ -372,14 +472,21 @@ impl Desk {
                             number += 1;
                             self.code_card(key, lang, source, lines, cx)
                         });
-                        body = body.child(if k=="user" {cards.gap(px(2.))} else {cards});
+                        body = body.child(if k == "user" {
+                            cards.gap(px(2.))
+                        } else {
+                            cards
+                        });
                     } else {
                         body = body.child(scope.plain(row.body.clone()));
                     }
                 }
                 _ => {
-                    visible="暂不支持此消息类型".into();
-                    body=body.child(gpui_component::alert::Alert::warning(("unknown",id),visible.clone()));
+                    visible = "暂不支持此消息类型".into();
+                    body = body.child(gpui_component::alert::Alert::warning(
+                        ("unknown", id),
+                        visible.clone(),
+                    ));
                 }
             }
         }
@@ -412,10 +519,10 @@ impl Desk {
                             .group_hover("user-bubble", |v| v.opacity(1.)),
                     ),
                 );
-            let previous = index.checked_sub(1).and_then(|i|chat.data.rows.get(i));
+            let previous = index.checked_sub(1).and_then(|i| chat.data.rows.get(i));
             let spacing = match previous {
-                Some(prev) if prev.kind.as_ref()=="user" => 7.,
-                Some(prev) if matches!(prev.kind.as_ref(),"image"|"attachment") => 7.,
+                Some(prev) if prev.kind.as_ref() == "user" => 7.,
+                Some(prev) if matches!(prev.kind.as_ref(), "image" | "attachment") => 7.,
                 Some(prev) if prev.answer.is_some() => 0., // The answer footer supplies the gap.
                 _ => 24.,
             };
@@ -449,7 +556,7 @@ impl Desk {
             };
             lane = lane
                 .pt(px(above))
-                .when(row.nested && k!="tools", |v| v.pl(px(18.)))
+                .when(row.nested && k != "tools", |v| v.pl(px(18.)))
                 .child(body);
             if row.divider {
                 lane = lane.pb(px(6.)).border_b_1().border_color(rgb(p.border));
@@ -457,11 +564,11 @@ impl Desk {
         }
         if k == "user"
             && index + 1 == chat.data.rows.len()
-            && (self.engaging() || self
-                .state
-                .current
-                .as_ref()
-                .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Working && s.write_state == tedr_protocol::WriteState::Writable))
+            && (self.engaging()
+                || self.state.current.as_ref().is_some_and(|s| {
+                    s.status == tedr_protocol::SessionStatus::Working
+                        && s.write_state == tedr_protocol::WriteState::Writable
+                }))
             && chat.data.stale.is_none()
         {
             use gpui::AnimationExt;
@@ -471,12 +578,26 @@ impl Desk {
                     .pt_3()
                     .text_size(px(13.))
                     .text_color(rgb(p.muted))
-                    .child(if self.engaging() && self.is_home() { "正在启动…" } else { "正在处理…" })
-                    .with_animation("turn-wait", Animation::new(std::time::Duration::from_millis(1400)).repeat(),
-                        |label, t| label.opacity(0.55 + 0.45 * (t * std::f32::consts::TAU).cos().abs())),
+                    .child(if self.engaging() && self.is_home() {
+                        "正在启动…"
+                    } else {
+                        "正在处理…"
+                    })
+                    .with_animation(
+                        "turn-wait",
+                        Animation::new(std::time::Duration::from_millis(1400)).repeat(),
+                        |label, t| {
+                            label.opacity(0.55 + 0.45 * (t * std::f32::consts::TAU).cos().abs())
+                        },
+                    ),
             );
         }
-        let lane = div().w_full().flex().justify_center().when(chat.flashing(&row.id),|v|v.bg(rgba(0xffbf0030))).child(lane);
+        let lane = div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .when(chat.flashing(&row.id), |v| v.bg(rgba(0xffbf0030)))
+            .child(lane);
         self.tagged(lane, name, "listitem", visible, row.expanded)
             .into_any_element()
     }

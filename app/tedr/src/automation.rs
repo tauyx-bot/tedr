@@ -144,17 +144,33 @@ fn execute(
     match cmd {
         #[cfg(windows)]
         "restore-size" => {
-            let h=crate::placement::handle(w).ok_or("missing window")?;
-            let [width,height]=a else{return Err("expected width and height")};
-            let width=width.parse::<i32>().map_err(|_|"width")?;
-            let height=height.parse::<i32>().map_err(|_|"height")?;
-            if !matches!((width,height),(1800,1170)|(1920,1182)|(2560,1334)){return Err("unexpected resolution");}
-            use windows_sys::Win32::{Foundation::RECT,UI::WindowsAndMessaging::{GetWindowRect,GetClientRect}};
-            let (mut outer,mut client)=(RECT::default(),RECT::default());
-            if unsafe{GetWindowRect(h,&mut outer)}==0 || unsafe{GetClientRect(h,&mut client)}==0{return Err("missing bounds");}
-            let width=width+outer.right-outer.left-client.right;
-            let height=height+outer.bottom-outer.top-client.bottom;
-            if !crate::placement::schedule(h,[0,0,width,height,0]){return Err("could not schedule placement");}
+            let h = crate::placement::handle(w).ok_or("missing window")?;
+            let [width, height] = a else {
+                return Err("expected width and height");
+            };
+            let width = width.parse::<i32>().map_err(|_| "width")?;
+            let height = height.parse::<i32>().map_err(|_| "height")?;
+            if !matches!(
+                (width, height),
+                (1050, 690) | (1800, 1170) | (1920, 1182) | (2560, 1334)
+            ) {
+                return Err("unexpected resolution");
+            }
+            use windows_sys::Win32::{
+                Foundation::RECT,
+                UI::WindowsAndMessaging::{GetClientRect, GetWindowRect},
+            };
+            let (mut outer, mut client) = (RECT::default(), RECT::default());
+            if unsafe { GetWindowRect(h, &mut outer) } == 0
+                || unsafe { GetClientRect(h, &mut client) } == 0
+            {
+                return Err("missing bounds");
+            }
+            let width = width + outer.right - outer.left - client.right;
+            let height = height + outer.bottom - outer.top - client.bottom;
+            if !crate::placement::schedule(h, [0, 0, width, height, 0]) {
+                return Err("could not schedule placement");
+            }
             return Ok(json!({}));
         }
         "copy-selection" => {
@@ -164,6 +180,7 @@ fn execute(
             w.dispatch_keystroke(key, cx);
             return Ok(json!({"text": COPIED.take()}));
         }
+        "reading" => return Ok(desk.reading_metrics()),
         "tree" => {
             return Ok(
                 json!({"width":f32::from(size.width),"height":f32::from(size.height),"scale":scale,"frame":frame,"theme":"light","link":format!("{:?}",desk.state.link).to_lowercase(),"status":desk.state.current.as_ref().map(|s|&s.status),"nodes":nodes,"timelineRows":desk.timeline_rows(),"selection":desk.selected_text()}),
@@ -198,7 +215,13 @@ fn execute(
                 [id, text]
                     if matches!(
                         id.as_str(),
-                        "composer" | "run-command" | "run-cwd" | "nav-input" | "model-input" | "question-text" | "find-input"
+                        "composer"
+                            | "run-command"
+                            | "run-cwd"
+                            | "nav-input"
+                            | "model-input"
+                            | "question-text"
+                            | "find-input"
                     ) =>
                 {
                     text
@@ -260,7 +283,11 @@ fn execute(
             }
         }
         "click" | "right-click" | "double-click" | "hover" | "drag" | "scroll" => {
-            let button = if cmd == "right-click" {MouseButton::Right} else {MouseButton::Left};
+            let button = if cmd == "right-click" {
+                MouseButton::Right
+            } else {
+                MouseButton::Left
+            };
             let modifiers = Modifiers::default();
             let (from, to) = match (cmd, a.len()) {
                 ("drag", 2) | ("scroll", 2 | 3) => a.split_at(1),
@@ -310,8 +337,11 @@ fn execute(
                     cx,
                 );
                 if cmd == "drag" {
-                    if from.first().is_some_and(|id|id.starts_with("effort:")) {
-                        w.dispatch_event(motion(position0 + (end-position0)*0.5, Some(button)), cx);
+                    if from.first().is_some_and(|id| id.starts_with("effort:")) {
+                        w.dispatch_event(
+                            motion(position0 + (end - position0) * 0.5, Some(button)),
+                            cx,
+                        );
                     }
                     w.dispatch_event(motion(end, Some(button)), cx);
                 }
@@ -351,7 +381,11 @@ pub async fn run(handle: AnyWindowHandle, cx: &mut AsyncApp) {
         }
     });
     // Original desktop captures: 1920x1230 at 150%, including 48px of Windows chrome.
-    let target = if std::env::var_os("TEDR_TEST_DEFAULT_WINDOW").is_some(){size(px(1200.),px(780.))}else{size(px(1280.), px(788.))};
+    let target = if std::env::var_os("TEDR_TEST_DEFAULT_WINDOW").is_some() {
+        size(px(1200.), px(780.))
+    } else {
+        size(px(1280.), px(788.))
+    };
     let mut requested = target;
     for attempt in 0..4 {
         if handle

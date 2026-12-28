@@ -29,13 +29,19 @@ impl Desk {
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let answer = w.prompt(PromptLevel::Warning, title, Some(detail),
-            &[PromptButton::cancel("取消"), PromptButton::new(action)], cx);
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            title,
+            Some(detail),
+            &[PromptButton::cancel("取消"), PromptButton::new(action)],
+            cx,
+        );
         cx.spawn_in(w, async move |desk, cx| {
             if risk_confirmed(answer.await.ok()) {
                 let _ = desk.update_in(cx, run);
             }
-        }).detach();
+        })
+        .detach();
     }
 
     pub(crate) fn is_home(&self) -> bool {
@@ -123,7 +129,8 @@ impl Desk {
         let title = self.display_title(s);
         let id = s.id.clone();
         let edit = id.clone();
-        let header = self.tracked(div(), "header", "heading", title.clone(), false)
+        let header = self
+            .tracked(div(), "header", "heading", title.clone(), false)
             .flex()
             .flex_none()
             .h(px(48.))
@@ -139,21 +146,21 @@ impl Desk {
             return header.child(self.rename_editor(cx));
         }
         header.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title)
-                    .id("session-title")
-                    .on_click(cx.listener(move |d, e: &ClickEvent, w, cx| {
-                        if e.click_count() == 2 {
-                            d.edit_nav(Edit::Session(edit.clone()), w, cx);
-                        }
-                    }))
-                    .context_menu(self.topic_menu(s,cx)),
-            )
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title)
+                .id("session-title")
+                .on_click(cx.listener(move |d, e: &ClickEvent, w, cx| {
+                    if e.click_count() == 2 {
+                        d.edit_nav(Edit::Session(edit.clone()), w, cx);
+                    }
+                }))
+                .context_menu(self.topic_menu(s, cx)),
+        )
     }
 }
 
@@ -234,7 +241,10 @@ impl Render for Desk {
                     .items_center()
                     .child(
                         self.tracked(div(), "welcome", "heading", title, false)
-                            .flex().items_center().gap_3().child(img("icons/tedr.svg").size(px(39.)))
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(img("icons/tedr.svg").size(px(39.)))
                             .mb(px(24.))
                             .text_size(px(28.))
                             .line_height(px(36.))
@@ -248,7 +258,10 @@ impl Render for Desk {
                 main = main.child(self.header(s, cx));
             } else if self.nav.collapsed {
                 main = main.child(div().pl_4().pt_3().child(self.nav_icon(
-                    "sidebar-toggle", "panel-left", "展开侧栏", cx,
+                    "sidebar-toggle",
+                    "panel-left",
+                    "展开侧栏",
+                    cx,
                 )));
             }
             let center = || div().flex_1().min_h_0().overflow_hidden();
@@ -345,7 +358,9 @@ impl Render for Desk {
                     return;
                 }
                 let mods = e.keystroke.modifiers;
-                if d.chat_find_key(e, w, cx) { return; }
+                if d.chat_find_key(e, w, cx) {
+                    return;
+                }
                 if mods.control && !mods.alt && d.nav.edit.is_none() {
                     match (e.keystroke.key.as_str(), mods.shift) {
                         ("k", false) => d.edit_nav(Edit::Search, w, cx),

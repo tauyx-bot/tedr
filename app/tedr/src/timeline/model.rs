@@ -15,9 +15,9 @@ use tedr_protocol::timeline::{Batch, Entry};
 const MAX_ENTRIES: usize = 16384;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const CHUNK: usize = 3072;
+mod orca_turns;
 #[cfg(test)]
 mod tests;
-mod orca_turns;
 
 pub(super) struct Message {
     pub(super) entry: Entry,
@@ -105,7 +105,11 @@ fn update_blocks(entry: &Entry, previous: &mut Vec<SharedString>) {
         return;
     }
     if entry.kind != "assistant" {
-        *previous = blocks(entry.failure_parts().map_or_else(||entry.detail_text(), |(_,details)|details));
+        *previous = blocks(
+            entry
+                .failure_parts()
+                .map_or_else(|| entry.detail_text(), |(_, details)| details),
+        );
         return;
     }
     // Revisit the last open block; a later line can turn it into a table or heading.
@@ -154,12 +158,17 @@ fn update_blocks(entry: &Entry, previous: &mut Vec<SharedString>) {
 fn bytes(e: &Entry) -> usize {
     use tedr_protocol::timeline::ContentBlock;
     e.text.len()
-        + e.blocks.iter().map(|b|match b {
-            ContentBlock::OutputImage=>0,
-            ContentBlock::PlanStep{title,..}=>title.len(),
-            ContentBlock::ToolCall{name,input,..}=>name.len()+input.as_ref().map_or(0,String::len),
-            ContentBlock::Resource{name,uri}=>name.len()+uri.len(),
-        }).sum::<usize>()
+        + e.blocks
+            .iter()
+            .map(|b| match b {
+                ContentBlock::OutputImage => 0,
+                ContentBlock::PlanStep { title, .. } => title.len(),
+                ContentBlock::ToolCall { name, input, .. } => {
+                    name.len() + input.as_ref().map_or(0, String::len)
+                }
+                ContentBlock::Resource { name, uri } => name.len() + uri.len(),
+            })
+            .sum::<usize>()
         + e.image.as_ref().map_or(0, String::len)
         + e.id.len()
         + e.kind.len()
@@ -183,26 +192,94 @@ impl Transcript {
     pub fn source(&self, row: &Row) -> Option<&str> {
         self.messages.get(row.message)?.entry.image.as_deref()
     }
-    pub fn content(&self,row:&Row)->&[tedr_protocol::timeline::ContentBlock] {
-        self.messages.get(row.message).map_or(&[],|m|m.entry.blocks.as_slice())
+    pub fn content(&self, row: &Row) -> &[tedr_protocol::timeline::ContentBlock] {
+        self.messages
+            .get(row.message)
+            .map_or(&[], |m| m.entry.blocks.as_slice())
     }
-    pub fn edge_id(&self, dir:i8)->Option<String> {
-        Some(if dir<0 { self.messages.first()? } else { self.messages.last()? }.entry.id.clone())
+    pub fn edge_id(&self, dir: i8) -> Option<String> {
+        Some(
+            if dir < 0 {
+                self.messages.first()?
+            } else {
+                self.messages.last()?
+            }
+            .entry
+            .id
+            .clone(),
+        )
     }
-    pub fn restore_folds(&mut self){self.prepare(false);}
-    pub fn reveal(&mut self, id:&str)->bool {
-        let Some(index)=self.messages.iter().position(|m|m.entry.id==id) else{return false};
+    pub(super) fn exceeds_window(&self, entries: &[Entry]) -> bool {
+        self.messages.len() + entries.len() > MAX_ENTRIES
+            || self.size + entries.iter().map(bytes).sum::<usize>() > MAX_BYTES
+    }
+    pub(super) fn latest_page(&self) -> Self {
+        let mut tail = Self::default();
+        let start = self.messages.len().saturating_sub(100);
+        tail.groups.clone_from(&self.groups);
+        tail.expanded.clone_from(&self.expanded);
+        tail.apply(Batch {
+            entries: self.messages[start..]
+                .iter()
+                .map(|m| m.entry.clone())
+                .collect(),
+            reset: true,
+            has_more: Some(true),
+            own_turn: None,
+            prepend: false,
+            stale: false,
+            reason: None,
+        });
+        tail
+    }
+    pub fn restore_folds(&mut self) {
+        self.prepare(false);
+    }
+    pub fn reveal(&mut self, id: &str, query: &str) -> bool {
+        let Some(index) = self.messages.iter().position(|m| m.entry.id == id) else {
+            return false;
+        };
         self.feed.hold();
-        for kind in ["process","tools"] {
-            if self.rows.iter().any(|r|r.message==index && !matches!(r.kind.as_ref(),"process"|"tools")){break;}
-            if let Some(row)=self.rows.iter().rev().find(|r|r.message<=index && r.kind.as_ref()==kind && !r.expanded) {
-                let key=row.id.to_string();
+        // A turn header and its notice can share the first message's index.
+        let content = |r: &Row| {
+            r.message == index
+                && r.id.as_ref() == id
+                && !matches!(
+                    r.kind.as_ref(),
+                    "process" | "process-end" | "tools" | "notice"
+                )
+        };
+        for kind in ["process", "tools"] {
+            if self.rows.iter().any(content) {
+                break;
+            }
+            if let Some(row) = self
+                .rows
+                .iter()
+                .rev()
+                .find(|r| r.message <= index && r.kind.as_ref() == kind && !r.expanded)
+            {
+                let key = row.id.to_string();
                 self.process(&key);
             }
         }
-        if self.rows.iter().any(|r|r.message==index && r.collapsed()) && self.expanded.insert(id.into()) {self.prepare(false);}
-        if let Some(i)=self.rows.iter().position(|r|r.message==index).or_else(||self.rows.iter().position(|r|r.message>=index)) {
-            self.feed.list.scroll_to(gpui::ListOffset{item_ix:i,offset_in_item:gpui::px(0.)});
+        if self
+            .rows
+            .iter()
+            .any(|r| r.message == index && r.collapsed())
+            && self.expanded.insert(id.into())
+        {
+            self.prepare(false);
+        }
+        let needle = query.trim().to_lowercase();
+        let hit = self.rows.iter().position(|r| {
+            content(r) && (needle.is_empty() || r.body.to_lowercase().contains(&needle))
+        });
+        if let Some(i) = hit.or_else(|| self.rows.iter().position(content)) {
+            self.feed.list.scroll_to(gpui::ListOffset {
+                item_ix: i,
+                offset_in_item: gpui::px(0.),
+            });
             return true;
         }
         false
@@ -210,49 +287,83 @@ impl Transcript {
     pub fn begin_prompt(&mut self, local_id: u64, text: String) {
         let id = format!("local-prompt:{local_id}");
         self.apply(Batch {
-            own_turn: None, prepend: false, has_more: None, reset: false,
-            stale: false, reason: None,
-            entries: vec![Entry { id, kind: "user".into(), text, ..Default::default() }],
+            own_turn: None,
+            prepend: false,
+            has_more: None,
+            reset: false,
+            stale: false,
+            reason: None,
+            entries: vec![Entry {
+                id,
+                kind: "user".into(),
+                text,
+                ..Default::default()
+            }],
         });
         self.loaded = false;
-        if let Some(row) = self.rows.first() { self.feed.on_own_send(row.key); }
+        if let Some(row) = self.rows.first() {
+            self.feed.on_own_send(row.key);
+        }
     }
 
     pub fn pending_prompt(&self) -> bool {
         matches!(self.messages.as_slice(), [m] if m.entry.id.starts_with("local-prompt:"))
     }
 
-    pub fn pending_send(&mut self,id:&str,text:Option<&String>){
-        if let Some(text)=text {
-            self.apply(Batch{own_turn:None,prepend:false,has_more:None,reset:false,stale:false,reason:None,
-                entries:vec![Entry{id:id.into(),kind:"user".into(),text:text.clone(),..Default::default()}]});
-            self.sending=Some(id.into());
-            if self.feed.following() && let Some(row)=self.rows.iter().find(|r|r.id.as_ref()==id){self.feed.on_own_send(row.key);}
-        }else if self.sending.as_deref()==Some(id){
-            self.sending=None;
-            self.messages.retain(|m|m.entry.id!=id);
-            self.size=self.messages.iter().map(|m|bytes(&m.entry)).sum();
+    pub fn pending_send(&mut self, id: &str, text: Option<&String>) {
+        if let Some(text) = text {
+            self.apply(Batch {
+                own_turn: None,
+                prepend: false,
+                has_more: None,
+                reset: false,
+                stale: false,
+                reason: None,
+                entries: vec![Entry {
+                    id: id.into(),
+                    kind: "user".into(),
+                    text: text.clone(),
+                    ..Default::default()
+                }],
+            });
+            self.sending = Some(id.into());
+            if self.feed.following()
+                && let Some(row) = self.rows.iter().find(|r| r.id.as_ref() == id)
+            {
+                self.feed.on_own_send(row.key);
+            }
+        } else if self.sending.as_deref() == Some(id) {
+            self.sending = None;
+            self.messages.retain(|m| m.entry.id != id);
+            self.size = self.messages.iter().map(|m| bytes(&m.entry)).sum();
             self.prepare(false);
         }
     }
     pub fn apply(&mut self, mut batch: Batch) {
-        if let Some(id)=&self.sending && (batch.reset || batch.entries.iter().any(|e|&e.id==id)){self.sending=None;}
+        if let Some(id) = &self.sending
+            && (batch.reset || batch.entries.iter().any(|e| &e.id == id))
+        {
+            self.sending = None;
+        }
         if self.pending_prompt() && !batch.stale {
-            if batch.entries.iter().all(Entry::is_patch) { return; }
+            if batch.entries.iter().all(Entry::is_patch) {
+                return;
+            }
             // The first authoritative window replaces the local user entry in this list.
             batch.reset = true;
         }
         self.stale = batch.stale.then(|| {
-            match batch.reason.as_deref() {
-                Some("auth_required") => "Agent 需要登录，请完成身份验证",
-                Some("no_agent_session") => "无法确认 Agent 会话 ID，未读取其他会话的记录",
-                Some("record_not_found") => "尚未找到对应的聊天记录",
-                Some("machine_changed" | "association_changed") => "会话关联已变化",
-                Some("unknown_session") => "当前会话不可用",
-                Some("offline") => "机器离线",
-                Some("record_replaced") => "记录文件已更换",
-                Some("history_refresh_failed") => "历史刷新失败，已保留上次可读内容",
-                Some("history_unmatched") => "无法确认部分历史消息的归属，已保留本地记录",
+            use tedr_protocol::timeline::HistoryIssue::*;
+            match batch.reason {
+                Some(AuthRequired) => "Agent 需要登录，请完成身份验证",
+                Some(NoAgentSession) => "无法确认 Agent 会话 ID，未读取其他会话的记录",
+                Some(RecordNotFound) => "未找到原始聊天记录",
+                Some(MachineChanged | AssociationChanged) => "会话关联已变化",
+                Some(UnknownSession) => "当前会话不可用",
+                Some(Offline) => "机器离线",
+                Some(RecordReplaced) => "记录文件已更换",
+                Some(HistoryRefreshFailed) => "历史记录读取失败",
+                Some(HistoryUnmatched) => "无法确认部分历史消息的归属，已保留本地记录",
                 _ => "暂时无法读取聊天记录",
             }
             .to_owned()
@@ -269,11 +380,16 @@ impl Transcript {
         }
         let reset = batch.reset && !batch.stale;
         let prepend = batch.prepend && !reset;
-        if !reset && !prepend && !batch.stale && let [delta] = batch.entries.as_slice()
+        if !reset
+            && !prepend
+            && !batch.stale
+            && let [delta] = batch.entries.as_slice()
             && let Some(last) = self.messages.last_mut()
-            && last.entry.id == delta.id && delta.offset == Some(last.entry.text.len())
+            && last.entry.id == delta.id
+            && delta.offset == Some(last.entry.text.len())
             && matches!(last.entry.kind.as_str(), "assistant" | "thinking")
-            && !delta.text.is_empty() && self.size + delta.text.len() <= MAX_BYTES
+            && !delta.text.is_empty()
+            && self.size + delta.text.len() <= MAX_BYTES
         {
             last.entry.text.push_str(&delta.text);
             self.size += delta.text.len();
@@ -297,8 +413,11 @@ impl Transcript {
             if entry.kind == "toolUpdate" {
                 if let Some(&index) = indices.get(&entry.id) {
                     let tool = &mut self.messages[index].entry;
-                    if tool.kind == "tool" && tool.turn.id == entry.turn.id && !tool.removed()
-                        && tool.status != entry.status {
+                    if tool.kind == "tool"
+                        && tool.turn.id == entry.turn.id
+                        && !tool.removed()
+                        && tool.status != entry.status
+                    {
                         tool.status = entry.status;
                         changed = true;
                     }
@@ -373,24 +492,28 @@ impl Transcript {
             self.messages.rotate_left(original);
         }
         let mut total = 0;
-        let keep = self
-            .messages
-            .iter()
-            .rev()
-            .take(MAX_ENTRIES)
-            .take_while(|m| {
-                total += bytes(&m.entry);
-                total <= MAX_BYTES
-            })
-            .count();
-        if self.messages.len() > keep {
-            self.has_more = false;
+        let len = self.messages.len();
+        let mut keep = 0;
+        for i in 0..len.min(MAX_ENTRIES) {
+            let index = if prepend { i } else { len - 1 - i };
+            let next = total + bytes(&self.messages[index].entry);
+            if i > 0 && next > MAX_BYTES {
+                break;
+            }
+            total = next;
+            keep += 1;
         }
-        self.messages.drain(..self.messages.len() - keep);
-        self.size = total.min(MAX_BYTES);
+        if prepend {
+            self.messages.truncate(keep);
+        } else if len > keep {
+            self.messages.drain(..len - keep);
+            self.has_more = true;
+        }
+        self.size = total;
         let live: HashSet<_> = self.messages.iter().map(|m| m.entry.id.as_str()).collect();
         self.expanded.retain(|id| live.contains(id.as_str()));
-        self.groups.retain(|id| id.starts_with("turn:") || live.contains(id.as_str()));
+        self.groups
+            .retain(|id| id.starts_with("turn:") || live.contains(id.as_str()));
         self.prepare(reset);
     }
     pub fn toggle(&mut self, id: &str) {
@@ -413,18 +536,34 @@ impl Transcript {
         let completed = matches!(place, Placement::Activity(true) | Placement::Linked);
         let m = &self.messages[message];
         let e = &m.entry;
-        let expanded = matches!(place, Placement::Linked) || self.expanded.contains(&e.id) || nested && e.kind == "thinking";
-        let failure = e.failure_parts().map(|(title,_)|title);
-        let fold = failure.is_some() || e.tool_activity() || matches!(e.kind.as_str(), "thinking" | "compaction");
+        let expanded = matches!(place, Placement::Linked)
+            || self.expanded.contains(&e.id)
+            || nested && e.kind == "thinking";
+        let failure = e.failure_parts().map(|(title, _)| title);
+        let fold = failure.is_some()
+            || e.tool_activity()
+            || matches!(e.kind.as_str(), "thinking" | "compaction");
         let name = e.name.as_deref().unwrap_or("");
-        let plan = e.implementation_plan().map(|heading| format!("计划 · {heading}"));
+        let plan = e
+            .implementation_plan()
+            .map(|heading| format!("计划 · {heading}"));
         let title: SharedString = match e.kind.as_str() {
             "user" => plan.as_deref().unwrap_or(""),
             "error" => failure.as_deref().unwrap_or(""),
-            "plan" => e.text.lines().next().and_then(|s| s.trim().strip_prefix("# "))
+            "plan" => e
+                .text
+                .lines()
+                .next()
+                .and_then(|s| s.trim().strip_prefix("# "))
                 .map_or("计划", |heading| heading),
             "thinking" => "思考过程",
-            "compaction" => if name.is_empty() { "上下文压缩" } else { name },
+            "compaction" => {
+                if name.is_empty() {
+                    "上下文压缩"
+                } else {
+                    name
+                }
+            }
             "tool" | "diff" | "approval_diff" if !name.is_empty() => name,
             "tool" => "工具",
             "diff" => "文件变更",
@@ -443,7 +582,9 @@ impl Transcript {
             let body = if !expanded && e.kind == "tool" && !e.text.is_empty() {
                 preview = e.text.clone().into();
                 &preview
-            } else { body };
+            } else {
+                body
+            };
             let last = i + 1 == length;
             rows.push(Row {
                 revision: fingerprint((

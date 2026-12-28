@@ -14,9 +14,15 @@ pub(super) struct Group {
 }
 
 // tedr receives separate result and patch entries; Zeron receives tool parts.
-pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>, done:bool) -> Option<Group> {
+pub(super) fn rows_for_entry(
+    messages: &[Message],
+    turn: Range<usize>,
+    done: bool,
+) -> Option<Group> {
     let entry = |i: usize| &messages[i].entry;
-    if turn.is_empty(){return None;}
+    if turn.is_empty() {
+        return None;
+    }
     let parts = turn.collect::<Vec<_>>();
     let owners = parts
         .iter()
@@ -35,7 +41,8 @@ pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>, done:bool
     let mut visible = vec![];
     for i in parts {
         let e = entry(i);
-        if e.kind != "tool" && e.tool_activity()
+        if e.kind != "tool"
+            && e.tool_activity()
             && let Some(owner) = e.call_id.as_deref().and_then(|k| owners.get(k))
         {
             linked.entry(*owner).or_default().push(i);
@@ -96,9 +103,17 @@ pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>, done:bool
         }
     }
     let mut segments = Vec::new();
-    let helpers = visible.iter().all(|&i| entry(i).tool_class() == ToolClass::SubAgent);
+    let helpers = visible
+        .iter()
+        .all(|&i| entry(i).tool_class() == ToolClass::SubAgent);
     if helpers {
-        let label = if running.is_some() { "正在执行" } else if failed > 0 { "已结束" } else { "已完成" };
+        let label = if running.is_some() {
+            "正在执行"
+        } else if failed > 0 {
+            "已结束"
+        } else {
+            "已完成"
+        };
         segments.push(format!("{label} {} 个子任务", visible.len()));
         other = 0;
     }
@@ -133,7 +148,15 @@ pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>, done:bool
         segments.push(format!("{failed} 项失败"));
     }
     if running.is_some() && !helpers {
-        segments.insert(0, if commands>0{"正在执行命令"}else{"正在处理"}.into());
+        segments.insert(
+            0,
+            if commands > 0 {
+                "正在执行命令"
+            } else {
+                "正在处理"
+            }
+            .into(),
+        );
     }
     Some(Group {
         visible,

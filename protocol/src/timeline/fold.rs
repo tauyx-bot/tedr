@@ -26,13 +26,20 @@ impl Fold {
 
 /// Orca nativeChatRowTurnKeys/nativeChatTurnBarRows: compute ownership before
 /// folding; do not reorder journal rows when earlier turns resume.
-pub fn project_turns<'a>(start: usize, len: usize, entry: impl Fn(usize) -> &'a Entry) -> Vec<Fold> {
+pub fn project_turns<'a>(
+    start: usize,
+    len: usize,
+    entry: impl Fn(usize) -> &'a Entry,
+) -> Vec<Fold> {
     use TurnStatus::*;
     let mut groups = std::collections::HashMap::<&str, Vec<usize>>::new();
     let mut spans = Vec::new();
     let mut i = start;
     while i < len {
-        if entry(i).removed() { i += 1; continue; }
+        if entry(i).removed() {
+            i += 1;
+            continue;
+        }
         let first = i;
         let mut native = entry(i).turn.id.as_str();
         i += 1;
@@ -40,49 +47,110 @@ pub fn project_turns<'a>(start: usize, len: usize, entry: impl Fn(usize) -> &'a 
             let e = entry(i);
             if !e.removed() {
                 if (e.kind == "user" && (native.is_empty() || e.turn.id.is_empty()))
-                    || (!native.is_empty() && !e.turn.id.is_empty() && native != e.turn.id) { break; }
-                if native.is_empty() { native = &e.turn.id; }
+                    || (!native.is_empty() && !e.turn.id.is_empty() && native != e.turn.id)
+                {
+                    break;
+                }
+                if native.is_empty() {
+                    native = &e.turn.id;
+                }
             }
             i += 1;
         }
-        let key = if native.is_empty() { &entry(first).id } else { native };
-        groups.entry(key).or_default().extend((first..i).filter(|&n| !entry(n).removed()));
-        spans.push((first,i,key));
+        let key = if native.is_empty() {
+            &entry(first).id
+        } else {
+            native
+        };
+        groups
+            .entry(key)
+            .or_default()
+            .extend((first..i).filter(|&n| !entry(n).removed()));
+        spans.push((first, i, key));
     }
     let mut folds = std::collections::HashMap::new();
     for (key, indices) in groups {
         let rows = || indices.iter().copied();
         let status = rows().rev().find_map(|i| entry(i).turn.status);
         let running = matches!(status, Some(Running | Waiting));
-        let replies = visible_replies(rows().map(&entry)).into_iter().map(|i|indices[i]).collect::<HashSet<_>>();
-        let answer = indices.iter().rposition(|i| replies.contains(i)).map(|last| {
-            let first = indices[..last].iter().rposition(|i| !replies.contains(i)).map_or(0, |i| i + 1);
-            std::sync::Arc::from(&indices[first..=last])
+        let replies = visible_replies(rows().map(&entry))
+            .into_iter()
+            .map(|i| indices[i])
+            .collect::<HashSet<_>>();
+        let answer = indices
+            .iter()
+            .rposition(|i| replies.contains(i))
+            .map(|last| {
+                let first = indices[..last]
+                    .iter()
+                    .rposition(|i| !replies.contains(i))
+                    .map_or(0, |i| i + 1);
+                std::sync::Arc::from(&indices[first..=last])
+            });
+        let process = rows().find(|&i| {
+            entry(i).process_activity() || (entry(i).kind == "assistant" && !replies.contains(&i))
         });
-        let process = rows().find(|&i| entry(i).process_activity() || (entry(i).kind=="assistant" && !replies.contains(&i)));
-        let title = if running { "正在处理…".into() } else {
-            rows().rev().map(&entry).find(|e| e.turn.duration_ms.is_some()).map_or_else(|| "查看过程".into(), |e| e.turn.label())
+        let title = if running {
+            "正在处理…".into()
+        } else {
+            rows()
+                .rev()
+                .map(&entry)
+                .find(|e| e.turn.duration_ms.is_some())
+                .map_or_else(|| "查看过程".into(), |e| e.turn.label())
         };
         let notice = match status {
             Some(Completed) if answer.is_none() && process.is_some() => Some("已完成"),
-            Some(Interrupted | Failed | Unconfirmed) if rows().any(|i| entry(i).kind == "error") => None,
+            Some(Interrupted | Failed | Unconfirmed)
+                if rows().any(|i| entry(i).kind == "error") =>
+            {
+                None
+            }
             Some(Interrupted) => Some("已中断"),
             Some(Unconfirmed) => Some("执行结果未确认"),
             Some(Failed) => Some("任务未完成"),
             _ => None,
         };
-        folds.insert(key,(indices, Fold {key:format!("turn:{key}"),start:0,end:0,process,running,title,answer,notice,replies:replies.into(),prompt:None,continued:false}));
+        folds.insert(
+            key,
+            (
+                indices,
+                Fold {
+                    key: format!("turn:{key}"),
+                    start: 0,
+                    end: 0,
+                    process,
+                    running,
+                    title,
+                    answer,
+                    notice,
+                    replies: replies.into(),
+                    prompt: None,
+                    continued: false,
+                },
+            ),
+        );
     }
-    spans.into_iter().map(|(start,end,key)| {
-        let (indices, fold) = folds.get_mut(key).unwrap();
-        let mut span = fold.clone();
-        span.start=start;
-        span.end=end;
-        span.continued=indices[0]!=start;
-        if let Some(i) = (start..end).rev().find(|&i| entry(i).kind=="user" && !entry(i).removed()) { fold.prompt=Some(i); }
-        if indices.last().is_some_and(|&i|i>=end) {span.notice=None;}
-        span
-    }).collect()
+    spans
+        .into_iter()
+        .map(|(start, end, key)| {
+            let (indices, fold) = folds.get_mut(key).unwrap();
+            let mut span = fold.clone();
+            span.start = start;
+            span.end = end;
+            span.continued = indices[0] != start;
+            if let Some(i) = (start..end)
+                .rev()
+                .find(|&i| entry(i).kind == "user" && !entry(i).removed())
+            {
+                fold.prompt = Some(i);
+            }
+            if indices.last().is_some_and(|&i| i >= end) {
+                span.notice = None;
+            }
+            span
+        })
+        .collect()
 }
 
 pub fn reply_text<'a>(entries: impl Iterator<Item = &'a Entry>) -> String {

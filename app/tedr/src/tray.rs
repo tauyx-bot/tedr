@@ -56,8 +56,10 @@ pub fn hidden() -> bool {
 }
 pub fn apply_placement(saved: Option<[i32; 5]>) {
     let h = hwnd();
-    if !h.is_null() && let Some(bounds)=saved {
-        crate::placement::schedule(h,bounds);
+    if !h.is_null()
+        && let Some(bounds) = saved
+    {
+        crate::placement::schedule(h, bounds);
     }
 }
 fn placement() -> Option<[i32; 5]> {
@@ -277,11 +279,29 @@ unsafe extern "system" fn proc(
                     (5, "设置".into()),
                     (9, "重启应用".into()),
                     (6, "退出桌面".into()),
+                    (0, String::new()),
+                    (
+                        10,
+                        format!(
+                            "构建时间    {}",
+                            option_env!("TEDR_BUILD_TIME").unwrap_or("开发构建")
+                        ),
+                    ),
+                    (
+                        11,
+                        format!(
+                            "Commit    {}",
+                            option_env!("TEDR_BUILD_COMMIT").unwrap_or("未知")
+                        ),
+                    ),
                 ] {
                     let label: Vec<u16> = label.encode_utf16().chain([0]).collect();
                     let flags = if id == 0 {
                         MF_SEPARATOR
-                    } else if id == 3 && waiting == 0 || id == 4 && running == 0 {
+                    } else if matches!(id, 10 | 11)
+                        || id == 3 && waiting == 0
+                        || id == 4 && running == 0
+                    {
                         MF_GRAYED
                     } else {
                         MF_STRING
@@ -373,7 +393,9 @@ pub fn install(window: &mut Window, cx: &mut App, desk: &Entity<Desk>) {
                 let _ = cx.update(|w, cx| {
                     weak.update(cx, |d, cx| {
                         if action == 8 {
-                            if !hidden(){crate::placement::sync_viewport(w,cx);}
+                            if !hidden() {
+                                crate::placement::sync_viewport(w, cx);
+                            }
                             if d.settings.loaded
                                 && let Some(p) = placement()
                                 && d.settings.options.placement != Some(p)

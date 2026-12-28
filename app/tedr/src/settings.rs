@@ -64,22 +64,65 @@ impl Desk {
     }
     fn manage(&mut self, operation: Op, w: &mut Window, cx: &mut Context<Self>) {
         let risk = match &operation {
-            Op::RemoveMachine(id) => Some((id,"移除机器","将断开连接并移除登记。远端项目文件和历史记录会保留。")),
-            Op::UpdateMachine(id) => Some((id,"更新远端 Core","更新会重新连接，可能中断远端任务。")),
-            Op::ReconnectMachine(id) if self.state.data.machines.iter().any(|m|m.id==*id && m.online) => Some((id,"重新连接","将断开当前连接，暂时无法收发消息。")),
-            Op::SaveMachine(c) => self.state.data.machines.iter().find(|m|m.id==c.id).and_then(|m|m.detail.as_ref()).and_then(|m| {
-                if c.paused && !m.config.paused {Some((&c.id,"暂停连接","将断开当前连接并暂停自动重连。"))}
-                else if c.alias!=m.config.alias || c.address!=m.config.address {Some((&c.id,"更改连接目标","将断开现有连接，并使用新地址或 SSH 别名。"))}
-                else {None}
-            }),
+            Op::RemoveMachine(id) => Some((
+                id,
+                "移除机器",
+                "将断开连接并移除登记。远端项目文件和历史记录会保留。",
+            )),
+            Op::UpdateMachine(id) => {
+                Some((id, "更新远端 Core", "更新会重新连接，可能中断远端任务。"))
+            }
+            Op::ReconnectMachine(id)
+                if self
+                    .state
+                    .data
+                    .machines
+                    .iter()
+                    .any(|m| m.id == *id && m.online) =>
+            {
+                Some((id, "重新连接", "将断开当前连接，暂时无法收发消息。"))
+            }
+            Op::SaveMachine(c) => self
+                .state
+                .data
+                .machines
+                .iter()
+                .find(|m| m.id == c.id)
+                .and_then(|m| m.detail.as_ref())
+                .and_then(|m| {
+                    if c.paused && !m.config.paused {
+                        Some((&c.id, "暂停连接", "将断开当前连接并暂停自动重连。"))
+                    } else if c.alias != m.config.alias || c.address != m.config.address {
+                        Some((
+                            &c.id,
+                            "更改连接目标",
+                            "将断开现有连接，并使用新地址或 SSH 别名。",
+                        ))
+                    } else {
+                        None
+                    }
+                }),
             _ => None,
         };
-        if let Some((id,action,detail))=risk {
-            let name=self.state.data.machines.iter().find(|m|m.id==*id).map_or(id.as_str(),|m|m.name.as_str());
-            Self::confirm_risk(&format!("{action}：{name}？"),detail,action,w,cx,move |d,w,cx|d.manage_confirmed(operation,w,cx));
+        if let Some((id, action, detail)) = risk {
+            let name = self
+                .state
+                .data
+                .machines
+                .iter()
+                .find(|m| m.id == *id)
+                .map_or(id.as_str(), |m| m.name.as_str());
+            Self::confirm_risk(
+                &format!("{action}：{name}？"),
+                detail,
+                action,
+                w,
+                cx,
+                move |d, w, cx| d.manage_confirmed(operation, w, cx),
+            );
             return;
         }
-        self.manage_confirmed(operation,w,cx);
+        self.manage_confirmed(operation, w, cx);
     }
     fn manage_confirmed(&mut self, operation: Op, w: &mut Window, cx: &mut Context<Self>) {
         let machine = match operation {
@@ -450,29 +493,36 @@ impl Desk {
         }
         self.save_preferences();
         self.settings.restarting = true;
-        let rx = submit("local", None, Action::Manage { operation: Op::ShutdownLocal });
+        let rx = submit(
+            "local",
+            None,
+            Action::Manage {
+                operation: Op::ShutdownLocal,
+            },
+        );
         cx.spawn(async move |this, cx| {
-            let accepted =
-                matches!(rx.await, Ok(Reply::Managed(Managed::Saved)));
+            let accepted = matches!(rx.await, Ok(Reply::Managed(Managed::Saved)));
             let _ = this.update(cx, |d, cx| {
                 d.settings.restarting = false;
                 if !accepted {
-                    d.settings.message =
-                        "本机 Core 未确认重启，请检查版本".into();
+                    d.settings.message = "本机 Core 未确认重启，请检查版本".into();
                 } else if apply {
                     match crate::update::schedule() {
                         Ok(()) => cx.quit(),
                         Err(e) => d.settings.message = e.to_string(),
                     }
                 } else {
-                    if let Err(e) = tedr_protocol::endpoint::request_remote_restart(&tedr_protocol::endpoint::root()) {
+                    if let Err(e) = tedr_protocol::endpoint::request_remote_restart(
+                        &tedr_protocol::endpoint::root(),
+                    ) {
                         d.settings.message = format!("无法登记远程重启：{e}");
                         cx.notify();
                         return;
                     }
                     match std::env::current_exe().and_then(|exe| {
                         std::process::Command::new(exe.with_file_name("tedr.exe"))
-                            .arg("--restart-desktop").spawn()
+                            .arg("--restart-desktop")
+                            .spawn()
                     }) {
                         Ok(_) => cx.quit(),
                         Err(e) => d.settings.message = format!("桌面重启失败：{e}"),
@@ -490,14 +540,44 @@ impl Desk {
         if self.settings.restarting {
             return panel.child("正在重启…");
         }
-        if !crate::update::ready() { return panel; }
+        if !crate::update::ready() {
+            return panel;
+        }
         let label = "重启并应用更新";
-        panel.child(Button::new("apply-update").label(label).primary().on_click(cx.listener(move |d,_,w,cx| {
-                let count = d.state.data.sessions.iter().filter(|s| s.machine_id == "local" && matches!(s.status,
-                    tedr_protocol::SessionStatus::Working | tedr_protocol::SessionStatus::Blocked | tedr_protocol::SessionStatus::Unknown)).count();
-                if count == 0 && d.state.link == Link::Live {d.restart_app(true,cx);return;}
-                Self::confirm_risk(&format!("{label}？"), &format!("本机有 {count} 个活动或状态未知的任务，重启可能中断任务。"),label,w,cx,move |d,_,cx|d.restart_app(true,cx));
-            })))
+        panel.child(
+            Button::new("apply-update")
+                .label(label)
+                .primary()
+                .on_click(cx.listener(move |d, _, w, cx| {
+                    let count = d
+                        .state
+                        .data
+                        .sessions
+                        .iter()
+                        .filter(|s| {
+                            s.machine_id == "local"
+                                && matches!(
+                                    s.status,
+                                    tedr_protocol::SessionStatus::Working
+                                        | tedr_protocol::SessionStatus::Blocked
+                                        | tedr_protocol::SessionStatus::Unknown
+                                )
+                        })
+                        .count();
+                    if count == 0 && d.state.link == Link::Live {
+                        d.restart_app(true, cx);
+                        return;
+                    }
+                    Self::confirm_risk(
+                        &format!("{label}？"),
+                        &format!("本机有 {count} 个活动或状态未知的任务，重启可能中断任务。"),
+                        label,
+                        w,
+                        cx,
+                        move |d, _, cx| d.restart_app(true, cx),
+                    );
+                })),
+        )
     }
     pub(crate) fn settings_page(&self, cx: &mut Context<Self>) -> Div {
         let tabs = ["常规", "机器", "Agent", "关于"];

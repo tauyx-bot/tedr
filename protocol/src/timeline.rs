@@ -104,17 +104,19 @@ pub enum StepState {
 impl Entry {
     /// Keep the original text intact for copy; display the first line only once.
     pub fn failure_parts(&self) -> Option<(String, &str)> {
-        if self.kind != "error" {return None;}
+        if self.kind != "error" {
+            return None;
+        }
         let text = self.text.trim();
         let first = text.lines().next()?;
         let mut chars = first.chars();
         let mut summary: String = chars.by_ref().take(120).collect();
         if chars.next().is_some() {
             summary.push('…');
-            return Some((summary,text));
+            return Some((summary, text));
         }
-        let details = text[first.len()..].trim_start_matches(['\r','\n']);
-        (!details.is_empty()).then_some((summary,details))
+        let details = text[first.len()..].trim_start_matches(['\r', '\n']);
+        (!details.is_empty()).then_some((summary, details))
     }
     pub fn implementation_plan(&self) -> Option<&str> {
         if self.kind != "user" {
@@ -136,8 +138,12 @@ impl Entry {
     }
     /// Expanded body and copy action share the original invocation, not its title.
     pub fn detail_text(&self) -> &str {
-        if self.kind == "tool" && let Some(ContentBlock::ToolCall { input: Some(input), .. }) = self.blocks.first()
-            && !input.trim().is_empty() {
+        if self.kind == "tool"
+            && let Some(ContentBlock::ToolCall {
+                input: Some(input), ..
+            }) = self.blocks.first()
+            && !input.trim().is_empty()
+        {
             return input;
         }
         &self.text
@@ -151,7 +157,8 @@ impl Entry {
         self.status.as_deref() == Some("removed")
     }
     pub fn process_activity(&self) -> bool {
-        !self.removed() && (self.tool_activity() || matches!(self.kind.as_str(), "thinking" | "plan"))
+        !self.removed()
+            && (self.tool_activity() || matches!(self.kind.as_str(), "thinking" | "plan"))
     }
     pub fn is_patch(&self) -> bool {
         matches!(self.kind.as_str(), "turnUpdate" | "toolUpdate")
@@ -159,7 +166,8 @@ impl Entry {
 
     /// The opener can be outside the loaded page. Never insert it as a new row.
     pub fn settle_turn(&mut self, update: &Self) -> bool {
-        if self.turn.id.is_empty() || self.turn.id != update.turn.id
+        if self.turn.id.is_empty()
+            || self.turn.id != update.turn.id
             || (self.turn.status.is_some() && self.id != update.id)
             || !update.settled()
         {
@@ -171,8 +179,11 @@ impl Entry {
     }
 
     pub fn same_item(&self, previous: &Self) -> bool {
-        self.id == previous.id && self.kind == previous.kind && self.turn.id == previous.turn.id
-            && self.turn.item_id == previous.turn.item_id && self.call_id == previous.call_id
+        self.id == previous.id
+            && self.kind == previous.kind
+            && self.turn.id == previous.turn.id
+            && self.turn.item_id == previous.turn.item_id
+            && self.call_id == previous.call_id
     }
 
     pub fn terminal_status(status: Option<&str>) -> bool {
@@ -180,17 +191,31 @@ impl Entry {
     }
 
     fn settled(&self) -> bool {
-        matches!(self.turn.status, Some(TurnStatus::Completed | TurnStatus::Interrupted | TurnStatus::Failed))
+        matches!(
+            self.turn.status,
+            Some(TurnStatus::Completed | TurnStatus::Interrupted | TurnStatus::Failed)
+        )
     }
 
     pub fn stale_replay(&self, previous: &Self) -> bool {
-        Self::stale_snapshot(previous.status.as_deref(), self.status.as_deref(), previous.settled(), self.settled())
+        Self::stale_snapshot(
+            previous.status.as_deref(),
+            self.status.as_deref(),
+            previous.settled(),
+            self.settled(),
+        )
     }
 
-    pub fn stale_snapshot(old: Option<&str>, new: Option<&str>, was_settled: bool, settled: bool) -> bool {
-        old == Some("removed") || (new != Some("removed") && (
-            (was_settled && !settled) || (Self::terminal_status(old) && new == Some("running"))
-        ))
+    pub fn stale_snapshot(
+        old: Option<&str>,
+        new: Option<&str>,
+        was_settled: bool,
+        settled: bool,
+    ) -> bool {
+        old == Some("removed")
+            || (new != Some("removed")
+                && ((was_settled && !settled)
+                    || (Self::terminal_status(old) && new == Some("running"))))
     }
 
     /// Only an explicitly settled snapshot can shorten a streamed reply.
@@ -223,7 +248,11 @@ impl Entry {
             "tool" => next.inherit_tool(previous),
             "diff" if self.name == previous.name && !self.text.is_empty() => {}
             "image" if self.image.as_deref().is_some_and(|data| !data.is_empty()) => {}
-            "resource" if self.blocks.iter().any(|b| matches!(b, ContentBlock::Resource { .. })) => {}
+            "resource"
+                if self
+                    .blocks
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::Resource { .. })) => {}
             "plan" | "result" => {}
             _ => return None,
         }
@@ -328,6 +357,23 @@ pub struct Entry {
     pub offset: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryIssue {
+    AuthRequired,
+    NoAgentSession,
+    RecordNotFound,
+    MachineChanged,
+    AssociationChanged,
+    UnknownSession,
+    Offline,
+    RecordReplaced,
+    HistoryRefreshFailed,
+    HistoryUnmatched,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Batch {
     #[serde(rename = "ownTurn")]
@@ -339,7 +385,7 @@ pub struct Batch {
     pub reset: bool,
     pub stale: bool,
     pub entries: Vec<Entry>,
-    pub reason: Option<String>,
+    pub reason: Option<HistoryIssue>,
 }
 
 impl Batch {

@@ -85,11 +85,12 @@ impl Drop for Subscription {
 }
 impl Subscription {
     pub fn older(&self) -> Result<()> {
-        self.link.tx
+        self.link
+            .tx
             .try_send(tedr_protocol::frame(
                 &json!({"method":"history","sub":self.sub}),
             ))
-            .map_err(|_|anyhow!("远端传输繁忙"))
+            .map_err(|_| anyhow!("远端传输繁忙"))
     }
 }
 fn qualify(machine: &str, key: &str) -> Result<String> {

@@ -274,8 +274,11 @@ impl Desk {
                     }
                     cx.subscribe(field, move |desk, field, _: &Changed, cx| {
                         // The same editor moves from its draft key to the Agent session.
-                        let Some(key) = desk.drafts.iter().find_map(|(key, editor)|
-                            (editor.entity_id() == field.entity_id()).then(|| key.clone())) else { return };
+                        let Some(key) = desk.drafts.iter().find_map(|(key, editor)| {
+                            (editor.entity_id() == field.entity_id()).then(|| key.clone())
+                        }) else {
+                            return;
+                        };
                         desk.restore.edit(&key);
                         if let Some(store) = &desk.store {
                             store.save(&key.0, &key.1, field.read(cx).text());

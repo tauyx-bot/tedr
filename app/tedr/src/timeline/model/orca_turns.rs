@@ -13,8 +13,11 @@ impl Transcript {
         }
         self.prepare(false);
     }
-    pub(super) fn prepare(&mut self, _reset: bool) {
+    pub(super) fn prepare(&mut self, reset: bool) {
         self.project_from((0, 0));
+        if reset && !self.preserve_reading {
+            self.feed.settle_history();
+        }
     }
     pub(super) fn project_from(&mut self, (first_message, first_row): (usize, usize)) {
         self.generation = self.generation.wrapping_add(1);
@@ -22,10 +25,14 @@ impl Transcript {
         let mut active = HashSet::new();
         let mut headers = HashSet::new();
         let entry = |i: usize| &self.messages[i].entry;
-        self.tail = (0,0);
+        self.tail = (0, 0);
         for turn in project_turns(first_message, self.messages.len(), entry) {
             let start = turn.start;
-            self.tail = if turn.continued { (0,0) } else { (start, first_row + rows.len()) };
+            self.tail = if turn.continued {
+                (0, 0)
+            } else {
+                (start, first_row + rows.len())
+            };
             let (end, running, process) = (turn.end, turn.running, turn.process);
             let key = turn.key.clone();
             let boundary = turn.answer.as_ref().map_or(end, |parts| parts[0]);
@@ -106,7 +113,10 @@ impl Transcript {
                     }
                     self.push(&mut rows, i, Placement::Activity(!running), None, None);
                 } else {
-                    let range = turn.answer.as_ref().filter(|parts| parts.last() == Some(&i));
+                    let range = turn
+                        .answer
+                        .as_ref()
+                        .filter(|parts| parts.last() == Some(&i));
                     self.push(&mut rows, i, Placement::Body, range, prompt);
                 }
                 i += 1;
@@ -126,7 +136,8 @@ impl Transcript {
             }
         }
         if first_message == 0 {
-            self.groups.retain(|id| !id.starts_with("turn:") || headers.contains(id));
+            self.groups
+                .retain(|id| !id.starts_with("turn:") || headers.contains(id));
             self.manual_closed.retain(|id| headers.contains(id));
             self.auto_open = active;
         } else {
@@ -134,7 +145,7 @@ impl Transcript {
             self.auto_open.extend(active);
         }
         self.feed.sync_from(&self.rows, &rows, first_row);
-        self.changed_from=first_row;
+        self.changed_from = first_row;
         self.rows.truncate(first_row);
         self.rows.extend(rows);
     }

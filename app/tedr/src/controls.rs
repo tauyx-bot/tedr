@@ -60,7 +60,7 @@ pub(super) struct Controls {
     files: HashMap<DraftKey, Vec<Attachment>>,
     selected: Option<DraftKey>,
     input_watch: Option<(EntityId, Subscription)>,
-    last_hint: Option<((String,String,&'static str),std::time::Instant)>,
+    last_hint: Option<((String, String, &'static str), std::time::Instant)>,
 }
 impl Controls {
     pub fn busy(&self, key: &DraftKey) -> bool {
@@ -147,11 +147,7 @@ impl Desk {
         if !self.is_home() || self.can_chat() {
             return;
         }
-        let candidates = [
-            Agent::Codex,
-            Agent::Pi,
-            Agent::Cursor,
-        ];
+        let candidates = [Agent::Codex, Agent::Pi, Agent::Cursor];
         if let Some(agent) = candidates
             .into_iter()
             .find(|a| self.agent_enabled(a.provider().unwrap_or_default()))
@@ -162,7 +158,10 @@ impl Desk {
     }
     pub(crate) fn composer_key(&self) -> Option<DraftKey> {
         if self.is_home() {
-            Some((self.state.machine.clone()?, format!("new:{}", self.state.project.as_deref().unwrap_or_default())))
+            Some((
+                self.state.machine.clone()?,
+                format!("new:{}", self.state.project.as_deref().unwrap_or_default()),
+            ))
         } else {
             current(&self.state)
         }
@@ -306,14 +305,27 @@ impl Desk {
             .as_ref()
             .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Unknown);
         if !needs && !confirmed {
-            let Some(session) = &self.state.current else { return };
+            let Some(session) = &self.state.current else {
+                return;
+            };
             let started = session.updated_at;
-            Self::confirm_risk(&format!("中断「{}」的任务？", self.display_title(session)),
-                "将停止当前执行，已经写入的文件不会自动还原。", "中断任务", w, cx, move |d,w,cx| {
-                    if current(&d.state) == Some(key) && d.state.current.as_ref().is_some_and(|s|s.updated_at == started) {
-                        d.interrupt(true,w,cx);
+            Self::confirm_risk(
+                &format!("中断「{}」的任务？", self.display_title(session)),
+                "将停止当前执行，已经写入的文件不会自动还原。",
+                "中断任务",
+                w,
+                cx,
+                move |d, w, cx| {
+                    if current(&d.state) == Some(key)
+                        && d.state
+                            .current
+                            .as_ref()
+                            .is_some_and(|s| s.updated_at == started)
+                    {
+                        d.interrupt(true, w, cx);
                     }
-                });
+                },
+            );
             return;
         }
         if needs && (!confirmed || self.controls.confirm.as_ref() != Some(&key)) {
@@ -390,16 +402,26 @@ impl Desk {
                 confirm_unknown: false
             }
         );
-        let preview=match &action {
-            Action::Send{text,..} if self.state.current.as_ref().is_some_and(|s|s.status==tedr_protocol::SessionStatus::Idle)=>Some(text.clone()),
-            _=>None,
+        let preview = match &action {
+            Action::Send { text, .. }
+                if self
+                    .state
+                    .current
+                    .as_ref()
+                    .is_some_and(|s| s.status == tedr_protocol::SessionStatus::Idle) =>
+            {
+                Some(text.clone())
+            }
+            _ => None,
         };
-        let (id,rx)=tedr_protocol::control::submit_identified(&key.0,Some(&key.1),action);
-        if let Some(text)=preview.as_ref(){self.pending_send(&key,&id,Some(text),cx);}
+        let (id, rx) = tedr_protocol::control::submit_identified(&key.0, Some(&key.1), action);
+        if let Some(text) = preview.as_ref() {
+            self.pending_send(&key, &id, Some(text), cx);
+        }
         cx.spawn(async move |this, cx| {
             let reply = receive(rx, cx).await;
-            if preview.is_some() && !matches!(reply,Reply::Submitted){
-                let _=this.update(cx,|d,cx|d.pending_send(&key,&id,None,cx));
+            if preview.is_some() && !matches!(reply, Reply::Submitted) {
+                let _ = this.update(cx, |d, cx| d.pending_send(&key, &id, None, cx));
             }
             loop {
                 let result = this.update(cx, |desk, cx| {

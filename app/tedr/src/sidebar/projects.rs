@@ -8,9 +8,15 @@ impl Desk {
         let mid = self.state.machine.clone().unwrap_or_default();
         let key = format!("project:{mid}:{path}");
         let open = path.clone();
-        let pop = Button::new("more").ghost().compact().icon(Icon::new(Glyph::Ellipsis))
-            .tooltip("项目选项").dropdown_menu_with_anchor(Anchor::TopRight,
-                context::project_menu(cx.weak_entity(),mid.clone(),path.clone()));
+        let pop = Button::new("more")
+            .ghost()
+            .compact()
+            .icon(Icon::new(Glyph::Ellipsis))
+            .tooltip("项目选项")
+            .dropdown_menu_with_anchor(
+                Anchor::TopRight,
+                context::project_menu(cx.weak_entity(), mid.clone(), path.clone()),
+            );
         let add = Button::new("create")
             .ghost()
             .compact()
@@ -21,21 +27,46 @@ impl Desk {
                 desk.new_page(Some(open.clone()), w, cx);
             }));
         let toggle = path.clone();
-        let item = div().id("toggle").flex().h(px(32.)).items_center().min_w_0().gap_2().pl_2()
-            .cursor_pointer().child(icon(if favorite {"star"} else {"folder"}, 15., 0x626265))
+        let item = div()
+            .id("toggle")
+            .flex()
+            .h(px(32.))
+            .items_center()
+            .min_w_0()
+            .gap_2()
+            .pl_2()
+            .cursor_pointer()
+            .child(icon(
+                if favorite { "star" } else { "folder" },
+                15.,
+                0x626265,
+            ))
             .child(div().flex_1().min_w_0().truncate().child(name))
-            .on_click(cx.listener(move |desk,_,_,cx| {
-                desk.change_project(if expanded {"collapse"} else {"expand"},toggle.clone(),None,cx);
+            .on_click(cx.listener(move |desk, _, _, cx| {
+                desk.change_project(
+                    if expanded { "collapse" } else { "expand" },
+                    toggle.clone(),
+                    None,
+                    cx,
+                );
             }));
         let group = div()
             .group("project-row")
-            .rounded(px(10.)).hover(|s|s.bg(rgb(0xefeff0)))
+            .rounded(px(10.))
+            .hover(|s| s.bg(rgb(0xefeff0)))
             .id(SharedString::from(key.clone()))
             .flex()
             .items_center()
-            .child(self.tracked(div(), key.clone(), "button", path.clone(), expanded)
-                .flex_1().min_w_0()
-                .child(item.context_menu(context::project_menu(cx.weak_entity(),mid,path.clone()))))
+            .child(
+                self.tracked(div(), key.clone(), "button", path.clone(), expanded)
+                    .flex_1()
+                    .min_w_0()
+                    .child(item.context_menu(context::project_menu(
+                        cx.weak_entity(),
+                        mid,
+                        path.clone(),
+                    ))),
+            )
             .child(
                 self.tracked(div(), format!("more:{key}"), "button", "项目选项", false)
                     .id("project-more-slot")
@@ -55,20 +86,30 @@ impl Desk {
     pub(super) fn project_tree(&self, cx: &mut Context<Self>) -> Div {
         let mut list = div().flex().flex_col().flex_none();
         for path in self.paths() {
-            list = list.child(self.project_row(path.clone(),cx));
+            list = list.child(self.project_row(path.clone(), cx));
             if self.project_info(&path).is_some_and(|p| !p.collapsed) {
-                let key = (self.state.machine.clone().unwrap_or_default(),path.clone());
+                let key = (self.state.machine.clone().unwrap_or_default(), path.clone());
                 let limit = self.nav.project_limits.get(&key).copied().unwrap_or(20);
-                let (pinned, sessions) = self.nav.split_pins(self.state.sessions.iter().filter(|s|s.cwd == path));
-                for session in pinned.into_iter().chain(sessions.iter().copied().take(limit)) {
-                    list = list.child(self.session_row(session,true,cx));
+                let (pinned, sessions) = self
+                    .nav
+                    .split_pins(self.state.sessions.iter().filter(|s| s.cwd == path));
+                for session in pinned
+                    .into_iter()
+                    .chain(sessions.iter().copied().take(limit))
+                {
+                    list = list.child(self.session_row(session, true, cx));
                 }
                 if sessions.len() > limit {
-                    list = list.child(Button::new(SharedString::from(format!("more-sessions:{path}")))
-                        .ghost().compact().label("加载更多").on_click(cx.listener(move |desk,_,_,cx| {
-                            desk.nav.project_limits.insert(key.clone(),limit+20);
-                            cx.notify();
-                        })));
+                    list = list.child(
+                        Button::new(SharedString::from(format!("more-sessions:{path}")))
+                            .ghost()
+                            .compact()
+                            .label("加载更多")
+                            .on_click(cx.listener(move |desk, _, _, cx| {
+                                desk.nav.project_limits.insert(key.clone(), limit + 20);
+                                cx.notify();
+                            })),
+                    );
                 }
             }
         }
@@ -381,7 +422,8 @@ impl Desk {
     }
     pub(crate) fn new_project_button(&self, id: &'static str, cx: &Context<Self>) -> Div {
         self.tracked(div(), id, "button", "新建项目", false)
-            .flex_none().w(px(32.))
+            .flex_none()
+            .w(px(32.))
             .child(
                 Button::new(id)
                     .ghost()

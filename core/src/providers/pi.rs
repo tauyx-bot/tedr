@@ -1,26 +1,32 @@
-use super::{events::Event, *};
 pub(crate) use super::orca_pi_failure::assistant_error;
+use super::{events::Event, *};
 use serde::Deserialize;
 
-pub(crate) fn block(block:&V)->Option<(&'static str,String)> {
+pub(crate) fn block(block: &V) -> Option<(&'static str, String)> {
     use pi_rpc::protocol::ContentBlock;
     match text(&block["type"]) {
         "image" => {
-            let mime=text(&block["mimeType"]);
-            let data=text(&block["data"]);
-            return (matches!(mime,"image/png"|"image/jpeg"|"image/gif"|"image/webp")
-                && !data.is_empty() && !data.starts_with("blob:") && data.len()<=4*1024*1024)
-                .then(|| ("image",format!("data:{mime};base64,{data}")));
+            let mime = text(&block["mimeType"]);
+            let data = text(&block["data"]);
+            return (matches!(
+                mime,
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+            ) && !data.is_empty()
+                && !data.starts_with("blob:")
+                && data.len() <= 4 * 1024 * 1024)
+                .then(|| ("image", format!("data:{mime};base64,{data}")));
         }
         "thinking" if block["redacted"] == true => return None,
-        "thinking" if block["thinking"].is_null() => return Some(("thinking",block["text"].as_str()?.into())),
+        "thinking" if block["thinking"].is_null() => {
+            return Some(("thinking", block["text"].as_str()?.into()));
+        }
         "text" | "thinking" => (),
-        _=>return None,
+        _ => return None,
     }
     match ContentBlock::deserialize(block).ok()? {
-        ContentBlock::Text{text,..}=>Some(("assistant",text)),
-        ContentBlock::Thinking{thinking,..}=>Some(("thinking",thinking)),
-        _=>None,
+        ContentBlock::Text { text, .. } => Some(("assistant", text)),
+        ContentBlock::Thinking { thinking, .. } => Some(("thinking", thinking)),
+        _ => None,
     }
 }
 
@@ -62,7 +68,10 @@ impl Messages {
         } else {
             kind
         };
-        format!("message:{}:{index}:{channel}", self.active.as_deref().unwrap_or_default())
+        format!(
+            "message:{}:{index}:{channel}",
+            self.active.as_deref().unwrap_or_default()
+        )
     }
     pub fn end(&mut self) {
         self.active = None;
@@ -72,9 +81,12 @@ impl Messages {
 #[test]
 fn missing_index_is_zero_but_invalid_index_is_not() {
     let mut frame = json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"valid"}});
-    assert!(matches!(event(&frame, |_| None),Event::BlockDelta{index:0,..}));
-    frame["assistantMessageEvent"]["contentIndex"]=json!(-1);
-    assert!(matches!(event(&frame, |_| None),Event::Ignore));
+    assert!(matches!(
+        event(&frame, |_| None),
+        Event::BlockDelta { index: 0, .. }
+    ));
+    frame["assistantMessageEvent"]["contentIndex"] = json!(-1);
+    assert!(matches!(event(&frame, |_| None), Event::Ignore));
 }
 
 #[test]
@@ -83,8 +95,10 @@ fn redacted_blocks_never_replace_visible_content() {
         {"type":"thinking","redacted":true,"thinking":"hidden"},
         {"type":"unknown"}, {"type":"text","text":"answer"}
     ]}});
-    let Event::MessageEnd(blocks) = event(&frame, |_| None) else {panic!()};
-    assert_eq!(blocks,[(2,"assistant","answer".to_owned())]);
+    let Event::MessageEnd(blocks) = event(&frame, |_| None) else {
+        panic!()
+    };
+    assert_eq!(blocks, [(2, "assistant", "answer".to_owned())]);
 }
 
 #[test]
@@ -122,10 +136,16 @@ fn concurrent_blocks_and_repeated_stamps() {
 fn compaction(frame: &V) -> Option<tedr_protocol::timeline::Entry> {
     use tedr_protocol::timeline::Entry;
     let result = &frame["result"];
-    let mut row = Entry { kind: "compaction".into(), ..Default::default() };
+    let mut row = Entry {
+        kind: "compaction".into(),
+        ..Default::default()
+    };
     if result.is_object() {
         row.text = text(&result["summary"]).into();
-        if let (Some(before), Some(after)) = (result["tokensBefore"].as_u64(), result["estimatedTokensAfter"].as_u64()) {
+        if let (Some(before), Some(after)) = (
+            result["tokensBefore"].as_u64(),
+            result["estimatedTokensAfter"].as_u64(),
+        ) {
             row.name = Some(format!("上下文压缩 · {before} → 约 {after} tokens"));
         }
         if row.text.trim().is_empty() {
@@ -134,7 +154,9 @@ fn compaction(frame: &V) -> Option<tedr_protocol::timeline::Entry> {
         }
     } else {
         let error = text(&frame["errorMessage"]);
-        if frame["aborted"] == true || error.trim().is_empty() { return None; }
+        if frame["aborted"] == true || error.trim().is_empty() {
+            return None;
+        }
         row.name = Some("上下文压缩失败".into());
         row.status = Some("failed".into());
         row.text = error.chars().take(512).collect();
@@ -147,30 +169,49 @@ fn cancelled_compaction_is_not_a_failure() {
     assert!(compaction(&json!({"aborted":true,"errorMessage":"cancelled"})).is_none());
     let error = compaction(&json!({"errorMessage":"unavailable"})).unwrap();
     assert_eq!(error.status.as_deref(), Some("failed"));
-    let result = compaction(&json!({"result":{"tokensBefore":1200,"estimatedTokensAfter":400}})).unwrap();
-    assert_eq!(result.text,"上下文压缩 · 1200 → 约 400 tokens");
+    let result =
+        compaction(&json!({"result":{"tokensBefore":1200,"estimatedTokensAfter":400}})).unwrap();
+    assert_eq!(result.text, "上下文压缩 · 1200 → 约 400 tokens");
 }
 
 // Orca rpc-messages.fileChange and provider-timeline-replacement-patch (empty old file).
-pub(crate) fn file_change(event: &V, args: &V, details: &V) -> Option<tedr_protocol::timeline::Entry> {
-    if event["isError"] == true { return None; }
+pub(crate) fn file_change(
+    event: &V,
+    args: &V,
+    details: &V,
+) -> Option<tedr_protocol::timeline::Entry> {
+    if event["isError"] == true {
+        return None;
+    }
     let call = event["toolCallId"].as_str()?;
-    let path = args["path"].as_str().or(details["path"].as_str()).filter(|s| !s.is_empty());
+    let path = args["path"]
+        .as_str()
+        .or(details["path"].as_str())
+        .filter(|s| !s.is_empty());
     let patch = match text(&event["toolName"]) {
         "write" if args["content"].is_string() => {
             let path = path?;
             let body = text(&args["content"]);
-            if body.encode_utf16().nth(64 * 1024).is_some() || body.matches('\n').nth(16 * 1024).is_some() {
+            if body.encode_utf16().nth(64 * 1024).is_some()
+                || body.matches('\n').nth(16 * 1024).is_some()
+            {
                 return None;
             }
             events::added_file(path, path, body)
         }
         "edit" if !text(&details["patch"]).is_empty() => text(&details["patch"]).to_owned(),
-        _ => details["diff"].as_str().filter(|s| !s.is_empty())?.to_owned(),
+        _ => details["diff"]
+            .as_str()
+            .filter(|s| !s.is_empty())?
+            .to_owned(),
     };
     Some(tedr_protocol::timeline::Entry {
-        id: format!("{call}:diff:0"), kind: "diff".into(), call_id: Some(call.into()),
-        name: path.map(str::to_owned), text: patch, ..Default::default()
+        id: format!("{call}:diff:0"),
+        kind: "diff".into(),
+        call_id: Some(call.into()),
+        name: path.map(str::to_owned),
+        text: patch,
+        ..Default::default()
     })
 }
 
@@ -179,12 +220,20 @@ fn write_patch_limits_and_failures() {
     let write = |content: &str, failed: bool| {
         let v = json!({"type":"tool_execution_end","toolName":"write","toolCallId":"w",
             "args":{"path":"a","content":content},"isError":failed});
-        let Event::Tool(rows) = event(&v, |_| None) else { panic!() };
-        assert_eq!(rows[0].status.as_deref(), Some(if failed { "failed" } else { "completed" }));
+        let Event::Tool(rows) = event(&v, |_| None) else {
+            panic!()
+        };
+        assert_eq!(
+            rows[0].status.as_deref(),
+            Some(if failed { "failed" } else { "completed" })
+        );
         rows.into_iter().find(|r| r.kind == "diff").map(|r| r.text)
     };
     assert_eq!(write("", false).unwrap(), "--- a\n+++ a\n@@ -0,0 +0,0 @@\n");
-    assert_eq!(write("a\r\n\n", false).unwrap(), "--- a\n+++ a\n@@ -0,0 +1,2 @@\n+a\r\n+\n");
+    assert_eq!(
+        write("a\r\n\n", false).unwrap(),
+        "--- a\n+++ a\n@@ -0,0 +1,2 @@\n+a\r\n+\n"
+    );
     assert!(write("failed", true).is_none());
     for mut body in ["\u{20000}".repeat(32768), "\n".repeat(16384)] {
         assert!(write(&body, false).is_some());
@@ -193,7 +242,10 @@ fn write_patch_limits_and_failures() {
     }
 }
 
-pub(super) fn event<'a>(v: &V, tool: impl FnOnce(&str) -> Option<&'a tedr_protocol::timeline::Entry>) -> Event {
+pub(super) fn event<'a>(
+    v: &V,
+    tool: impl FnOnce(&str) -> Option<&'a tedr_protocol::timeline::Entry>,
+) -> Event {
     let method = text(&v["type"]);
     match method {
         "extension_ui_request" => Event::interaction(method, &v["id"], v),
@@ -208,10 +260,13 @@ pub(super) fn event<'a>(v: &V, tool: impl FnOnce(&str) -> Option<&'a tedr_protoc
             retry: v["willRetry"] == true,
         },
         "message_start" | "message_update" | "message_end"
-            if matches!(text(&v["message"]["role"]), "custom" | "hookMessage") => {
+            if matches!(text(&v["message"]["role"]), "custom" | "hookMessage") =>
+        {
             if method == "message_end" && v["message"]["display"] == true {
                 Event::Notice(crate::history::content(&v["message"]["content"]))
-            } else { Event::Ignore }
+            } else {
+                Event::Ignore
+            }
         }
         "message_update" => {
             use pi_rpc::protocol::v1_10::AssistantEvent::*;
@@ -223,15 +278,44 @@ pub(super) fn event<'a>(v: &V, tool: impl FnOnce(&str) -> Option<&'a tedr_protoc
                 x = &normalized;
             }
             match pi_rpc::protocol::v1_10::AssistantEvent::deserialize(x) {
-                Ok(TextDelta {content_index,delta}) => Event::BlockDelta {index:content_index as usize,kind:"assistant",text:delta},
-                Ok(ThinkingDelta {content_index,delta}) => Event::BlockDelta {index:content_index as usize,kind:"thinking",text:delta},
-                Ok(TextEnd {content_index,content}) => Event::BlockEnd {index:content_index as usize,kind:"assistant",body:content},
-                Ok(ThinkingEnd {content_index,content}) => Event::BlockEnd {index:content_index as usize,kind:"thinking",body:content},
+                Ok(TextDelta {
+                    content_index,
+                    delta,
+                }) => Event::BlockDelta {
+                    index: content_index as usize,
+                    kind: "assistant",
+                    text: delta,
+                },
+                Ok(ThinkingDelta {
+                    content_index,
+                    delta,
+                }) => Event::BlockDelta {
+                    index: content_index as usize,
+                    kind: "thinking",
+                    text: delta,
+                },
+                Ok(TextEnd {
+                    content_index,
+                    content,
+                }) => Event::BlockEnd {
+                    index: content_index as usize,
+                    kind: "assistant",
+                    body: content,
+                },
+                Ok(ThinkingEnd {
+                    content_index,
+                    content,
+                }) => Event::BlockEnd {
+                    index: content_index as usize,
+                    kind: "thinking",
+                    body: content,
+                },
                 _ => Event::Ignore,
             }
         }
         "message_start" if v["message"]["role"] == "user" => v["message"]["timestamp"]
-            .as_u64().map_or(Event::Boundary, |ts| Event::Receipt(format!("pi:{ts}"))),
+            .as_u64()
+            .map_or(Event::Boundary, |ts| Event::Receipt(format!("pi:{ts}"))),
         "message_start" if v["message"]["role"] == "assistant" || v["message"].is_null() => {
             Event::MessageStart(v["message"]["timestamp"].as_u64())
         }
@@ -248,17 +332,27 @@ pub(super) fn event<'a>(v: &V, tool: impl FnOnce(&str) -> Option<&'a tedr_protoc
             items(&v["message"]["content"])
                 .iter()
                 .enumerate()
-                .filter_map(|(i, b)| block(b).map(|(kind,body)|(i,kind,body)))
+                .filter_map(|(i, b)| block(b).map(|(kind, body)| (i, kind, body)))
                 .collect(),
         ),
         "message_start" | "message_end" | "turn_end" => Event::Boundary,
         "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => {
             let mut event = Event::tool(method, v);
-            if method == "tool_execution_end" && let Event::Tool(rows) = &mut event {
-                let previous = if v["args"].is_null() && matches!(text(&v["toolName"]), "edit" | "write") {
-                    tool(text(&v["toolCallId"])).and_then(|row| serde_json::from_str(row.detail_text()).ok())
-                } else { None };
-                rows.extend(file_change(v, previous.as_ref().unwrap_or(&v["args"]), &v["result"]["details"]));
+            if method == "tool_execution_end"
+                && let Event::Tool(rows) = &mut event
+            {
+                let previous =
+                    if v["args"].is_null() && matches!(text(&v["toolName"]), "edit" | "write") {
+                        tool(text(&v["toolCallId"]))
+                            .and_then(|row| serde_json::from_str(row.detail_text()).ok())
+                    } else {
+                        None
+                    };
+                rows.extend(file_change(
+                    v,
+                    previous.as_ref().unwrap_or(&v["args"]),
+                    &v["result"]["details"],
+                ));
             }
             event
         }
@@ -269,13 +363,19 @@ pub(super) fn event<'a>(v: &V, tool: impl FnOnce(&str) -> Option<&'a tedr_protoc
 impl Agent {
     pub(crate) async fn pi_idle(pipe: &Pipe) -> Result<bool> {
         for attempt in 0..3 {
-            match pipe.call("pi:get_state", json!({})).await.and_then(|state| {
-                let streaming = state["isStreaming"].as_bool();
-                let compacting = state["isCompacting"].as_bool();
-                let pending = state.get("pendingMessageCount").map_or(Some(0), V::as_u64);
-                ensure!(streaming.is_some() && compacting.is_some() && pending.is_some(), "Pi 空闲状态无效");
-                Ok(streaming == Some(false) && compacting == Some(false) && pending == Some(0))
-            }) {
+            match pipe
+                .call("pi:get_state", json!({}))
+                .await
+                .and_then(|state| {
+                    let streaming = state["isStreaming"].as_bool();
+                    let compacting = state["isCompacting"].as_bool();
+                    let pending = state.get("pendingMessageCount").map_or(Some(0), V::as_u64);
+                    ensure!(
+                        streaming.is_some() && compacting.is_some() && pending.is_some(),
+                        "Pi 空闲状态无效"
+                    );
+                    Ok(streaming == Some(false) && compacting == Some(false) && pending == Some(0))
+                }) {
                 Ok(idle) => return Ok(idle),
                 Err(e) if attempt == 2 => return Err(e),
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
@@ -340,7 +440,8 @@ impl Agent {
         Ok(())
     }
     pub(super) async fn send_pi(&mut self, message: &str, images: Vec<V>) -> Result<()> {
-        let result = self.pipe
+        let result = self
+            .pipe
             .call("pi:prompt", json!({"message":message,"images":images}))
             .await?;
         if result["disposition"] == "handled" {

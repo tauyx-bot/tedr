@@ -51,7 +51,7 @@ struct Warm {
 }
 pub struct Core {
     warm: Mutex<Option<Warm>>,
-    pub shutdown:tokio::sync::Notify,
+    pub shutdown: tokio::sync::Notify,
     /// A viewer connected: look for sessions made elsewhere now.
     pub(crate) look: tokio::sync::Notify,
     pub fleet: crate::machines::Fleet,
@@ -64,12 +64,20 @@ pub struct Core {
     model_lock: Mutex<()>,
 }
 impl Core {
-    pub(crate) async fn startup(&self, kind:&str, cwd:&Path) -> Result<ReadyAgent> {
-        let warm = self.warm.lock().await.take_if(|w| w.provider==kind && w.cwd==cwd);
-        if let Some(w)=warm && let Ok(Ok((agent, events)))=tokio::time::timeout(Duration::from_millis(250),w.ready).await && !events.is_closed() {
+    pub(crate) async fn startup(&self, kind: &str, cwd: &Path) -> Result<ReadyAgent> {
+        let warm = self
+            .warm
+            .lock()
+            .await
+            .take_if(|w| w.provider == kind && w.cwd == cwd);
+        if let Some(w) = warm
+            && let Ok(Ok((agent, events))) =
+                tokio::time::timeout(Duration::from_millis(250), w.ready).await
+            && !events.is_closed()
+        {
             return Ok((agent, events));
         }
-        Agent::start(kind,cwd).await
+        Agent::start(kind, cwd).await
     }
     pub async fn start(root: PathBuf, home: PathBuf) -> Result<Arc<Self>> {
         let db = Store::open(&root)?;
@@ -79,10 +87,15 @@ impl Core {
             book.projects = serde_json::from_value(projects)?;
         }
         for row in db.list("sessions").await? {
-            if !Self::supported_history(&row) { continue; }
+            if !Self::supported_history(&row) {
+                continue;
+            }
             let row = Record::from_history(&row).disconnected();
             // Older builds listed Pi records under a path Pi itself never reports.
-            if row.view.agent == "pi" && PathBuf::from_iter(Path::new(&row.native).components()).to_str() != Some(&row.native) {
+            if row.view.agent == "pi"
+                && PathBuf::from_iter(Path::new(&row.native).components()).to_str()
+                    != Some(&row.native)
+            {
                 db.forget(&row.view.id).await?;
                 continue;
             }
@@ -96,7 +109,7 @@ impl Core {
         }
         let core = Arc::new(Self {
             warm: Default::default(),
-            shutdown:Default::default(),
+            shutdown: Default::default(),
             look: Default::default(),
             fleet: Default::default(),
             db,
@@ -140,23 +153,33 @@ impl Core {
         Ok(core)
     }
     fn supported_history(row: &V) -> bool {
-        if row["agent"] != "cursor" { return true; }
+        if row["agent"] != "cursor" {
+            return true;
+        }
         if let Some(path) = row["path"].as_str() {
-            return Path::new(path).ancestors().any(|d| d.file_name().is_some_and(|s| s == "acp-sessions"));
+            return Path::new(path)
+                .ancestors()
+                .any(|d| d.file_name().is_some_and(|s| s == "acp-sessions"));
         }
         row["cli"] != true
     }
     pub async fn index(&self, rows: Vec<V>) {
         let mut changed = vec![];
         for record in rows {
-            if !Self::supported_history(&record) { continue; }
+            if !Self::supported_history(&record) {
+                continue;
+            }
             let mut row = Record::from_history(&record);
             let id = row.view.id.clone();
             let open = self.state.read().unwrap().live.get(&id).cloned();
             if let Some(slot) = open {
                 let learned = slot.try_lock().ok().and_then(|mut s| {
                     let row = s.learn(&row)?;
-                    self.state.write().unwrap().sessions.insert(id.clone(), row.clone());
+                    self.state
+                        .write()
+                        .unwrap()
+                        .sessions
+                        .insert(id.clone(), row.clone());
                     Some(row)
                 });
                 if let Some(row) = learned {
@@ -278,10 +301,12 @@ impl Core {
             book.live.remove(id);
         }
     }
-    pub fn preview_path(&self,id:&str)->Option<PathBuf> {
-        let book=self.state.read().unwrap();
-        let row=book.sessions.get(id)?;
-        if row.view.agent!="codex" {return None;}
+    pub fn preview_path(&self, id: &str) -> Option<PathBuf> {
+        let book = self.state.read().unwrap();
+        let row = book.sessions.get(id)?;
+        if row.view.agent != "codex" {
+            return None;
+        }
         row.path.clone()
     }
     pub fn slot(&self, id: &str) -> Result<Arc<Slot>> {
@@ -343,39 +368,61 @@ impl Core {
         }
         match request.action {
             Action::Warm { provider, cwd } => {
-                let cwd=PathBuf::from(cwd);
-                ensure!(matches!(provider.as_str(),"codex"|"cursor") && cwd.is_absolute() && cwd.is_dir());
-                let mut slot=self.warm.lock().await;
-                if slot.as_ref().is_none_or(|w|w.provider!=provider || w.cwd!=cwd) {
-                    let (mut tx,ready)=tokio::sync::oneshot::channel();
-                    let stamp=std::time::Instant::now();
-                    *slot=Some(Warm{provider:provider.clone(),cwd:cwd.clone(),ready,stamp});
-                    let core=Arc::downgrade(self);
+                let cwd = PathBuf::from(cwd);
+                ensure!(
+                    matches!(provider.as_str(), "codex" | "cursor")
+                        && cwd.is_absolute()
+                        && cwd.is_dir()
+                );
+                let mut slot = self.warm.lock().await;
+                if slot
+                    .as_ref()
+                    .is_none_or(|w| w.provider != provider || w.cwd != cwd)
+                {
+                    let (mut tx, ready) = tokio::sync::oneshot::channel();
+                    let stamp = std::time::Instant::now();
+                    *slot = Some(Warm {
+                        provider: provider.clone(),
+                        cwd: cwd.clone(),
+                        ready,
+                        stamp,
+                    });
+                    let core = Arc::downgrade(self);
                     tokio::spawn(async move {
-                        let result=tokio::select! {
+                        let result = tokio::select! {
                             _=tx.closed()=>return,
                             r=tokio::time::timeout(Duration::from_secs(12),Agent::start(&provider,&cwd))=>r,
                         };
-                        if let Ok(Ok(pair))=result {
-                            if tx.send(pair).is_ok() {tokio::time::sleep(Duration::from_secs(60)).await;}
+                        if let Ok(Ok(pair)) = result {
+                            if tx.send(pair).is_ok() {
+                                tokio::time::sleep(Duration::from_secs(60)).await;
+                            }
                         }
-                        if let Some(core)=core.upgrade(){core.warm.lock().await.take_if(|w|w.stamp==stamp);}
+                        if let Some(core) = core.upgrade() {
+                            core.warm.lock().await.take_if(|w| w.stamp == stamp);
+                        }
                     });
                 }
                 Ok(json!({"ok":true,"type":"warm"}))
             }
             Action::Outline { query, after } => {
-                let key = request.session_id.ok_or_else(|| anyhow::anyhow!("缺少会话"))?.0;
+                let key = request
+                    .session_id
+                    .ok_or_else(|| anyhow::anyhow!("缺少会话"))?
+                    .0;
                 self.db.outline(key, query, after).await
             }
             Action::Locate { anchor, direction } => {
-                let key = request.session_id.ok_or_else(|| anyhow::anyhow!("缺少会话"))?.0;
+                let key = request
+                    .session_id
+                    .ok_or_else(|| anyhow::anyhow!("缺少会话"))?
+                    .0;
                 self.db.locate(key, anchor, direction).await
             }
-            Action::Manage{operation}=>{
-                let result=self.fleet.manage(self,operation).await?;
+            Action::Manage { operation } => {
+                let result = self.fleet.manage(self, operation).await?;
                 Ok(json!({"ok":true,"type":"managed","result":result}))
-            },
+            }
             action @ Action::Project { .. } => self.project(machine, action).await,
             Action::Models {
                 provider,

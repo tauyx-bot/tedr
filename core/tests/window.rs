@@ -53,7 +53,11 @@ impl Window {
         let t = w.wait(|t| t["link"] == "live")?;
         assert_eq!(
             t["width"].as_f64().unwrap() * t["scale"].as_f64().unwrap(),
-            if std::env::var_os("TEDR_TEST_DEFAULT_WINDOW").is_some(){1800.}else{1920.}
+            if std::env::var_os("TEDR_TEST_DEFAULT_WINDOW").is_some() {
+                1800.
+            } else {
+                1920.
+            }
         );
         assert_eq!(t["scale"], 1.5);
         assert_eq!(t["theme"], "light");
@@ -123,8 +127,15 @@ fn first_send_failure_restores_draft() -> Result<()> {
     let (_dir, _backend, mut w) = first_send_window()?;
     w.call("type", &["composer", "reject"])?;
     w.call("key", &["Enter"])?;
-    w.wait(|t| node(t,"composer").is_some_and(|n| n["text"] == "reject") && node(t,"welcome").is_some()
-        && t["nodes"].as_array().unwrap().iter().any(|n| n["text"].as_str().is_some_and(|s| s.contains("启动失败"))))?;
+    w.wait(|t| {
+        node(t, "composer").is_some_and(|n| n["text"] == "reject")
+            && node(t, "welcome").is_some()
+            && t["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["text"].as_str().is_some_and(|s| s.contains("启动失败")))
+    })?;
     Ok(())
 }
 
@@ -139,8 +150,15 @@ fn first_send_does_not_reopen_after_navigation() -> Result<()> {
     w.wait(|t| node(t, "welcome").is_some())?;
     w.call("type", &["composer", "next draft"])?;
     std::fs::write(dir.path().join("release-first-send"), [])?;
-    w.wait(|t| node(t,"welcome").is_some() && node(t,"composer").is_some_and(|n| n["text"] == "next draft")
-        && t["nodes"].as_array().unwrap().iter().any(|n| n["id"].as_str().is_some_and(|s| s.starts_with("project-session:"))))?;
+    w.wait(|t| {
+        node(t, "welcome").is_some()
+            && node(t, "composer").is_some_and(|n| n["text"] == "next draft")
+            && t["nodes"].as_array().unwrap().iter().any(|n| {
+                n["id"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("project-session:"))
+            })
+    })?;
     Ok(())
 }
 
@@ -150,9 +168,16 @@ fn first_send_uses_one_timeline() -> Result<()> {
     let (dir, _backend, mut w) = first_send_window()?;
     w.call("type", &["composer", "hold-first-send"])?;
     w.call("key", &["Enter"])?;
-    let pending = |t: &V| node(t,"timeline").is_some() && node(t,"welcome").is_none()
-        && node(t,"composer").is_some_and(|n| n["text"] == "")
-        && t["nodes"].as_array().unwrap().iter().any(|n| n["id"].as_str().is_some_and(|s| s.starts_with("user:local-prompt:")));
+    let pending = |t: &V| {
+        node(t, "timeline").is_some()
+            && node(t, "welcome").is_none()
+            && node(t, "composer").is_some_and(|n| n["text"] == "")
+            && t["nodes"].as_array().unwrap().iter().any(|n| {
+                n["id"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("user:local-prompt:"))
+            })
+    };
     w.wait(pending)?;
     sleep(Duration::from_millis(600));
     ensure!(pending(&w.call("tree", &[])?));
@@ -160,9 +185,17 @@ fn first_send_uses_one_timeline() -> Result<()> {
     std::fs::write(dir.path().join("release-first-send"), [])?;
     w.wait(|t| {
         let nodes = t["nodes"].as_array().unwrap();
-        let count = |prefix: &str| nodes.iter().filter(|n| n["id"].as_str().is_some_and(|s| s.starts_with(prefix))).count();
-        count("user:") == 1 && count("user:local-prompt:") == 0 && count("assistant:") > 0
-            && count("session:") == 0 && count("project-session:") == 1
+        let count = |prefix: &str| {
+            nodes
+                .iter()
+                .filter(|n| n["id"].as_str().is_some_and(|s| s.starts_with(prefix)))
+                .count()
+        };
+        count("user:") == 1
+            && count("user:local-prompt:") == 0
+            && count("assistant:") > 0
+            && count("session:") == 0
+            && count("project-session:") == 1
     })?;
     Ok(())
 }
@@ -181,12 +214,21 @@ fn first_send_window() -> Result<(tempfile::TempDir, Owned, Window)> {
     w.click("add-project")?;
     w.call("type", &["nav-input", root.to_str().unwrap()])?;
     w.click("edit-accept")?;
-    w.wait(|t| node(t,"nav-input").is_none() && t["nodes"].as_array().unwrap().iter().any(|n|n["id"].as_str().is_some_and(|v|v.starts_with("project:local:"))))?;
+    w.wait(|t| {
+        node(t, "nav-input").is_none()
+            && t["nodes"].as_array().unwrap().iter().any(|n| {
+                n["id"]
+                    .as_str()
+                    .is_some_and(|v| v.starts_with("project:local:"))
+            })
+    })?;
     w.click("new-session")?;
     w.click("model-trigger")?;
     w.click("model-option:0")?;
-    w.wait(|t| node(t, "composer").is_some_and(|n| n["focused"] == true)
-        && node(t,"model-trigger").is_some_and(|n|n["text"]=="Fixture Codex"))?;
+    w.wait(|t| {
+        node(t, "composer").is_some_and(|n| n["focused"] == true)
+            && node(t, "model-trigger").is_some_and(|n| n["text"] == "Fixture Codex")
+    })?;
     Ok((dir, _backend, w))
 }
 
@@ -199,7 +241,10 @@ fn fast_stream_is_shown_as_it_arrives() -> Result<()> {
     let start = Instant::now();
     let (mut working, mut done, mut shown) = (false, None, None);
     while shown.is_none() || done.is_none() {
-        ensure!(start.elapsed() < Duration::from_secs(40), "not finished: {done:?} {shown:?}");
+        ensure!(
+            start.elapsed() < Duration::from_secs(40),
+            "not finished: {done:?} {shown:?}"
+        );
         let t = w.call("tree", &[])?;
         let stop = node(&t, "interrupt").is_some();
         working |= stop;
@@ -207,9 +252,11 @@ fn fast_stream_is_shown_as_it_arrives() -> Result<()> {
             done = Some(start.elapsed());
         }
         if shown.is_none()
-            && t["nodes"].as_array().unwrap().iter().any(|n| {
-                n["text"].as_str().is_some_and(|s| s.contains("FLOOD-END"))
-            })
+            && t["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["text"].as_str().is_some_and(|s| s.contains("FLOOD-END")))
         {
             shown = Some(start.elapsed());
         }
@@ -239,21 +286,40 @@ fn hidden_gpui() -> Result<()> {
     w.shot("create-project")?;
     w.call("type", &["nav-input", root.to_str().unwrap()])?;
     w.click("edit-accept")?;
-    w.wait(|t| node(t,"nav-input").is_none() && t["nodes"].as_array().unwrap().iter().any(|n|n["id"].as_str().is_some_and(|v|v.starts_with("project:local:"))))?;
-    let project=w.call("tree",&[])?["nodes"].as_array().unwrap().iter()
-        .filter_map(|n|n["id"].as_str()).find(|s|s.starts_with("project:local:")).unwrap().to_owned();
+    w.wait(|t| {
+        node(t, "nav-input").is_none()
+            && t["nodes"].as_array().unwrap().iter().any(|n| {
+                n["id"]
+                    .as_str()
+                    .is_some_and(|v| v.starts_with("project:local:"))
+            })
+    })?;
+    let project = w.call("tree", &[])?["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .find(|s| s.starts_with("project:local:"))
+        .unwrap()
+        .to_owned();
     w.call("right-click", &[&project])?;
     sleep(Duration::from_millis(250));
     w.shot("project-menu")?;
     w.call("key", &["R"])?;
-    w.wait(|t|node(t,"nav-input").is_some())?;
+    w.wait(|t| node(t, "nav-input").is_some())?;
     w.call("key", &["Escape"])?;
-    w.wait(|t|node(t,"nav-input").is_none())?;
+    w.wait(|t| node(t, "nav-input").is_none())?;
     for (agent, effort) in [("codex", "effort:1"), ("pi", "effort:4")] {
         w.click("new-session")?;
         w.click("agent-trigger")?;
         w.click(&format!("agent-{agent}"))?;
-        w.wait(|t|node(t,"agent-trigger").is_some_and(|n|n["text"].as_str().is_some_and(|label|label.eq_ignore_ascii_case(agent))) && node(t,"agent-pi").is_none())?;
+        w.wait(|t| {
+            node(t, "agent-trigger").is_some_and(|n| {
+                n["text"]
+                    .as_str()
+                    .is_some_and(|label| label.eq_ignore_ascii_case(agent))
+            }) && node(t, "agent-pi").is_none()
+        })?;
         w.click("model-trigger")?;
         w.wait(|t| node(t, "model-option:0").is_some())?;
         w.shot(&format!("models-{agent}"))?;
@@ -288,17 +354,23 @@ fn hidden_gpui() -> Result<()> {
             w.click(effort)?;
         }
         w.wait(|t| node(t, "effort-trigger").is_some_and(|n| n["text"] == "high"))?;
-        if agent=="pi" {
+        if agent == "pi" {
             w.click("model-trigger")?;
-            w.wait(|t|node(t,"effort:4").is_some())?;
+            w.wait(|t| node(t, "effort:4").is_some())?;
             w.call("key", &["Left"])?;
-            w.wait(|t|node(t,"effort:3").is_some_and(|n|n["selected"]==true))?;
+            w.wait(|t| node(t, "effort:3").is_some_and(|n| n["selected"] == true))?;
             w.call("key", &["Escape"])?;
-            w.wait(|t|node(t,"effort:3").is_none() && node(t,"effort-trigger").is_some_and(|n|n["text"]=="high"))?;
+            w.wait(|t| {
+                node(t, "effort:3").is_none()
+                    && node(t, "effort-trigger").is_some_and(|n| n["text"] == "high")
+            })?;
             w.click("model-trigger")?;
-            w.wait(|t|node(t,"effort:4").is_some())?;
-            w.call("drag", &["effort:4","effort:2"])?;
-            w.wait(|t|node(t,"effort:2").is_none() && node(t,"effort-trigger").is_some_and(|n|n["text"]=="low"))?;
+            w.wait(|t| node(t, "effort:4").is_some())?;
+            w.call("drag", &["effort:4", "effort:2"])?;
+            w.wait(|t| {
+                node(t, "effort:2").is_none()
+                    && node(t, "effort-trigger").is_some_and(|n| n["text"] == "low")
+            })?;
         }
         w.click("model-trigger")?;
         w.click("choose-model")?;
@@ -323,7 +395,14 @@ fn hidden_gpui() -> Result<()> {
                 && node(t, "send").is_some()
         })?;
     }
-    w.wait(|t|t["nodes"].as_array().unwrap().iter().any(|n|n["visible"]==true && n["text"].as_str().is_some_and(|s|s.contains("模拟回复 42"))))?;
+    w.wait(|t| {
+        t["nodes"].as_array().unwrap().iter().any(|n| {
+            n["visible"] == true
+                && n["text"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("模拟回复 42"))
+        })
+    })?;
     w.shot("restored")?;
     w.call("key", &["Ctrl+K"])?;
     w.wait(|t| node(t, "nav-input").is_some())?;
@@ -338,22 +417,38 @@ fn hidden_gpui() -> Result<()> {
     w.click("new-session")?;
     w.click("agent-trigger")?;
     w.click("agent-cursor")?;
-    w.wait(|t|node(t,"agent-trigger").is_some_and(|n|n["text"]=="Cursor"))?;
+    w.wait(|t| node(t, "agent-trigger").is_some_and(|n| n["text"] == "Cursor"))?;
     w.click("model-trigger")?;
     w.click("model-option:0")?;
-    w.wait(|t|node(t,"model-trigger").is_some_and(|n|n["text"]=="Fixture Cursor"))?;
+    w.wait(|t| node(t, "model-trigger").is_some_and(|n| n["text"] == "Fixture Cursor"))?;
     w.call("type", &["composer", "Cursor 新聊天"])?;
     w.call("hover", &["agent-trigger"])?;
     sleep(Duration::from_millis(200));
     w.shot("cursor-ready")?;
     w.call("key", &["Enter"])?;
-    w.wait(|t|node(t,"send").is_some() && t["nodes"].as_array().unwrap().iter().any(|n|n["text"].as_str().is_some_and(|s|s.contains("模拟回复 42"))))?;
+    w.wait(|t| {
+        node(t, "send").is_some()
+            && t["nodes"].as_array().unwrap().iter().any(|n| {
+                n["text"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("模拟回复 42"))
+            })
+    })?;
     w.shot("cursor-sidebar")?;
     drop(w);
     w = Window::new(root)?;
-    w.wait(|t|node(t,"send").is_some() && node(t,"model-trigger").is_some_and(|n|n["text"]=="Fixture Cursor"))?;
+    w.wait(|t| {
+        node(t, "send").is_some()
+            && node(t, "model-trigger").is_some_and(|n| n["text"] == "Fixture Cursor")
+    })?;
     w.call("type", &["composer", "turn-contract"])?;
     w.call("key", &["Enter"])?;
-    w.wait(|t|t["nodes"].as_array().unwrap().iter().any(|n|n["text"]=="校验完成"))?;
+    w.wait(|t| {
+        t["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["text"] == "校验完成")
+    })?;
     Ok(())
 }

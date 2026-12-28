@@ -51,7 +51,9 @@ pub fn decode_header(h: &[u8; HEADER]) -> Result<(u32, u8, usize), String> {
 }
 
 /// Reads one frame; `Ok(None)` on a clean end of stream between frames.
-pub async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<(u32, u8, Vec<u8>)>> {
+pub async fn read_frame(
+    r: &mut (impl AsyncRead + Unpin),
+) -> std::io::Result<Option<(u32, u8, Vec<u8>)>> {
     let mut header = [0u8; HEADER];
     match r.read_exact(&mut header).await {
         Ok(_) => {}
@@ -72,7 +74,10 @@ pub struct Heard {
 
 impl Default for Heard {
     fn default() -> Heard {
-        Heard { since: tokio::time::Instant::now(), ms: Default::default() }
+        Heard {
+            since: tokio::time::Instant::now(),
+            ms: Default::default(),
+        }
     }
 }
 
@@ -109,7 +114,9 @@ impl<R: AsyncRead + Unpin> AsyncRead for Watched<'_, R> {
         let polled = std::pin::Pin::new(&mut *self.inner).poll_read(cx, buf);
         if buf.filled().len() > before {
             let ms = self.heard.since.elapsed().as_millis() as u64;
-            self.heard.ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+            self.heard
+                .ms
+                .store(ms, std::sync::atomic::Ordering::Relaxed);
         }
         polled
     }
@@ -138,7 +145,10 @@ pub struct Conn {
 
 impl Conn {
     pub(crate) fn for_network() -> Self {
-        Self { network: true, ..Self::default() }
+        Self {
+            network: true,
+            ..Self::default()
+        }
     }
 
     pub fn outbox(&self) -> std::sync::MutexGuard<'_, Outbox> {
@@ -146,7 +156,9 @@ impl Conn {
     }
 
     pub fn new_channel(&self) -> u32 {
-        self.next_channel.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+        self.next_channel
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1
     }
 
     /// Queue frames under the outbox lock, then wake the writer.
@@ -192,7 +204,10 @@ impl Outbox {
         }
         self.control_bytes += frame.len();
         if self.control_bytes > MAX_CONTROL {
-            *self = Outbox { overflowed: true, ..Outbox::default() };
+            *self = Outbox {
+                overflowed: true,
+                ..Outbox::default()
+            };
             return;
         }
         self.control.push_back(frame);
@@ -235,7 +250,9 @@ impl Outbox {
     }
 
     pub fn can_send(&self, channel: u32) -> bool {
-        self.streams.get(&channel).is_some_and(|s| !s.paused && s.credit > 0)
+        self.streams
+            .get(&channel)
+            .is_some_and(|s| !s.paused && s.credit > 0)
     }
 
     /// Supersede pending output with a new grid and an authoritative repaint.
@@ -277,7 +294,9 @@ impl Outbox {
     /// Queues stream output. Returns false (and drops the backlog) when the
     /// viewer is too far behind: the caller replaces it with a repaint.
     pub fn data(&mut self, channel: u32, bytes: &[u8]) -> bool {
-        let Some(s) = self.streams.get_mut(&channel) else { return true };
+        let Some(s) = self.streams.get_mut(&channel) else {
+            return true;
+        };
         if s.pending.len() + bytes.len() > MAX_PENDING {
             s.pending.clear();
             let latest = s.markers.pop_back();
@@ -295,9 +314,15 @@ impl Outbox {
     /// the rest of a line whose start may be out already, so what replaces
     /// the backlog starts on a line of its own.
     pub fn data_lines(&mut self, channel: u32, bytes: &[u8]) -> bool {
-        let Some(s) = self.streams.get_mut(&channel) else { return true };
+        let Some(s) = self.streams.get_mut(&channel) else {
+            return true;
+        };
         if s.pending.len() + bytes.len() > MAX_PENDING {
-            let rest = s.pending.iter().position(|b| *b == b'\n').map_or(s.pending.len(), |at| at + 1);
+            let rest = s
+                .pending
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(s.pending.len(), |at| at + 1);
             s.pending.truncate(rest);
             return false;
         }
@@ -324,9 +349,15 @@ impl Outbox {
             !s.paused
                 && s.ending.is_some()
                 && s.pending.is_empty()
-                && s.markers.front().is_none_or(|(_, kind, _)| *kind != SIZE_CONTROL)
+                && s.markers
+                    .front()
+                    .is_none_or(|(_, kind, _)| *kind != SIZE_CONTROL)
         }) {
-            let reason = self.streams.remove(&channel).and_then(|s| s.ending).unwrap_or_default();
+            let reason = self
+                .streams
+                .remove(&channel)
+                .and_then(|s| s.ending)
+                .unwrap_or_default();
             return Some(encode(channel, CLOSE, &reason));
         }
         let ready: Vec<u32> = self
@@ -335,7 +366,9 @@ impl Outbox {
             .filter(|(_, s)| {
                 !s.paused
                     && ((s.credit > 0 && !s.pending.is_empty())
-                        || s.markers.front().is_some_and(|(at, kind, _)| *at == 0 && *kind == SIZE_CONTROL))
+                        || s.markers
+                            .front()
+                            .is_some_and(|(at, kind, _)| *at == 0 && *kind == SIZE_CONTROL))
             })
             .map(|(ch, _)| *ch)
             .collect();
@@ -371,7 +404,10 @@ mod tests {
         out.data(1, b"paint A");
         out.repaint(1, RESIZE, &[90, 0, 30, 0]);
         out.data(1, &vec![b'b'; CHUNK * 2]);
-        assert!(out.next_frame().is_none(), "no size transition ahead of stalled DATA");
+        assert!(
+            out.next_frame().is_none(),
+            "no size transition ahead of stalled DATA"
+        );
         out.credit(1, CHUNK);
         let size = out.next_frame().unwrap();
         assert_eq!(size[4], RESIZE);
@@ -418,7 +454,11 @@ mod tests {
         while out.next_frame().is_some() {}
         out.size_marker(1, RESIZE, &[90, 0, 30, 0]);
         out.data(1, b"paint");
-        assert_eq!(out.queued(1), 15, "upstream bytes must not lose their eventual CREDIT");
+        assert_eq!(
+            out.queued(1),
+            15,
+            "upstream bytes must not lose their eventual CREDIT"
+        );
         assert!(out.next_frame().is_none());
         out.credit(1, 15);
         assert_eq!(&out.next_frame().unwrap()[HEADER..], &[b'a'; 10]);
@@ -445,7 +485,10 @@ mod tests {
     fn round_trips_and_rejects_oversized_frames() {
         let frame = encode(7, DATA, b"hi");
         let (channel, kind, len) = decode_header(frame[..HEADER].try_into().unwrap()).unwrap();
-        assert_eq!((channel, kind, len, &frame[HEADER..]), (7, DATA, 2, &b"hi"[..]));
+        assert_eq!(
+            (channel, kind, len, &frame[HEADER..]),
+            (7, DATA, 2, &b"hi"[..])
+        );
 
         let mut huge = [0u8; HEADER];
         huge[5..9].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -473,13 +516,22 @@ mod tests {
         assert!(out.data(1, b"FINAL"));
         out.finish(1, b"{}");
         let kinds = |out: &mut Outbox| {
-            std::iter::from_fn(|| out.next_frame()).map(|f| (f[4], f.len() - HEADER)).collect::<Vec<_>>()
+            std::iter::from_fn(|| out.next_frame())
+                .map(|f| (f[4], f.len() - HEADER))
+                .collect::<Vec<_>>()
         };
         let first = kinds(&mut out);
-        assert!(first.iter().all(|(kind, _)| *kind == DATA), "no CLOSE while output waits for credit");
+        assert!(
+            first.iter().all(|(kind, _)| *kind == DATA),
+            "no CLOSE while output waits for credit"
+        );
         out.credit(1, 5);
         let rest = kinds(&mut out);
-        assert_eq!(rest, [(DATA, 5), (CLOSE, 2)], "the last output, then the end");
+        assert_eq!(
+            rest,
+            [(DATA, 5), (CLOSE, 2)],
+            "the last output, then the end"
+        );
     }
 
     #[test]
@@ -505,7 +557,10 @@ mod tests {
         }
         let text = String::from_utf8(sent).unwrap();
         assert!(text.ends_with("MISSED\n"));
-        assert!(text.lines().all(|l| l == "MISSED" || l.len() == 99), "a line was cut");
+        assert!(
+            text.lines().all(|l| l == "MISSED" || l.len() == 99),
+            "a line was cut"
+        );
     }
 
     #[test]

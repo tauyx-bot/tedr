@@ -156,10 +156,12 @@ impl Reader {
     fn helper_rows(&mut self, rows: Vec<tedr_protocol::timeline::Entry>) {
         for mut row in rows {
             if row.turn.id.is_empty() {
-                if !self.mark.native_turn { continue; }
+                if !self.mark.native_turn {
+                    continue;
+                }
                 row.turn.id.clone_from(&self.mark.turn);
             }
-            row.id = tedr_protocol::timeline::tool_row_id(&row.turn.id,&row.id);
+            row.id = tedr_protocol::timeline::tool_row_id(&row.turn.id, &row.id);
             let mut value = json!(row);
             value["origin"] = json!("native");
             self.codex_snapshot(value);
@@ -169,12 +171,22 @@ impl Reader {
         let mark = &mut self.mark;
         if mark.turn != turn {
             if mark.native_turn {
-                mark.suspended.insert(std::mem::take(&mut mark.turn),
-                    (std::mem::take(&mut mark.journal), mark.started, mark.own));
+                mark.suspended.insert(
+                    std::mem::take(&mut mark.turn),
+                    (std::mem::take(&mut mark.journal), mark.started, mark.own),
+                );
             }
-            (mark.journal, mark.started, mark.own) = mark.suspended.remove(turn).unwrap_or_else(|| {
-                (Journal { first_row: self.rows.len(), ..Default::default() }, None, false)
-            });
+            (mark.journal, mark.started, mark.own) =
+                mark.suspended.remove(turn).unwrap_or_else(|| {
+                    (
+                        Journal {
+                            first_row: self.rows.len(),
+                            ..Default::default()
+                        },
+                        None,
+                        false,
+                    )
+                });
             turn.clone_into(&mut mark.turn);
         }
         mark.native_turn = true;
@@ -184,18 +196,33 @@ impl Reader {
         let turn = p["turn_id"].as_str().or(p["turnId"].as_str());
         if let Some(turn) = turn.filter(|s| !s.is_empty() && v["type"] != "session_meta") {
             let closed = self.mark.settled.contains_key(turn);
-            if closed && (v["type"] == "turn_context" || matches!(text(&p["type"]),
-                "task_started" | "item_started" | "task_complete" | "task_failed" | "turn_aborted")) {
+            if closed
+                && (v["type"] == "turn_context"
+                    || matches!(
+                        text(&p["type"]),
+                        "task_started"
+                            | "item_started"
+                            | "task_complete"
+                            | "task_failed"
+                            | "turn_aborted"
+                    ))
+            {
                 return;
             }
             // A delayed item does not change the owner of the next untagged record.
-            let resume = (self.mark.native_turn && (closed || self.mark.suspended.contains_key(turn))
-                && v["type"] != "turn_context" && p["type"] != "task_started")
+            let resume = (self.mark.native_turn
+                && (closed || self.mark.suspended.contains_key(turn))
+                && v["type"] != "turn_context"
+                && p["type"] != "task_started")
                 .then(|| self.mark.turn.clone());
             self.select_turn(turn);
             self.codex_record(id, v);
-            if closed { self.mark.native_turn = false; }
-            if let Some(current) = resume { self.select_turn(&current); }
+            if closed {
+                self.mark.native_turn = false;
+            }
+            if let Some(current) = resume {
+                self.select_turn(&current);
+            }
         } else {
             self.codex_record(id, v);
         }
@@ -256,7 +283,11 @@ impl Reader {
             return;
         }
         if source == "event_msg" && kind == "task_started" {
-            self.mark.started = self.mark.started.or_else(|| millis(&p["started_at"])).or_else(|| millis(&v["timestamp"]));
+            self.mark.started = self
+                .mark
+                .started
+                .or_else(|| millis(&p["started_at"]))
+                .or_else(|| millis(&v["timestamp"]));
             return;
         }
         if source == "event_msg" && matches!(kind, "task_complete" | "turn_aborted" | "task_failed")
@@ -270,7 +301,7 @@ impl Reader {
             };
             if status == TurnStatus::Failed && !p["error"].is_null() {
                 let reason = crate::providers::codex::turn_error(&p["error"]);
-                self.say(format!("{id}:error"),"error",cut(reason.into()));
+                self.say(format!("{id}:error"), "error", cut(reason.into()));
             }
             let elapsed = p["duration_ms"].as_u64().or_else(|| {
                 millis(&p["completed_at"])
@@ -278,7 +309,11 @@ impl Reader {
                     .checked_sub(self.mark.started?)
             });
             let first = self.mark.journal.first_row;
-            if self.mark.native_turn { self.mark.settled.insert(self.mark.turn.clone(), (status, elapsed)); }
+            if self.mark.native_turn {
+                self.mark
+                    .settled
+                    .insert(self.mark.turn.clone(), (status, elapsed));
+            }
             if let Some(mut opener) = self.mark.journal.opener.take()
                 && !self.mark.own
                 && !self.rows[first..].iter().any(|r| r["id"] == opener["id"])
@@ -309,7 +344,11 @@ impl Reader {
         if typed && matches!(text(&it["type"]), "ContextCompaction" | "contextCompaction") {
             if !started && !self.mark.journal.compacted && !self.mark.turn.is_empty() {
                 self.mark.journal.compacted = true;
-                self.say(format!("codex:compaction:{}", self.mark.turn), "notice", "已压缩上下文".into());
+                self.say(
+                    format!("codex:compaction:{}", self.mark.turn),
+                    "notice",
+                    "已压缩上下文".into(),
+                );
             }
             return;
         }
@@ -331,7 +370,12 @@ impl Reader {
                 self.mark.turn
             );
         }
-        if typed && matches!(text(&it["type"]), "CollabAgentToolCall" | "collabAgentToolCall") {
+        if typed
+            && matches!(
+                text(&it["type"]),
+                "CollabAgentToolCall" | "collabAgentToolCall"
+            )
+        {
             let rows = self.mark.helpers.call(it, started, &self.mark.turn);
             self.helper_rows(rows);
             return;
@@ -381,7 +425,10 @@ impl Reader {
             let origin = if typed { "typed" } else { source };
             let native_id = it["id"].as_str().filter(|s| !s.is_empty());
             let item_id = native_id.unwrap_or(&id);
-            let client = it["clientUserMessageId"].as_str().or(it["client_id"].as_str()).or(it["clientId"].as_str());
+            let client = it["clientUserMessageId"]
+                .as_str()
+                .or(it["client_id"].as_str())
+                .or(it["clientId"].as_str());
             let row_id = client.unwrap_or(&id);
             let phase = it["phase"].as_str().or(p["phase"].as_str());
             if !self.mark.native_turn
@@ -482,11 +529,18 @@ impl Reader {
                         format!("{name} · 附件不可用"),
                     );
                 }
-            } else if self.mark.own && self.mark.native_turn && typed && !started
-                && let (Some(submission),Some(item)) = (self.mark.linked.get(&self.mark.turn),native_id)
-                && !body.trim().is_empty() {
-                self.rows.push(json!({"id":format!("{submission}:assistant:{item}"),"kind":role,
-                    "turn":{"id":self.mark.turn},"text":body,"origin":"native","linked":true}));
+            } else if self.mark.own
+                && self.mark.native_turn
+                && typed
+                && !started
+                && let (Some(submission), Some(item)) =
+                    (self.mark.linked.get(&self.mark.turn), native_id)
+                && !body.trim().is_empty()
+            {
+                self.rows.push(
+                    json!({"id":format!("{submission}:assistant:{item}"),"kind":role,
+                    "turn":{"id":self.mark.turn},"text":body,"origin":"native","linked":true}),
+                );
             } else {
                 self.say(id.clone(), role, body);
             }
@@ -570,16 +624,22 @@ fn compaction_items_collapse_per_turn_across_imports() -> Result<()> {
     let mut out = fs::File::create(&path)?;
     let mut mark = None;
     for turn in ["first", "second"] {
-        for (event, id, expected) in [("item_started", "a", 0), ("item_completed", "a", 1), ("item_completed", "b", 0)] {
+        for (event, id, expected) in [
+            ("item_started", "a", 0),
+            ("item_completed", "a", 1),
+            ("item_completed", "b", 0),
+        ] {
             let frame = json!({"type":"event_msg","payload":{"type":event,"turn_id":turn,"item":{"type":"ContextCompaction","id":id}}});
-            writeln!(out,"{frame}")?;
-            let news = read(&path,"codex",mark)?;
-            assert_eq!(news.rows.len(),expected);
-            if expected == 1 { assert_eq!(news.rows[0]["id"],format!("codex:compaction:{turn}")); }
+            writeln!(out, "{frame}")?;
+            let news = read(&path, "codex", mark)?;
+            assert_eq!(news.rows.len(), expected);
+            if expected == 1 {
+                assert_eq!(news.rows[0]["id"], format!("codex:compaction:{turn}"));
+            }
             mark = serde_json::from_value(json!(news.mark))?;
         }
     }
-    assert_eq!(read(&path,"codex",None)?.rows.len(),2);
+    assert_eq!(read(&path, "codex", None)?.rows.len(), 2);
     Ok(())
 }
 
@@ -663,28 +723,56 @@ async fn paginated_steer_mirrors_across_reads() -> Result<()> {
         ] {
             writeln!(out, "{record}")?;
             let next = read(&path, "codex", mark)?;
-            store.import("s",next.rows,json!(next.mark),next.replace).await?;
+            store
+                .import("s", next.rows, json!(next.mark), next.replace)
+                .await?;
             mark = serde_json::from_value(json!(next.mark))?;
         }
-        let answer = if n == 34697 { "先检查菜单" } else { "完成" };
-        writeln!(out,"{}",json!({"type":"event_msg","payload":{"turn_id":"turn","type":"item_completed","item":{"type":"AgentMessage","id":format!("reply{n}"),"text":answer}}}))?;
+        let answer = if n == 34697 {
+            "先检查菜单"
+        } else {
+            "完成"
+        };
+        writeln!(
+            out,
+            "{}",
+            json!({"type":"event_msg","payload":{"turn_id":"turn","type":"item_completed","item":{"type":"AgentMessage","id":format!("reply{n}"),"text":answer}}})
+        )?;
     }
-    writeln!(out,"{}",json!({"type":"event_msg","payload":{"turn_id":"turn","type":"task_complete"}}))?;
-    let next = read(&path,"codex",mark)?;
-    store.import("s",next.rows,json!(next.mark),next.replace).await?;
-    let rows = store.page("s",i64::MAX).await?.0;
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"event_msg","payload":{"turn_id":"turn","type":"task_complete"}})
+    )?;
+    let next = read(&path, "codex", mark)?;
+    store
+        .import("s", next.rows, json!(next.mark), next.replace)
+        .await?;
+    let rows = store.page("s", i64::MAX).await?.0;
     assert_eq!(rows, read(&path, "codex", None)?.rows);
     drop(store);
-    assert_eq!(rows,crate::storage::Store::open(dir.path())?.page("s",i64::MAX).await?.0);
+    assert_eq!(
+        rows,
+        crate::storage::Store::open(dir.path())?
+            .page("s", i64::MAX)
+            .await?
+            .0
+    );
     assert_eq!(
         rows.iter().map(|r| text(&r["kind"])).collect::<Vec<_>>(),
         ["user", "assistant", "user", "image", "assistant"]
     );
     assert_eq!(rows[2]["text"], "快捷键");
-    let entries = rows.iter().cloned().map(serde_json::from_value::<tedr_protocol::timeline::Entry>).collect::<serde_json::Result<Vec<_>>>()?;
-    let turns = tedr_protocol::timeline::project_turns(0,entries.len(),|i| &entries[i]);
-    assert_eq!(turns.len(),1);
-    for i in [1,4] { assert!(!turns[0].folds(i,&entries[i])); }
+    let entries = rows
+        .iter()
+        .cloned()
+        .map(serde_json::from_value::<tedr_protocol::timeline::Entry>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let turns = tedr_protocol::timeline::project_turns(0, entries.len(), |i| &entries[i]);
+    assert_eq!(turns.len(), 1);
+    for i in [1, 4] {
+        assert!(!turns[0].folds(i, &entries[i]));
+    }
     assert!(!json!(rows).to_string().contains("tmp/"));
     Ok(())
 }
@@ -733,19 +821,23 @@ fn helper_snapshots_and_notifications_have_one_identity() -> Result<()> {
         json!({"type":"user_message","message":notify}),
         json!({"type":"item_started","item":{"type":"CollabAgentToolCall","id":"late","receiverThreadIds":["child"]}}),
     ] {
-        let mut payload=event;
-        payload["turn_id"]=json!("parent");
-        writeln!(file,"{}",json!({"type":"event_msg","payload":payload}))?;
-        let news = read(&path,"codex",mark)?;
-        for row in news.rows { incremental.insert(text(&row["id"]).to_owned(),row); }
+        let mut payload = event;
+        payload["turn_id"] = json!("parent");
+        writeln!(file, "{}", json!({"type":"event_msg","payload":payload}))?;
+        let news = read(&path, "codex", mark)?;
+        for row in news.rows {
+            incremental.insert(text(&row["id"]).to_owned(), row);
+        }
         mark = serde_json::from_value(json!(news.mark))?;
     }
-    let full = read(&path,"codex",None)?.rows;
-    assert_eq!(full.len(),2);
-    assert_eq!(full[0]["text"],"review files");
-    assert_eq!(full[0]["status"],"completed");
-    assert_eq!(full[1]["text"],"verified");
-    for row in full { assert_eq!(incremental.remove(text(&row["id"])), Some(row)); }
+    let full = read(&path, "codex", None)?.rows;
+    assert_eq!(full.len(), 2);
+    assert_eq!(full[0]["text"], "review files");
+    assert_eq!(full[0]["status"], "completed");
+    assert_eq!(full[1]["text"], "verified");
+    for row in full {
+        assert_eq!(incremental.remove(text(&row["id"])), Some(row));
+    }
     assert!(incremental.is_empty());
     Ok(())
 }

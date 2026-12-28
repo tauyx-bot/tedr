@@ -25,7 +25,7 @@ impl Reader {
                 }
                 let at = offset;
                 offset += n as u64;
-                let Some(v) = record_line(&line,at)? else {
+                let Some(v) = record_line(&line, at)? else {
                     continue;
                 };
                 let file_index = self.mark.pi_index;
@@ -35,7 +35,9 @@ impl Reader {
                     continue;
                 }
                 let legacy = !self.mark.pi_tree && v.get("parentId").is_none();
-                let stamp = (v["message"]["role"] == "user").then(|| v["message"]["timestamp"].as_u64()).flatten();
+                let stamp = (v["message"]["role"] == "user")
+                    .then(|| v["message"]["timestamp"].as_u64())
+                    .flatten();
                 let fallback = format!("#{file_index}");
                 let id = if legacy {
                     fallback.as_str()
@@ -64,9 +66,17 @@ impl Reader {
                 }
                 // A retry can replace a terminal error already committed with the opener.
                 let message = &v["message"];
-                if message["role"] == "user" { continued = false; }
-                if self.mark.offset != 0 && (parent != leaf || !compactions.is_empty()
-                    || continued && message["role"] == "assistant" && message["stopReason"].is_string() && message["stopReason"] != "toolUse") {
+                if message["role"] == "user" {
+                    continued = false;
+                }
+                if self.mark.offset != 0
+                    && (parent != leaf
+                        || !compactions.is_empty()
+                        || continued
+                            && message["role"] == "assistant"
+                            && message["stopReason"].is_string()
+                            && message["stopReason"] != "toolUse")
+                {
                     switched = true;
                     break;
                 }
@@ -146,21 +156,35 @@ impl Reader {
                 let mut args = V::Null;
                 match text(&m["role"]) {
                     "user" => self.mark.pi_files.clear(),
-                    "assistant" => for block in items(&m["content"]) {
-                        if block["type"] == "toolCall" && matches!(text(&block["name"]), "write" | "edit")
-                            && let Some(call) = block["id"].as_str() {
-                            self.mark.pi_files.insert(call.to_owned(), at);
+                    "assistant" => {
+                        for block in items(&m["content"]) {
+                            if block["type"] == "toolCall"
+                                && matches!(text(&block["name"]), "write" | "edit")
+                                && let Some(call) = block["id"].as_str()
+                            {
+                                self.mark.pi_files.insert(call.to_owned(), at);
+                            }
                         }
-                    },
+                    }
                     "toolResult" => {
                         let call = text(&m["toolCallId"]);
-                        if let Some(pos) = self.mark.pi_files.remove(call) && m["isError"] != true {
+                        if let Some(pos) = self.mark.pi_files.remove(call)
+                            && m["isError"] != true
+                        {
                             file.seek(SeekFrom::Start(pos))?;
                             line.clear();
                             file.read_until(b'\n', &mut line)?;
                             let mut source = serde_json::from_slice::<V>(&line)?;
-                            if let Some(block) = source["message"]["content"].as_array_mut().and_then(|blocks|
-                                blocks.iter_mut().find(|b| b["type"] == "toolCall" && b["id"] == call && b["name"] == m["toolName"])) {
+                            if let Some(block) = source["message"]["content"]
+                                .as_array_mut()
+                                .and_then(|blocks| {
+                                    blocks.iter_mut().find(|b| {
+                                        b["type"] == "toolCall"
+                                            && b["id"] == call
+                                            && b["name"] == m["toolName"]
+                                    })
+                                })
+                            {
                                 args = block["arguments"].take();
                             }
                         }
@@ -179,13 +203,17 @@ impl Reader {
                         "stop" | "length" => "completed",
                         _ => continue,
                     };
-                    if let Some(i) = failure.take() { self.rows.remove(i); }
-                    if let Some(i) = opener { self.rows[i]["turn"]["status"] = json!(status); }
+                    if let Some(i) = failure.take() {
+                        self.rows.remove(i);
+                    }
+                    if let Some(i) = opener {
+                        self.rows[i]["turn"]["status"] = json!(status);
+                    }
                     if let Some(error) = crate::providers::pi::assistant_error(m) {
                         failure = Some(self.rows.len());
-                        self.say(format!("native:pi:{id}:error"),"error",error);
+                        self.say(format!("native:pi:{id}:error"), "error", error);
                     } else if status == "interrupted" && opener.is_none() {
-                        self.say(format!("native:pi:{id}:aborted"),"notice","已中断".into());
+                        self.say(format!("native:pi:{id}:aborted"), "notice", "已中断".into());
                     }
                 }
             }
@@ -243,19 +271,15 @@ fn pi_blocks_keep_attachments_and_hide_extension_state() -> Result<()> {
     let rows = read(&path, "pi", None)?.rows;
     assert_eq!(
         rows.iter().map(|r| text(&r["kind"])).collect::<Vec<_>>(),
-        [
-            "user",
-            "image",
-            "attachment",
-            "notice",
-            "tool",
-            "result"
-        ]
+        ["user", "image", "attachment", "notice", "tool", "result"]
     );
-    let entries = rows.iter().cloned().map(serde_json::from_value::<tedr_protocol::timeline::Entry>)
+    let entries = rows
+        .iter()
+        .cloned()
+        .map(serde_json::from_value::<tedr_protocol::timeline::Entry>)
         .collect::<serde_json::Result<Vec<_>>>()?;
-    let folds = tedr_protocol::timeline::project_turns(0,entries.len(),|i| &entries[i]);
-    assert_eq!(folds[0].notice,Some("已中断"));
+    let folds = tedr_protocol::timeline::project_turns(0, entries.len(), |i| &entries[i]);
+    assert_eq!(folds[0].notice, Some("已中断"));
     assert_eq!(rows[2]["text"], "@a.rs");
     assert_eq!(rows[4]["status"], "failed");
     assert_eq!(rows[4]["text"], " ls ");
@@ -272,23 +296,28 @@ fn pi_retry_only_replaces_failure_at_settlement() -> Result<()> {
         json!({"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"try"}}),
         json!({"type":"message","id":"a","parentId":"u","message":{"role":"assistant","stopReason":"error","errorMessage":"timeout"}}),
     ];
-    let write = |records: &[V]| fs::write(&path, records.iter().map(|r| format!("{r}\n")).collect::<String>());
+    let write = |records: &[V]| {
+        fs::write(
+            &path,
+            records.iter().map(|r| format!("{r}\n")).collect::<String>(),
+        )
+    };
     write(&lines)?;
-    let initial = read(&path,"pi",None)?;
+    let initial = read(&path, "pi", None)?;
     lines.push(json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","stopReason":"toolUse","content":"retrying"}}));
     write(&lines)?;
-    let pending = read(&path,"pi",Some(initial.mark))?;
+    let pending = read(&path, "pi", Some(initial.mark))?;
     assert!(pending.rows.is_empty());
-    let full = read(&path,"pi",None)?;
-    assert_eq!(full.rows[0]["turn"]["status"],"failed");
-    assert_eq!(full.rows[1]["text"],"timeout");
+    let full = read(&path, "pi", None)?;
+    assert_eq!(full.rows[0]["turn"]["status"], "failed");
+    assert_eq!(full.rows[1]["text"], "timeout");
     lines.push(json!({"type":"message","id":"c","parentId":"b","message":{"role":"assistant","stopReason":"stop","content":"done"}}));
     write(&lines)?;
-    let final_rows = read(&path,"pi",Some(pending.mark))?;
+    let final_rows = read(&path, "pi", Some(pending.mark))?;
     assert!(final_rows.replace);
-    assert_eq!(final_rows.rows,read(&path,"pi",None)?.rows);
-    assert_eq!(final_rows.rows[0]["turn"]["status"],"completed");
-    assert!(final_rows.rows.iter().all(|r|r["kind"]!="error"));
+    assert_eq!(final_rows.rows, read(&path, "pi", None)?.rows);
+    assert_eq!(final_rows.rows[0]["turn"]["status"], "completed");
+    assert!(final_rows.rows.iter().all(|r| r["kind"] != "error"));
     Ok(())
 }
 #[test]
@@ -387,7 +416,10 @@ fn branch_change_reprojects_only_active_messages() -> Result<()> {
     assert_eq!(next.rows.len(), 2);
     assert_eq!(next.rows[1]["text"], "new");
     drop(out);
-    fs::write(path.with_extension("jsonl.zst"), zstd::encode_all(fs::File::open(&path)?, 1)?)?;
+    fs::write(
+        path.with_extension("jsonl.zst"),
+        zstd::encode_all(fs::File::open(&path)?, 1)?,
+    )?;
     fs::remove_file(&path)?;
     let archived = read(&path, "pi", None)?;
     assert_eq!(archived.rows, next.rows);

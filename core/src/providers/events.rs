@@ -14,35 +14,54 @@ pub(super) fn added_file(old: &str, path: &str, body: &str) -> String {
         patch.push_str(line);
         patch.push('\n');
     }
-    if !body.is_empty() && !body.ends_with('\n') { patch.push_str("\\ No newline at end of file\n"); }
+    if !body.is_empty() && !body.ends_with('\n') {
+        patch.push_str("\\ No newline at end of file\n");
+    }
     patch
 }
 
 // Orca native-chat-tool-input-text: argv must consist entirely of strings.
 pub(crate) fn command_text(value: &V) -> Option<String> {
-    if let Some(s) = value.as_str() { return Some(s.to_owned()); }
-    let words = value.as_array()?.iter().map(V::as_str).collect::<Option<Vec<_>>>()?;
+    if let Some(s) = value.as_str() {
+        return Some(s.to_owned());
+    }
+    let words = value
+        .as_array()?
+        .iter()
+        .map(V::as_str)
+        .collect::<Option<Vec<_>>>()?;
     Some(words.join(" "))
 }
 
 pub(crate) fn tool_input(value: &V) -> Option<String> {
-    if value.is_null() || value.as_str().is_some_and(|s|s.trim().is_empty()) { return None; }
-    if let Some(fields) = value.as_object() && fields.len() == 1
+    if value.is_null() || value.as_str().is_some_and(|s| s.trim().is_empty()) {
+        return None;
+    }
+    if let Some(fields) = value.as_object()
+        && fields.len() == 1
         && let Some(command) = fields.get("command").or(fields.get("cmd"))
-        && let Some(text) = command_text(command) {
+        && let Some(text) = command_text(command)
+    {
         return Some(text);
     }
-    Some(command_text(value).unwrap_or_else(||value.to_string()))
+    Some(command_text(value).unwrap_or_else(|| value.to_string()))
 }
 
 pub(crate) fn tool_status(status: &str, exit: Option<i64>, failed: bool) -> &str {
-    if failed || exit.is_some_and(|code| code != 0) { "failed" } else { status }
+    if failed || exit.is_some_and(|code| code != 0) {
+        "failed"
+    } else {
+        status
+    }
 }
 
 pub(crate) enum Event {
     Receipt(String),
     ReplaceDraft {
-        old: String, item: String, body: String, closed: bool,
+        old: String,
+        item: String,
+        body: String,
+        closed: bool,
         phase: tedr_protocol::timeline::MessagePhase,
     },
     Media(Entry),
@@ -58,7 +77,10 @@ pub(crate) enum Event {
     Retry(bool),
     Notice(String),
     CompactionStart,
-    CompactionDone { row: Option<Entry>, retry: bool },
+    CompactionDone {
+        row: Option<Entry>,
+        retry: bool,
+    },
     MessageStart(Option<u64>),
     BlockEnd {
         index: usize,
@@ -88,7 +110,11 @@ pub(crate) enum Event {
     },
 }
 impl Event {
-    pub fn decode<'a>(agent: &mut Agent, raw: &V, tool: impl FnOnce(&str) -> Option<&'a Entry>) -> Self {
+    pub fn decode<'a>(
+        agent: &mut Agent,
+        raw: &V,
+        tool: impl FnOnce(&str) -> Option<&'a Entry>,
+    ) -> Self {
         let (native, turn) = (&agent.native, &agent.turn);
         match agent.kind {
             Provider::Codex => agent.codex_activity.decode(raw, native, turn),
@@ -96,7 +122,9 @@ impl Event {
             Provider::Cursor => {
                 let update = &raw["params"]["update"];
                 let previous = update["toolCallId"].as_str().and_then(tool);
-                agent.notice.observe(update, cursor::event(raw, native, turn, previous))
+                agent
+                    .notice
+                    .observe(update, cursor::event(raw, native, turn, previous))
             }
         }
     }
@@ -123,10 +151,19 @@ impl Event {
         ) {
             return Self::Ignore;
         }
-        let Some(call) = it["toolCallId"].as_str().or(it["id"].as_str()) else { return Self::Ignore };
-        let name = it["toolName"].as_str().or(it["name"].as_str()).or(it["kind"].as_str())
-            .or(it["title"].as_str()).unwrap_or(text(&it["type"]));
-        let status = if matches!(method, "item/started" | "tool_execution_start" | "tool_execution_update") {
+        let Some(call) = it["toolCallId"].as_str().or(it["id"].as_str()) else {
+            return Self::Ignore;
+        };
+        let name = it["toolName"]
+            .as_str()
+            .or(it["name"].as_str())
+            .or(it["kind"].as_str())
+            .or(it["title"].as_str())
+            .unwrap_or(text(&it["type"]));
+        let status = if matches!(
+            method,
+            "item/started" | "tool_execution_start" | "tool_execution_update"
+        ) {
             "running"
         } else {
             match it["status"].as_str() {
@@ -138,44 +175,93 @@ impl Event {
         if it["type"] == "commandExecution" {
             return Self::Tool(codex::command(it, call, status));
         }
-        let mut output = it["aggregatedOutput"].as_str().map(str::to_owned)
+        let mut output = it["aggregatedOutput"]
+            .as_str()
+            .map(str::to_owned)
             .unwrap_or_else(|| history::content(&it["result"]["content"]));
-        if output.is_empty() { output = history::content(&it["partialResult"]["content"]); }
-        let mut rows = Self::tool_rows(it, call, name, status, it.get("rawInput"), it["exitCode"].as_i64(), output);
+        if output.is_empty() {
+            output = history::content(&it["partialResult"]["content"]);
+        }
+        let mut rows = Self::tool_rows(
+            it,
+            call,
+            name,
+            status,
+            it.get("rawInput"),
+            it["exitCode"].as_i64(),
+            output,
+        );
         for (i, change) in items(&it["changes"]).iter().enumerate() {
             if let Some(diff) = change["diff"].as_str() {
                 rows.push(Entry {
-                    id: format!("{call}:diff:{i}"), kind: "diff".into(),
+                    id: format!("{call}:diff:{i}"),
+                    kind: "diff".into(),
                     name: change["path"].as_str().map(str::to_owned),
-                    call_id: Some(call.into()), text: diff.into(), ..Default::default()
+                    call_id: Some(call.into()),
+                    text: diff.into(),
+                    ..Default::default()
                 });
             }
         }
         Self::Tool(rows)
     }
-    pub(super) fn tool_rows(it: &V, call: &str, name: &str, status: &str, input: Option<&V>, exit_code: Option<i64>, output: String) -> Vec<Entry> {
+    pub(super) fn tool_rows(
+        it: &V,
+        call: &str,
+        name: &str,
+        status: &str,
+        input: Option<&V>,
+        exit_code: Option<i64>,
+        output: String,
+    ) -> Vec<Entry> {
         let status = tool_status(status, exit_code, it["isError"] == true);
-        let title = it["command"].as_str().or(it["title"].as_str()).unwrap_or(name);
-        let input = input.and_then(tool_input).or_else(|| ["arguments", "args", "command", "input"]
-            .iter().find_map(|key| tool_input(&it[*key])));
-        tool_entries(tool_call(call, name, title.into(), status, input, exit_code), output)
+        let title = it["command"]
+            .as_str()
+            .or(it["title"].as_str())
+            .unwrap_or(name);
+        let input = input.and_then(tool_input).or_else(|| {
+            ["arguments", "args", "command", "input"]
+                .iter()
+                .find_map(|key| tool_input(&it[*key]))
+        });
+        tool_entries(
+            tool_call(call, name, title.into(), status, input, exit_code),
+            output,
+        )
     }
 }
 
-pub(crate) fn tool_call(call: &str, name: &str, title: String, status: &str, input: Option<String>, exit_code: Option<i64>) -> Entry {
+pub(crate) fn tool_call(
+    call: &str,
+    name: &str,
+    title: String,
+    status: &str,
+    input: Option<String>,
+    exit_code: Option<i64>,
+) -> Entry {
     Entry {
         blocks: vec![tedr_protocol::timeline::ContentBlock::ToolCall {
-            name: name.into(), input: input.filter(|s| s != &title), exit_code,
+            name: name.into(),
+            input: input.filter(|s| s != &title),
+            exit_code,
         }],
-        id: call.into(), call_id: Some(call.into()), kind: "tool".into(), name: Some(name.into()),
-        text: title, status: Some(status.into()), ..Default::default()
+        id: call.into(),
+        call_id: Some(call.into()),
+        kind: "tool".into(),
+        name: Some(name.into()),
+        text: title,
+        status: Some(status.into()),
+        ..Default::default()
     }
 }
 
 pub(crate) fn tool_result(call: &str, text: String) -> Option<Entry> {
     (!text.is_empty()).then(|| Entry {
-        kind: "result".into(), id: format!("{call}:result"), call_id: Some(call.into()),
-        text, ..Default::default()
+        kind: "result".into(),
+        id: format!("{call}:result"),
+        call_id: Some(call.into()),
+        text,
+        ..Default::default()
     })
 }
 
@@ -187,17 +273,33 @@ pub(super) fn tool_entries(tool: Entry, output: String) -> Vec<Entry> {
 }
 #[test]
 fn command_input_preserves_options_and_partial_updates() {
-    let Event::Tool(mut started) = cursor::tool(&json!({
-        "toolCallId":"c", "title":"Check", "rawInput":{"command":["git","status","--short"],"cwd":"project"}
-    }), None) else {panic!()};
-    let Event::Tool(mut done) = cursor::tool(&json!({
-        "toolCallId":"c", "status":"completed", "exitCode":0
-    }), None) else {panic!()};
+    let Event::Tool(mut started) = cursor::tool(
+        &json!({
+            "toolCallId":"c", "title":"Check", "rawInput":{"command":["git","status","--short"],"cwd":"project"}
+        }),
+        None,
+    ) else {
+        panic!()
+    };
+    let Event::Tool(mut done) = cursor::tool(
+        &json!({
+            "toolCallId":"c", "status":"completed", "exitCode":0
+        }),
+        None,
+    ) else {
+        panic!()
+    };
     done[0].inherit_tool(&started.remove(0));
-    assert_eq!(done[0].text,"Check");
-    assert_eq!(serde_json::from_str::<V>(done[0].detail_text()).unwrap(),json!({"command":["git","status","--short"],"cwd":"project"}));
-    assert_eq!(tool_input(&json!({"cmd":["git","status","--short"]})).as_deref(),Some("git status --short"));
-    assert!(command_text(&json!(["git",false])).is_none());
+    assert_eq!(done[0].text, "Check");
+    assert_eq!(
+        serde_json::from_str::<V>(done[0].detail_text()).unwrap(),
+        json!({"command":["git","status","--short"],"cwd":"project"})
+    );
+    assert_eq!(
+        tool_input(&json!({"cmd":["git","status","--short"]})).as_deref(),
+        Some("git status --short")
+    );
+    assert!(command_text(&json!(["git", false])).is_none());
 }
 
 #[test]

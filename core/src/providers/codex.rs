@@ -2,17 +2,26 @@ use super::{events::Event, *};
 use crate::error::AgentError;
 
 pub(crate) fn turn_error(error: &V) -> &str {
-    error["message"].as_str().or_else(|| error.as_str())
-        .filter(|message| !message.trim().is_empty()).unwrap_or("Codex 请求失败")
+    error["message"]
+        .as_str()
+        .or_else(|| error.as_str())
+        .filter(|message| !message.trim().is_empty())
+        .unwrap_or("Codex 请求失败")
 }
 
 pub(crate) fn command(it: &V, call: &str, status: &str) -> Vec<tedr_protocol::timeline::Entry> {
     let command = match items(&it["command"]) {
-        [_, .., flag, script] if matches!(text(flag), "-c" | "-lc" | "-Command" | "-command" | "/c") => text(script).to_owned(),
+        [_, .., flag, script]
+            if matches!(text(flag), "-c" | "-lc" | "-Command" | "-command" | "/c") =>
+        {
+            text(script).to_owned()
+        }
         _ => events::command_text(&it["command"]).unwrap_or_default(),
     };
     let exit = it["exitCode"].as_i64().or(it["exit_code"].as_i64());
-    let output = it["aggregatedOutput"].as_str().unwrap_or(text(&it["aggregated_output"]));
+    let output = it["aggregatedOutput"]
+        .as_str()
+        .unwrap_or(text(&it["aggregated_output"]));
     let status = events::tool_status(status, exit, it["isError"] == true);
     let tool = events::tool_call(call, "commandExecution", command, status, None, exit);
     events::tool_entries(tool, output.into())
@@ -20,13 +29,22 @@ pub(crate) fn command(it: &V, call: &str, status: &str) -> Vec<tedr_protocol::ti
 
 // Orca codex-item-result-readers and codex-rollout-item-projection.
 pub(crate) fn reasoning(item: &V) -> String {
-    ["text", "summary_text", "summary", "raw_content", "content"].iter().find_map(|key| {
-        let field = &item[*key];
-        if let Some(s) = field.as_str() { return (!s.is_empty()).then(|| s.to_owned()); }
-        let parts = field.as_array()?.iter().filter_map(|p| p.as_str().or(p["text"].as_str()))
-            .filter(|s| !s.is_empty()).collect::<Vec<_>>();
-        (!parts.is_empty()).then(|| parts.join("\n"))
-    }).unwrap_or_default()
+    ["text", "summary_text", "summary", "raw_content", "content"]
+        .iter()
+        .find_map(|key| {
+            let field = &item[*key];
+            if let Some(s) = field.as_str() {
+                return (!s.is_empty()).then(|| s.to_owned());
+            }
+            let parts = field
+                .as_array()?
+                .iter()
+                .filter_map(|p| p.as_str().or(p["text"].as_str()))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        })
+        .unwrap_or_default()
 }
 
 // Orca bab3c9a4 codex-structured-journal-compactions.ts. One Agent owns one
@@ -49,29 +67,48 @@ pub(super) struct Activity {
 impl Activity {
     pub(super) fn decode(&mut self, v: &V, native: &str, turn: &str) -> Event {
         let decoded = event(v, native, turn);
-        if matches!(decoded, Event::Ignore) { return decoded; }
+        if matches!(decoded, Event::Ignore) {
+            return decoded;
+        }
         let item = &v["params"]["item"];
         let id = item["id"].as_str().or(v["params"]["itemId"].as_str());
         if let Some(id) = id.filter(|id| !id.is_empty()) {
             if v["method"] == "item/completed" {
                 // A corrected snapshot can update its row, never retire a newer draft.
                 if !self.closed.insert(id.to_owned()) && matches!(decoded, Event::TextItem { .. }) {
-                    return if self.retired.contains(id) { Event::Ignore } else { decoded };
+                    return if self.retired.contains(id) {
+                        Event::Ignore
+                    } else {
+                        decoded
+                    };
                 }
-            } else if self.closed.contains(id) && (v["method"] == "item/started" || matches!(decoded, Event::Delta { .. })) {
+            } else if self.closed.contains(id)
+                && (v["method"] == "item/started" || matches!(decoded, Event::Delta { .. }))
+            {
                 return Event::Ignore;
             }
         }
         if matches!(decoded, Event::Boundary) && item["type"] == "userMessage" {
-            let body = item["text"].as_str().map(str::to_owned).unwrap_or_else(||crate::history::content(&item["content"]));
+            let body = item["text"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| crate::history::content(&item["content"]));
             if let Some(rows) = self.helpers.notification(&body) {
-                return if turn.is_empty() || rows.is_empty() { Event::Ignore } else { Event::Tool(rows) };
+                return if turn.is_empty() || rows.is_empty() {
+                    Event::Ignore
+                } else {
+                    Event::Tool(rows)
+                };
             }
         }
         if item["type"] == "collabAgentToolCall" && matches!(decoded, Event::Tool(_)) {
             self.draft = None;
             let rows = self.helpers.call(item, v["method"] == "item/started", turn);
-            return if rows.is_empty() { Event::Ignore } else { Event::Tool(rows) };
+            return if rows.is_empty() {
+                Event::Ignore
+            } else {
+                Event::Tool(rows)
+            };
         }
         if item["type"] == "agentMessage" && item["delivery"] == "async" {
             self.asynchronous.insert(text(&item["id"]).into());
@@ -79,19 +116,44 @@ impl Activity {
         // Orca codex-open-text-items: a new attempt supersedes an open reply
         // only when it actually writes. Steer and async delivery are fences.
         let output = match &decoded {
-            Event::TextItem { kind: "assistant", item, body, .. } => Some((item, body, true)),
-            Event::Delta { item, kind: "assistant", text } => Some((item, text, false)),
+            Event::TextItem {
+                kind: "assistant",
+                item,
+                body,
+                ..
+            } => Some((item, body, true)),
+            Event::Delta {
+                item,
+                kind: "assistant",
+                text,
+            } => Some((item, text, false)),
             _ => None,
         };
         if let Some((id, body, closed)) = output {
-            if self.retired.contains(id) { return Event::Ignore; }
+            if self.retired.contains(id) {
+                return Event::Ignore;
+            }
             if !id.is_empty() && !body.is_empty() && !self.asynchronous.contains(id) {
                 let previous = self.draft.take();
-                if !closed { self.draft = Some(id.clone()); }
-                if let Some(old) = previous && old != *id && !continues(&old,id) && !continues(id,&old) {
+                if !closed {
+                    self.draft = Some(id.clone());
+                }
+                if let Some(old) = previous
+                    && old != *id
+                    && !continues(&old, id)
+                    && !continues(id, &old)
+                {
                     self.retired.insert(old.clone());
-                    return Event::ReplaceDraft { old, item:id.clone(), body:body.clone(), closed,
-                        phase: match decoded { Event::TextItem {phase,..} => phase, _ => Default::default() } };
+                    return Event::ReplaceDraft {
+                        old,
+                        item: id.clone(),
+                        body: body.clone(),
+                        closed,
+                        phase: match decoded {
+                            Event::TextItem { phase, .. } => phase,
+                            _ => Default::default(),
+                        },
+                    };
                 }
             }
         }
@@ -102,13 +164,18 @@ impl Activity {
                 if let Some(used) = usage["last"]["totalTokens"].as_u64().filter(|n| *n > 0) {
                     let spent = usage["total"]["totalTokens"].as_u64();
                     if self.running {
-                        self.after = self.usage.is_none_or(|(_, old)| old == spent).then_some(used);
+                        self.after = self
+                            .usage
+                            .is_none_or(|(_, old)| old == spent)
+                            .then_some(used);
                     }
                     self.usage = Some((used, spent));
                 }
             }
             Event::CompactionStart => {
-                if self.completed || self.running { return Event::Ignore; }
+                if self.completed || self.running {
+                    return Event::Ignore;
+                }
                 self.running = true;
                 self.before = self.usage.map(|(used, _)| used);
             }
@@ -121,16 +188,23 @@ impl Activity {
                 self.completed = true;
                 self.canonical = canonical;
                 let text = match (self.before, self.after) {
-                    (Some(before), Some(after)) => format!("上下文压缩 · {before} → {after} tokens"),
+                    (Some(before), Some(after)) => {
+                        format!("上下文压缩 · {before} → {after} tokens")
+                    }
                     (Some(before), None) => format!("已压缩上下文 · 压缩前 {before} tokens"),
                     (None, Some(after)) => format!("已压缩上下文 · 压缩后 {after} tokens"),
                     _ => "已压缩上下文".into(),
                 };
                 let row = tedr_protocol::timeline::Entry {
-                    id: format!("codex:compaction:{turn}"), kind: "notice".into(), text,
+                    id: format!("codex:compaction:{turn}"),
+                    kind: "notice".into(),
+                    text,
                     ..Default::default()
                 };
-                return Event::CompactionDone { row: Some(row), retry: false };
+                return Event::CompactionDone {
+                    row: Some(row),
+                    retry: false,
+                };
             }
             _ => {}
         }
@@ -139,8 +213,11 @@ impl Activity {
 }
 fn continues(relay: &str, id: &str) -> bool {
     let mut fields = relay.splitn(4, ':');
-    fields.next() == Some("relay") && fields.next().is_some_and(|s| !s.is_empty())
-        && fields.next().is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+    fields.next() == Some("relay")
+        && fields.next().is_some_and(|s| !s.is_empty())
+        && fields
+            .next()
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
         && fields.next() == Some(id)
 }
 
@@ -151,11 +228,16 @@ fn terminal_frames_cannot_reopen_items_or_claim_success() {
         let mut frame = json!({"method":"item/completed","params":{"turnId":"t","item":{"type":kind,"id":kind,"text":"done"}}});
         activity.decode(&frame, "s", "t");
         frame["method"] = json!("item/started");
-        assert!(matches!(activity.decode(&frame, "s", "t"), Event::Ignore), "{kind}");
+        assert!(
+            matches!(activity.decode(&frame, "s", "t"), Event::Ignore),
+            "{kind}"
+        );
     }
     for status in ["inProgress", "unknown", ""] {
         let frame = json!({"method":"turn/completed","params":{"threadId":"s","turn":{"id":"t","status":status,"items":[]}}});
-        assert!(matches!(activity.decode(&frame, "s", "t"), Event::Completed {error,..} if !error.is_empty()));
+        assert!(
+            matches!(activity.decode(&frame, "s", "t"), Event::Completed {error,..} if !error.is_empty())
+        );
     }
 }
 
@@ -163,27 +245,41 @@ fn terminal_frames_cannot_reopen_items_or_claim_success() {
 fn closed_snapshot_does_not_supersede_new_draft() {
     let mut activity = Activity::default();
     let frame = json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"done","text":"prior"}}});
-    let delta = json!({"method":"item/agentMessage/delta","params":{"itemId":"draft","delta":"next"}});
-    activity.decode(&frame,"s","t");
-    activity.decode(&delta,"s","t");
-    assert!(matches!(activity.decode(&frame,"s","t"),Event::TextItem{..}));
-    assert_eq!(activity.draft.as_deref(),Some("draft"));
+    let delta =
+        json!({"method":"item/agentMessage/delta","params":{"itemId":"draft","delta":"next"}});
+    activity.decode(&frame, "s", "t");
+    activity.decode(&delta, "s", "t");
+    assert!(matches!(
+        activity.decode(&frame, "s", "t"),
+        Event::TextItem { .. }
+    ));
+    assert_eq!(activity.draft.as_deref(), Some("draft"));
 }
 
 #[test]
 fn compaction_excludes_summarizer_spend_and_keeps_legacy_sizes() {
     let mut activity = Activity::default();
-    let usage = |used,spent| json!({"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":used},"total":{"totalTokens":spent}}}});
-    activity.decode(&usage(800,900),"s","t");
-    activity.decode(&json!({"method":"item/started","params":{"item":{"type":"contextCompaction"}}}),"s","t");
-    activity.decode(&usage(1200,2100),"s","t");
-    let canonical = json!({"method":"item/completed","params":{"item":{"type":"contextCompaction"}}});
-    for frame in [json!({"method":"thread/compacted"}),canonical.clone()] {
-        let Event::CompactionDone {row:Some(row),..}=activity.decode(&frame,"s","t") else { panic!() };
-        assert_eq!(row.text,"已压缩上下文 · 压缩前 800 tokens");
-        assert_eq!(row.id,"codex:compaction:t");
+    let usage = |used, spent| json!({"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"totalTokens":used},"total":{"totalTokens":spent}}}});
+    activity.decode(&usage(800, 900), "s", "t");
+    activity.decode(
+        &json!({"method":"item/started","params":{"item":{"type":"contextCompaction"}}}),
+        "s",
+        "t",
+    );
+    activity.decode(&usage(1200, 2100), "s", "t");
+    let canonical =
+        json!({"method":"item/completed","params":{"item":{"type":"contextCompaction"}}});
+    for frame in [json!({"method":"thread/compacted"}), canonical.clone()] {
+        let Event::CompactionDone { row: Some(row), .. } = activity.decode(&frame, "s", "t") else {
+            panic!()
+        };
+        assert_eq!(row.text, "已压缩上下文 · 压缩前 800 tokens");
+        assert_eq!(row.id, "codex:compaction:t");
     }
-    assert!(matches!(activity.decode(&canonical,"s","t"),Event::Ignore));
+    assert!(matches!(
+        activity.decode(&canonical, "s", "t"),
+        Event::Ignore
+    ));
 }
 pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
     let p = &v["params"];
@@ -202,10 +298,14 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
         "item/started" | "item/completed" if p["item"]["type"] == "userMessage" => Event::Boundary,
         "error" if p["willRetry"] == true => Event::Retry(true),
         "item/started" if p["item"]["type"] == "contextCompaction" => Event::CompactionStart,
-        "thread/compacted" => Event::CompactionDone { row: None, retry: false },
-        "item/completed" if p["item"]["type"] == "contextCompaction" => {
-            Event::CompactionDone { row: None, retry: false }
-        }
+        "thread/compacted" => Event::CompactionDone {
+            row: None,
+            retry: false,
+        },
+        "item/completed" if p["item"]["type"] == "contextCompaction" => Event::CompactionDone {
+            row: None,
+            retry: false,
+        },
         "item/started" | "item/completed" if p["item"]["type"] == "imageGeneration" => {
             orca_codex_image::generation(&p["item"]).map_or(Event::Ignore, Event::Media)
         }
@@ -242,13 +342,16 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
             Event::Ignore
         }
         "item/started" | "item/completed" if p["item"]["type"] == "plan" => Event::TextItem {
-            kind: "plan", phase: Default::default(),
+            kind: "plan",
+            phase: Default::default(),
             item: text(&p["item"]["id"]).into(),
             body: text(&p["item"]["text"]).into(),
         },
         "item/completed" if p["item"]["type"] == "reasoning" => Event::TextItem {
-            kind: "thinking", phase: Default::default(),
-            item: text(&p["item"]["id"]).into(), body: reasoning(&p["item"]),
+            kind: "thinking",
+            phase: Default::default(),
+            item: text(&p["item"]["id"]).into(),
+            body: reasoning(&p["item"]),
         },
         "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
             Event::delta(true, text(&p["delta"]), text(&p["itemId"]))
@@ -350,11 +453,15 @@ impl Agent {
                 json!({"threadId":self.native,"clientUserMessageId":id,"input":input}),
             )
             .await?;
-        self.turn = v["turn"]["id"].as_str().filter(|s| !s.trim().is_empty())
-            .ok_or(AgentError::Unconfirmed)?.into();
+        self.turn = v["turn"]["id"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(AgentError::Unconfirmed)?
+            .into();
         self.codex_activity = Activity {
             helpers: std::mem::take(&mut self.codex_activity.helpers),
-            usage: self.codex_activity.usage, ..Default::default()
+            usage: self.codex_activity.usage,
+            ..Default::default()
         };
         Ok(())
     }

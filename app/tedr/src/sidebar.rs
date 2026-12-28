@@ -1,5 +1,5 @@
-mod machines;
 mod context;
+mod machines;
 mod projects;
 mod search;
 mod sessions;
@@ -11,27 +11,36 @@ use gpui_component::{
     Icon,
     button::{Button, ButtonVariants},
 };
-use gpui_component::{
-    list::ListItem,
-    popover::Popover,
-};
+use gpui_component::{list::ListItem, popover::Popover};
 use gpui_kit_assets::IconName as Glyph;
 use tedr_protocol::drafts::Project;
 
 #[derive(Clone, Copy)]
-enum Section { Projects, Pinned, Recent }
+enum Section {
+    Projects,
+    Pinned,
+    Recent,
+}
 
 impl Navigation {
     fn pin_rank(&self, s: &Session) -> Option<usize> {
-        self.pinned.iter().position(|(m, id)| *m == s.machine_id && *id == s.id)
+        self.pinned
+            .iter()
+            .position(|(m, id)| *m == s.machine_id && *id == s.id)
     }
 
-    pub(super) fn split_pins<'a>(&self, rows: impl IntoIterator<Item = &'a Session>) -> (Vec<&'a Session>, Vec<&'a Session>) {
+    pub(super) fn split_pins<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a Session>,
+    ) -> (Vec<&'a Session>, Vec<&'a Session>) {
         let mut pinned = Vec::new();
         let mut ordinary = Vec::new();
         for row in rows {
-            if let Some(rank) = self.pin_rank(row) { pinned.push((rank, row)); }
-            else { ordinary.push(row); }
+            if let Some(rank) = self.pin_rank(row) {
+                pinned.push((rank, row));
+            } else {
+                ordinary.push(row);
+            }
         }
         pinned.sort_unstable_by_key(|(rank, _)| *rank);
         (pinned.into_iter().map(|(_, row)| row).collect(), ordinary)
@@ -41,7 +50,9 @@ impl Navigation {
 impl Desk {
     fn set_pinned(&mut self, key: DraftKey, pinned: bool, cx: &mut Context<Self>) {
         self.nav.pinned.retain(|item| item != &key);
-        if pinned { self.nav.pinned.insert(0, key); }
+        if pinned {
+            self.nav.pinned.insert(0, key);
+        }
         self.save_preferences();
         cx.notify();
     }
@@ -70,19 +81,38 @@ impl Desk {
             Section::Pinned => ("toggle-pinned", "置顶", self.nav.pinned_closed),
             Section::Recent => ("toggle-recent", "最近", self.nav.recent_closed),
         };
-        self.tracked(div(), id, "button", label, !closed).flex_1().child(
-            div().id(id).flex().items_center().gap_1().h(px(32.)).pl_2().cursor_pointer()
-                .text_color(rgb(0x89898d)).hover(|s| s.text_color(rgb(0x535357)))
-                .child(label).child(icon(if closed {"chevron-right"} else {"chevron-down"}, 13., 0x89898d))
-                .on_click(cx.listener(move |desk, _, _, cx| {
-                    match section {
-                        Section::Projects => desk.nav.projects_closed = !closed,
-                        Section::Pinned => desk.nav.pinned_closed = !closed,
-                        Section::Recent => desk.nav.recent_closed = !closed,
-                    }
-                    cx.notify();
-                })),
-        )
+        self.tracked(div(), id, "button", label, !closed)
+            .flex_1()
+            .child(
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .h(px(32.))
+                    .pl_2()
+                    .cursor_pointer()
+                    .text_color(rgb(0x89898d))
+                    .hover(|s| s.text_color(rgb(0x535357)))
+                    .child(label)
+                    .child(icon(
+                        if closed {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        13.,
+                        0x89898d,
+                    ))
+                    .on_click(cx.listener(move |desk, _, _, cx| {
+                        match section {
+                            Section::Projects => desk.nav.projects_closed = !closed,
+                            Section::Pinned => desk.nav.pinned_closed = !closed,
+                            Section::Recent => desk.nav.recent_closed = !closed,
+                        }
+                        cx.notify();
+                    })),
+            )
     }
     pub(super) fn sidebar(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.p;
@@ -141,25 +171,74 @@ impl Desk {
             );
         }
         picker = picker.child(options);
-        let mut nav = div().flex().flex_col().w_full().gap_1()
-            .child(div().flex().items_center().h(px(40.)).gap_1()
-                .child(div().pl(px(8.)).text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("tedr"))
-                .child(self.tracked(div(),"machine-trigger","button",machine,false)
-                    .flex().flex_1().min_w_0().overflow_hidden().child(picker))
-                .child(self.tracked(div(), "workspace-search", "button", "搜索会话", false)
-                    .child(Button::new("workspace-search").ghost().compact()
-                        .icon(Icon::new(Glyph::Search).size(px(16.))).tooltip("搜索会话  Ctrl+K")
-                        .on_click(cx.listener(|desk, _, w, cx| desk.edit_nav(Edit::Search, w, cx)))))
-                .child(self.nav_icon("sidebar-toggle", "panel-left", "收起侧栏", cx)))
-            .child(self.tracked(div(), "new-session", "button", "新聊天", false)
-                .child(div().id("new-session").cursor_pointer().flex().items_center().gap_2().px_2()
-                    .h(px(32.)).rounded(px(10.)).hover(|s|s.bg(rgb(0xeeeeef)))
-                    .child(Icon::new(Glyph::SquarePen).size(px(15.))).child("新聊天")
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        let path = this.state.current.as_ref().map(|s|s.cwd.clone())
-                            .filter(|s|!s.is_empty()).or_else(||this.state.project.clone());
-                        this.new_page(path,w,cx);
-                    }))));
+        let mut nav = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(40.))
+                    .gap_1()
+                    .child(
+                        div()
+                            .pl(px(8.))
+                            .text_size(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("tedr"),
+                    )
+                    .child(
+                        self.tracked(div(), "machine-trigger", "button", machine, false)
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(picker),
+                    )
+                    .child(
+                        self.tracked(div(), "workspace-search", "button", "搜索会话", false)
+                            .child(
+                                Button::new("workspace-search")
+                                    .ghost()
+                                    .compact()
+                                    .icon(Icon::new(Glyph::Search).size(px(16.)))
+                                    .tooltip("搜索会话  Ctrl+K")
+                                    .on_click(cx.listener(|desk, _, w, cx| {
+                                        desk.edit_nav(Edit::Search, w, cx)
+                                    })),
+                            ),
+                    )
+                    .child(self.nav_icon("sidebar-toggle", "panel-left", "收起侧栏", cx)),
+            )
+            .child(
+                self.tracked(div(), "new-session", "button", "新聊天", false)
+                    .child(
+                        div()
+                            .id("new-session")
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .h(px(32.))
+                            .rounded(px(10.))
+                            .hover(|s| s.bg(rgb(0xeeeeef)))
+                            .child(Icon::new(Glyph::SquarePen).size(px(15.)))
+                            .child("新聊天")
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                let path = this
+                                    .state
+                                    .current
+                                    .as_ref()
+                                    .map(|s| s.cwd.clone())
+                                    .filter(|s| !s.is_empty())
+                                    .or_else(|| this.state.project.clone());
+                                this.new_page(path, w, cx);
+                            })),
+                    ),
+            );
         if matches!(self.nav.edit, Some((Edit::Project(_), _))) {
             nav = nav.child(self.rename_editor(cx));
         }
@@ -169,44 +248,106 @@ impl Desk {
                 error.clone(),
             ));
         }
-        let mut recent = div().id("sidebar-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px_1()
-            .child(div().flex().flex_none().items_center().mt_3()
-                .child(self.section_toggle(Section::Projects,cx)).child(self.new_project_button("add-project",cx)));
-        if !self.nav.projects_closed { recent = recent.child(self.project_tree(cx)); }
+        let mut recent = div()
+            .id("sidebar-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .mt_3()
+                    .child(self.section_toggle(Section::Projects, cx))
+                    .child(self.new_project_button("add-project", cx)),
+            );
+        if !self.nav.projects_closed {
+            recent = recent.child(self.project_tree(cx));
+        }
         let (pinned, matches) = self.nav.split_pins(self.state.recent_sessions());
         if !pinned.is_empty() {
-            recent = recent.child(div().flex().flex_none().mt_3().child(self.section_toggle(Section::Pinned,cx)));
+            recent = recent.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .mt_3()
+                    .child(self.section_toggle(Section::Pinned, cx)),
+            );
             if !self.nav.pinned_closed {
-                for s in pinned { recent = recent.child(self.session_row(s,false,cx)); }
+                for s in pinned {
+                    recent = recent.child(self.session_row(s, false, cx));
+                }
             }
         }
-        recent = recent.child(div().flex().flex_none().mt_3().child(self.section_toggle(Section::Recent,cx)));
+        recent = recent.child(
+            div()
+                .flex()
+                .flex_none()
+                .mt_3()
+                .child(self.section_toggle(Section::Recent, cx)),
+        );
         if !self.nav.recent_closed {
-        let machine = self.state.machine.clone().unwrap_or_default();
-        let cursor = self.nav.recent_cursor.get(&machine);
-        let limit = recent_limit(&matches, cursor);
-        for s in matches.iter().take(limit) {
-            recent = recent.child(self.session_row(s,false,cx));
+            let machine = self.state.machine.clone().unwrap_or_default();
+            let cursor = self.nav.recent_cursor.get(&machine);
+            let limit = recent_limit(&matches, cursor);
+            for s in matches.iter().take(limit) {
+                recent = recent.child(self.session_row(s, false, cx));
+            }
+            if matches.len() > limit {
+                let next = matches[(limit + 20).min(matches.len()) - 1];
+                let end = (next.updated_at, next.id.clone());
+                recent = recent.child(
+                    self.tracked(div(), "recent-more", "button", "加载更多", false)
+                        .flex_none()
+                        .child(
+                            Button::new("recent-more")
+                                .ghost()
+                                .label("加载更多")
+                                .on_click(cx.listener(move |desk, _, _, cx| {
+                                    desk.nav.recent_cursor.insert(machine.clone(), end.clone());
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
         }
-        if matches.len() > limit {
-            let next = matches[(limit + 20).min(matches.len()) - 1];
-            let end = (next.updated_at, next.id.clone());
-            recent = recent.child(self.tracked(div(),"recent-more","button","加载更多",false).flex_none()
-                .child(Button::new("recent-more").ghost().label("加载更多").on_click(cx.listener(move |desk,_,_,cx| {
-                    desk.nav.recent_cursor.insert(machine.clone(),end.clone());
-                    cx.notify();
-                }))));
-        }
-        }
-        let nav = self.tracked(div(),"nav","navigation","",false)
-            .flex().flex_col().text_size(px(14.)).text_color(rgb(0x535357)).bg(rgb(0xf9f9f9))
-            .relative().w(px(ui::SIDEBAR)).flex_none().h_full()
+        let nav = self
+            .tracked(div(), "nav", "navigation", "", false)
+            .flex()
+            .flex_col()
+            .text_size(px(14.))
+            .text_color(rgb(0x535357))
+            .bg(rgb(0xf9f9f9))
+            .relative()
+            .w(px(ui::SIDEBAR))
+            .flex_none()
+            .h_full()
             .child(div().px_1().pt_2().flex_none().child(nav))
             .child(recent.child(div().flex_none().h(px(48.))))
-            .child(div().flex().flex_none().justify_start().p_2().bg(rgb(0xf9f9f9))
-                .child(self.tracked(div(),"settings","button","设置",false).size(px(32.))
-                    .child(Button::new("settings-trigger").ghost().size(px(32.)).icon(Icon::new(Glyph::Settings2).size(px(17.)))
-                    .tooltip("设置").on_click(cx.listener(|d,_,_,cx|d.open_settings(0,cx))))));
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_start()
+                    .p_2()
+                    .bg(rgb(0xf9f9f9))
+                    .child(
+                        self.tracked(div(), "settings", "button", "设置", false)
+                            .size(px(32.))
+                            .child(
+                                Button::new("settings-trigger")
+                                    .ghost()
+                                    .size(px(32.))
+                                    .icon(Icon::new(Glyph::Settings2).size(px(17.)))
+                                    .tooltip("设置")
+                                    .on_click(cx.listener(|d, _, _, cx| d.open_settings(0, cx))),
+                            ),
+                    ),
+            );
         nav
     }
 }
@@ -270,16 +411,22 @@ impl Default for Navigation {
     }
 }
 impl Desk {
-fn session_marker(&self,s:&Session) -> (&'static str, u32) {
-    let p=self.p;
-    match s.status {
-        tedr_protocol::SessionStatus::Working => ("●", p.accent),
-        tedr_protocol::SessionStatus::Blocked => ("◉", p.warning),
-        tedr_protocol::SessionStatus::Error => ("!", p.warning),
-        _ if self.settings.unread.contains(&(s.machine_id.clone(),s.id.clone()))=>("•",p.accent),
-        _ => ("", p.muted),
+    fn session_marker(&self, s: &Session) -> (&'static str, u32) {
+        let p = self.p;
+        match s.status {
+            tedr_protocol::SessionStatus::Working => ("●", p.accent),
+            tedr_protocol::SessionStatus::Blocked => ("◉", p.warning),
+            tedr_protocol::SessionStatus::Error => ("!", p.warning),
+            _ if self
+                .settings
+                .unread
+                .contains(&(s.machine_id.clone(), s.id.clone())) =>
+            {
+                ("•", p.accent)
+            }
+            _ => ("", p.muted),
+        }
     }
-}
 }
 pub(super) fn icon(name: &'static str, n: f32, color: u32) -> impl IntoElement {
     svg()
@@ -305,41 +452,45 @@ fn basename(path: &str) -> String {
 
 impl Desk {
     pub(super) fn rename_editor(&self, cx: &mut Context<Self>) -> Div {
-        let Some((_, field)) = &self.nav.edit else {return div()};
-            let edit = self
-                .tracked(
-                    div(),
-                    "nav-input",
-                    "textbox",
-                    field.read(cx).value().to_string(),
-                    false,
-                )
-                .flex()
-                .items_center()
-                .child(div().flex_1().min_w_0().child(Input::new(field)))
-                .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
-                    if this
-                        .nav
-                        .edit
-                        .as_ref()
-                        .is_some_and(|(_, field)| field.read(cx).is_composing())
-                    {
-                        return;
+        let Some((_, field)) = &self.nav.edit else {
+            return div();
+        };
+        let edit = self
+            .tracked(
+                div(),
+                "nav-input",
+                "textbox",
+                field.read(cx).value().to_string(),
+                false,
+            )
+            .flex()
+            .items_center()
+            .child(div().flex_1().min_w_0().child(Input::new(field)))
+            .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
+                if this
+                    .nav
+                    .edit
+                    .as_ref()
+                    .is_some_and(|(_, field)| field.read(cx).is_composing())
+                {
+                    return;
+                }
+                match e.keystroke.key.as_str() {
+                    "enter" => this.finish_nav(cx),
+                    "escape" => {
+                        this.nav.edit = None;
+                        cx.notify();
                     }
-                    match e.keystroke.key.as_str() {
-                        "enter" => this.finish_nav(cx),
-                        "escape" => {
-                            this.nav.edit = None;
-                            cx.notify();
-                        }
-                        _ => return,
-                    }
-                    w.prevent_default();
-                    cx.stop_propagation();
-                }));
-            edit.flex_1().min_w_0().max_w(px(520.))
-                .child(self.nav_icon("edit-accept", "check", "保存", cx))
-                .child(self.nav_icon("edit-cancel", "x", "关闭", cx))
+                    _ => return,
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+            }));
+        edit.flex_1()
+            .min_w_0()
+            .max_w(px(520.))
+            .child(self.nav_icon("edit-accept", "check", "保存", cx))
+            .child(self.nav_icon("edit-cancel", "x", "关闭", cx))
     }
     pub(super) fn edit_nav(&mut self, mode: Edit, w: &mut Window, cx: &mut Context<Self>) {
         let (hint, text) = match &mode {

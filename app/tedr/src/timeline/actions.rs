@@ -65,9 +65,11 @@ impl Desk {
         .detach();
     }
     pub(super) fn user_actions(&self, row: &Row, cx: &Context<Self>) -> Div {
-        let can_send = self.can_chat() && self.state.current.as_ref().is_some_and(|s| {
-            s.write_state == tedr_protocol::WriteState::Writable && s.capabilities.iter().any(|cap| cap == "send")
-        });
+        let can_send = self.can_chat()
+            && self.state.current.as_ref().is_some_and(|s| {
+                s.write_state == tedr_protocol::WriteState::Writable
+                    && s.capabilities.iter().any(|cap| cap == "send")
+            });
         let retry = can_send.then(|| {
             let id = row.id.clone();
             self.chat_action(
@@ -189,7 +191,8 @@ impl Desk {
                 cx,
                 move |d, _, cx| d.answer_action(&id, false, cx),
             ));
-        let retry = self.can_chat() && row.prompt.is_some()
+        let retry = self.can_chat()
+            && row.prompt.is_some()
             && self
                 .state
                 .current

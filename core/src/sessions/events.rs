@@ -2,14 +2,25 @@ use super::*;
 use crate::providers::events::Event;
 impl Live {
     pub(super) fn activity(&self, core: &Core) {
-        if self.turn.is_empty() { return; }
-        let label = if self.stream.compacting { Some("正在压缩上下文…") }
-            else if self.stream.retrying { Some("正在自动重试…") } else { None };
-        self.timeline(core, vec![json!({
-            "id":format!("{}:activity",self.turn),"kind":"notice",
-            "turn":{"id":self.stream.turn_id},"text":label.unwrap_or_default(),
-            "status":if label.is_some(){"running"}else{"removed"}
-        })], None);
+        if self.turn.is_empty() {
+            return;
+        }
+        let label = if self.stream.compacting {
+            Some("正在压缩上下文…")
+        } else if self.stream.retrying {
+            Some("正在自动重试…")
+        } else {
+            None
+        };
+        self.timeline(
+            core,
+            vec![json!({
+                "id":format!("{}:activity",self.turn),"kind":"notice",
+                "turn":{"id":self.stream.turn_id},"text":label.unwrap_or_default(),
+                "status":if label.is_some(){"running"}else{"removed"}
+            })],
+            None,
+        );
     }
     pub(super) async fn answer(
         &mut self,
@@ -116,7 +127,9 @@ impl Live {
             let idle = Agent::pi_idle(&pipe).await;
             // A control response must not overtake notifications already read from stdout.
             if let Some(tx) = pipe.notifications.upgrade() {
-                let _ = tx.send(crate::process::Incoming::Idle(revision, idle)).await;
+                let _ = tx
+                    .send(crate::process::Incoming::Idle(revision, idle))
+                    .await;
             }
         });
         Ok(())
@@ -126,16 +139,32 @@ impl Live {
             return Ok(());
         };
         let event = Event::decode(agent, &v, |call| {
-            self.stream.tools.get(&tedr_protocol::timeline::tool_row_id(&self.stream.turn_id, call))
+            self.stream.tools.get(&tedr_protocol::timeline::tool_row_id(
+                &self.stream.turn_id,
+                call,
+            ))
         });
-        if self.stream.retrying && matches!(event, Event::Delta { .. } | Event::TextItem { .. } | Event::ReplaceDraft { .. }) {
+        if self.stream.retrying
+            && matches!(
+                event,
+                Event::Delta { .. } | Event::TextItem { .. } | Event::ReplaceDraft { .. }
+            )
+        {
             self.stream.retrying = false;
             self.activity(core);
         }
-        if self.stream.settling.is_some() && matches!(event,
-            Event::RunResumed | Event::Retry(true) |
-            Event::MessageStart(_) | Event::BlockDelta { .. } |
-            Event::BlockEnd { .. } | Event::MessageEnd(_) | Event::Tool(_)) {
+        if self.stream.settling.is_some()
+            && matches!(
+                event,
+                Event::RunResumed
+                    | Event::Retry(true)
+                    | Event::MessageStart(_)
+                    | Event::BlockDelta { .. }
+                    | Event::BlockEnd { .. }
+                    | Event::MessageEnd(_)
+                    | Event::Tool(_)
+            )
+        {
             self.stream.settling = None;
             self.stream.revision += 1;
         }
@@ -149,7 +178,9 @@ impl Live {
             Event::Receipt(receipt) => {
                 if !self.turn.is_empty() {
                     let stored = core.db.get("native", self.id()).await?;
-                    if let Some(mut mark) = serde_json::from_value::<Option<crate::history::Mark>>(stored)? {
+                    if let Some(mut mark) =
+                        serde_json::from_value::<Option<crate::history::Mark>>(stored)?
+                    {
                         mark.confirm(&self.turn, receipt);
                         core.db.put("native", self.id(), &json!(mark)).await?;
                     }
@@ -157,16 +188,28 @@ impl Live {
             }
             Event::Media(mut row) => {
                 if !self.turn.is_empty() {
-                    row.id = format!("{}:media:{}",self.turn,row.id);
+                    row.id = format!("{}:media:{}", self.turn, row.id);
                     row.turn.id.clone_from(&self.stream.turn_id);
                     self.stream.open = None;
                     self.record(core, json!(row), None).await?;
                 }
             }
-            Event::ReplaceDraft { old, item, body, closed, phase } => {
-                self.replace_draft(core, &old, item, body, closed, phase).await?;
+            Event::ReplaceDraft {
+                old,
+                item,
+                body,
+                closed,
+                phase,
+            } => {
+                self.replace_draft(core, &old, item, body, closed, phase)
+                    .await?;
             }
-            Event::TextItem { kind, item, body, phase } => self.complete_text(core, kind, item, body, phase).await?,
+            Event::TextItem {
+                kind,
+                item,
+                body,
+                phase,
+            } => self.complete_text(core, kind, item, body, phase).await?,
             Event::Boundary => self.stream.open = None,
             Event::Settling(error) => {
                 self.stream.settling = Some(error);
@@ -175,9 +218,16 @@ impl Live {
             Event::Notice(body) => {
                 if !body.trim().is_empty() {
                     self.stream.messages.custom_ordinal += 1;
-                    let id = if self.turn.is_empty() { uuid::Uuid::new_v4().to_string() }
-                        else { format!("{}:custom:{}", self.turn, self.stream.messages.custom_ordinal) };
-                    self.record(core,json!({"id":id,"kind":"notice","text":body}),None).await?;
+                    let id = if self.turn.is_empty() {
+                        uuid::Uuid::new_v4().to_string()
+                    } else {
+                        format!(
+                            "{}:custom:{}",
+                            self.turn, self.stream.messages.custom_ordinal
+                        )
+                    };
+                    self.record(core, json!({"id":id,"kind":"notice","text":body}), None)
+                        .await?;
                 }
             }
             Event::RunResumed => self.stream.open = None,
@@ -195,14 +245,18 @@ impl Live {
             Event::CompactionDone { row, retry } => {
                 self.stream.compacting = false;
                 self.activity(core);
-                if let Some(mut row) = row && !self.turn.is_empty() {
+                if let Some(mut row) = row
+                    && !self.turn.is_empty()
+                {
                     if row.id.is_empty() {
-                        row.id = format!("{}:compaction:{}",self.turn,Uuid::new_v4());
+                        row.id = format!("{}:compaction:{}", self.turn, Uuid::new_v4());
                     }
                     row.turn.id.clone_from(&self.stream.turn_id);
-                    self.record(core,json!(row),None).await?;
+                    self.record(core, json!(row), None).await?;
                 }
-                if retry && let Some(error) = &mut self.stream.settling { error.clear(); }
+                if retry && let Some(error) = &mut self.stream.settling {
+                    error.clear();
+                }
                 self.check_idle()?;
             }
             Event::MessageStart(timestamp) => {
@@ -224,11 +278,14 @@ impl Live {
                 for (index, kind, body) in blocks {
                     let item = self.stream.messages.key(self.generation, index, kind);
                     if kind == "image" && !self.turn.is_empty() {
-                        let row=json!({"id":format!("{}:media:{item}",self.turn),"kind":kind,"image":body,
+                        let row = json!({"id":format!("{}:media:{item}",self.turn),"kind":kind,"image":body,
                             "text":"","blocks":[tedr_protocol::timeline::ContentBlock::OutputImage],
                             "turn":{"id":self.stream.turn_id,"itemId":item}});
-                        self.record(core,row,None).await?;
-                    } else { self.complete_text(core, kind, item, body, Default::default()).await?; }
+                        self.record(core, row, None).await?;
+                    } else {
+                        self.complete_text(core, kind, item, body, Default::default())
+                            .await?;
+                    }
                 }
                 self.stream.messages.end();
                 self.stream.open = None;

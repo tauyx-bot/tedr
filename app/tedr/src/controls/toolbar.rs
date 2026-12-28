@@ -27,7 +27,9 @@ impl Desk {
             .dropdown_caret(id != "model-trigger");
         if id == "model-trigger" && !self.levels().is_empty() {
             let effort = self.selected_effort().unwrap_or("思考");
-            let text = div().text_color(rgb(self.p.muted)).text_size(px(tedr_theme::SECONDARY))
+            let text = div()
+                .text_color(rgb(self.p.muted))
+                .text_size(px(tedr_theme::SECONDARY))
                 .child(menus::effort_label(effort).to_owned());
             item = item.child(self.composer_node(text, "effort-trigger", "label", effort, false));
         }
@@ -73,7 +75,10 @@ impl Desk {
             );
         }
         let item = match id {
-            "send" | "run-submit" if enabled => button.primary().bg(rgb(tedr_theme::BLUE)).text_color(rgb(0xffffff)),
+            "send" | "run-submit" if enabled => button
+                .primary()
+                .bg(rgb(tedr_theme::BLUE))
+                .text_color(rgb(0xffffff)),
             "send" | "run-submit" | "writer-checking" => button.custom(
                 gpui_component::button::ButtonCustomVariant::new(cx)
                     .color(rgb(tedr_theme::BLUE).into())
@@ -117,7 +122,12 @@ impl Desk {
                 .files
                 .get(key)
                 .is_some_and(|items| !items.is_empty());
-        let mut row = div().flex().min_w_0().items_center().gap_1().h(px(tedr_theme::TOOL));
+        let mut row = div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap_1()
+            .h(px(tedr_theme::TOOL));
         let mut send = div()
             .flex()
             .flex_none()
@@ -130,26 +140,45 @@ impl Desk {
             .as_ref()
             .is_some_and(|s| s.write_state == tedr_protocol::WriteState::Checking);
         if home || capable("put") || checking {
-            row = row.child(self.circle(
-                "attach-trigger",
-                "附件与工具",
-                Glyph::Plus,
-                !busy && !checking,
-                cx,
-            ).flex_none());
+            row = row.child(
+                self.circle(
+                    "attach-trigger",
+                    "附件与工具",
+                    Glyph::Plus,
+                    !busy && !checking,
+                    cx,
+                )
+                .flex_none(),
+            );
         }
-        let path = if home { self.state.project.as_deref() } else {
+        let path = if home {
+            self.state.project.as_deref()
+        } else {
             self.state.current.as_ref().map(|s| s.cwd.as_str())
-        }.filter(|path| self.project_info(path).is_some());
-        let name = path.map(|p| self.project_name(p)).unwrap_or_else(|| "空".into());
-        row = row.child(self.tracked(div(), "composer-project", "label", name.clone(), false)
-            .id("composer-project-label").flex().items_center().min_w_0().max_w(px(200.))
-            .overflow_hidden().gap_1().text_size(px(13.)).text_color(rgb(self.p.muted))
-            .child(Icon::new(Glyph::Folder).size(px(15.)).flex_none())
-            .child(div().min_w_0().truncate().child(name))
-            .when_some(path.map(str::to_owned), |el, path| el.tooltip(move |w, cx| {
-                gpui_component::tooltip::Tooltip::new(path.clone()).build(w, cx)
-            })));
+        }
+        .filter(|path| self.project_info(path).is_some());
+        let name = path
+            .map(|p| self.project_name(p))
+            .unwrap_or_else(|| "空".into());
+        row = row.child(
+            self.tracked(div(), "composer-project", "label", name.clone(), false)
+                .id("composer-project-label")
+                .flex()
+                .items_center()
+                .min_w_0()
+                .max_w(px(200.))
+                .overflow_hidden()
+                .gap_1()
+                .text_size(px(13.))
+                .text_color(rgb(self.p.muted))
+                .child(Icon::new(Glyph::Folder).size(px(15.)).flex_none())
+                .child(div().min_w_0().truncate().child(name))
+                .when_some(path.map(str::to_owned), |el, path| {
+                    el.tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(path.clone()).build(w, cx)
+                    })
+                }),
+        );
         if home {
             send = send.child(self.chip(
                 "agent-trigger",
@@ -225,7 +254,8 @@ impl Desk {
                 .flex()
                 .items_center()
                 .min_w_0()
-                .rounded_full().bg(rgb(tedr_theme::SIDE))
+                .rounded_full()
+                .bg(rgb(tedr_theme::SIDE))
                 .hover(|s| s.bg(rgb(tedr_theme::SIDE)))
                 .child(self.chip(
                     "model-trigger",

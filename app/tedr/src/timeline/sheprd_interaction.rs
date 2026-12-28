@@ -5,24 +5,28 @@ use gpui::*;
 
 impl Chat {
     pub(crate) fn sync_reading(&mut self, rich: &Cache) {
-        self.sync_from(rich,0);
+        self.sync_from(rich, 0);
     }
-    pub(super) fn sync_from(&mut self,rich:&Cache,first:usize) {
-        self.reading.sync(first,self.data.rows[first..].iter().map(|r| {
-            let kind = r.kind.as_ref();
-            let hidden = r.collapsed();
-            let text = if hidden || kind == "image" {
-                ""
-            } else {
-                r.body.as_ref()
-            };
-            let document = if !hidden && matches!(kind, "user" | "assistant" | "plan" | "compaction") {
-                rich.get(&r.body, kind == "user")
-            } else {
-                None
-            };
-            (r.key, r.revision, text, document, !r.first)
-        }));
+    pub(super) fn sync_from(&mut self, rich: &Cache, first: usize) {
+        self.reading.sync(
+            first,
+            self.data.rows[first..].iter().map(|r| {
+                let kind = r.kind.as_ref();
+                let hidden = r.collapsed();
+                let text = if hidden || kind == "image" {
+                    ""
+                } else {
+                    r.body.as_ref()
+                };
+                let document =
+                    if !hidden && matches!(kind, "user" | "assistant" | "plan" | "compaction") {
+                        rich.get(&r.body, kind == "user")
+                    } else {
+                        None
+                    };
+                (r.key, r.revision, text, document, !r.first)
+            }),
+        );
     }
 }
 

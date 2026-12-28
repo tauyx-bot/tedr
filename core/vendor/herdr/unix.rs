@@ -11,8 +11,8 @@ pub fn exec_group(cmd: &mut std::process::Command) {
 pub struct ExecGroup(i32);
 
 impl ExecGroup {
-    pub fn new(child: &std::process::Child) -> io::Result<(ExecGroup,u128)> {
-        Ok((ExecGroup(child.id() as i32),0))
+    pub fn new(child: &std::process::Child) -> io::Result<(ExecGroup, u128)> {
+        Ok((ExecGroup(child.id() as i32), 0))
     }
 
     pub fn end(&self) {

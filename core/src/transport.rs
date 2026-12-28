@@ -35,9 +35,18 @@ fn send(c: &Conn, v: &V) {
     c.with(|q| q.control(frame(v)));
 }
 /// Sends the newest page, which replaces whatever the viewer has.
-async fn page(c: &Conn, core: &Core, sub: u64, watch: &mut Watch, stale: bool) -> Result<()> {
+async fn page(
+    c: &Conn,
+    core: &Core,
+    sub: u64,
+    watch: &mut Watch,
+    issue: Option<tedr_protocol::timeline::HistoryIssue>,
+) -> Result<()> {
     // The reply in progress is read first: once finished it moves into the stored page.
-    let live = core.slot(&watch.id).map(|s| s.writing()).unwrap_or_default();
+    let live = core
+        .slot(&watch.id)
+        .map(|s| s.writing())
+        .unwrap_or_default();
     let (mut rows, before, more) = core.db.page(&watch.id, i64::MAX).await?;
     for row in live {
         match rows.iter_mut().rev().find(|r| r["id"] == row["id"]) {
@@ -47,7 +56,10 @@ async fn page(c: &Conn, core: &Core, sub: u64, watch: &mut Watch, stale: bool) -
     }
     watch.before = before;
     watch.ready = true;
-    send(c, &json!({"sub":sub,"data":{"reset":true,"entries":rows,"hasMore":more,"stale":stale}}));
+    send(
+        c,
+        &json!({"sub":sub,"data":{"reset":true,"entries":rows,"hasMore":more,"stale":issue.is_some(),"reason":issue}}),
+    );
     Ok(())
 }
 mod upload;
@@ -85,11 +97,11 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     w.write_all(&frame(&core.snapshot())).await?;
     let c = Arc::new(Conn::default());
     let mut watches = HashMap::<u64, Watch>::new();
-    let (first, mut firsts) = mpsc::channel::<(u64,bool,Option<Vec<V>>)>(64);
+    let (first, mut firsts) = mpsc::channel::<crate::sessions::HistoryUpdate>(64);
     core.look.notify_one();
     let mut remote_watches = HashMap::<u64, crate::machines::Subscription>::new();
-    let (uploads,queue)=mpsc::channel(64);
-    let worker=tokio::spawn(upload::serve(core.clone(),c.clone(),queue));
+    let (uploads, queue) = mpsc::channel(64);
+    let worker = tokio::spawn(upload::serve(core.clone(), c.clone(), queue));
     let rx = async {
         loop {
             tokio::select! {
@@ -100,7 +112,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         Err(RecvError::Lagged(_))=>{
                             // Updates were lost, so send the current state instead.
                             send(&c,&core.snapshot());
-                            for (sub,watch) in watches.iter_mut().filter(|(_,w)|w.ready){page(&c,&core,*sub,watch,false).await?;}
+                            for (sub,watch) in watches.iter_mut().filter(|(_,w)|w.ready){page(&c,&core,*sub,watch,None).await?;}
                             continue;
                         }
                     };
@@ -112,7 +124,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     if event["type"]=="entry"{
                         for (sub,watch) in &watches{if watch.ready&&event["sessionId"]==watch.id{send(&c,&json!({"sub":sub,"data":event["data"]}));}}
                     }else if event["type"]=="reload"{
-                        for (sub,watch) in &mut watches{if watch.ready&&event["sessionId"]==watch.id{page(&c,&core,*sub,watch,false).await?;}}
+                        for (sub,watch) in &mut watches{if watch.ready&&event["sessionId"]==watch.id{page(&c,&core,*sub,watch,None).await?;}}
                     }else{send(&c,&event);}
                 },
                 Some((sub,stale,preview))=firsts.recv()=>{
@@ -120,7 +132,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         if let Some(rows)=preview {
                             send(&c,&json!({"sub":sub,"data":{"reset":true,"entries":rows,"hasMore":false,"stale":false}}));
                         } else if watch.ready {
-                            send(&c,&json!({"sub":sub,"data":{"reset":false,"stale":stale,"entries":[],"reason":stale.then_some("history_refresh_failed")}}));
+                            send(&c,&json!({"sub":sub,"data":{"reset":false,"stale":stale.is_some(),"entries":[],"reason":stale}}));
                         } else {
                             page(&c,&core,sub,watch,stale).await?;
                         }
@@ -158,12 +170,12 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             if machine!="local"{
                                 let watch=core.fleet.link(machine).and_then(|link|link.subscribe(&key,c.clone(),sub,mode));
                                 if let Ok(watch)=watch{remote_watches.insert(sub,watch);}
-                                else{send(&c,&json!({"sub":sub,"data":{"reset":false,"stale":true,"entries":[],"reason":"机器离线"}}));}
+                                else{send(&c,&json!({"sub":sub,"data":{"reset":false,"stale":true,"entries":[],"reason":"offline"}}));}
                                 continue;
                             }
                             ensure!(key.starts_with("local:"));
                             if core.slot(&key).is_err() {
-                                send(&c,&json!({"sub":sub,"data":{"reset":true,"stale":true,"entries":[],"reason":"会话不可用"}}));
+                                send(&c,&json!({"sub":sub,"data":{"reset":true,"stale":true,"entries":[],"reason":"unknown_session"}}));
                                 continue;
                             }
                             core.mark_reader(&key,true);

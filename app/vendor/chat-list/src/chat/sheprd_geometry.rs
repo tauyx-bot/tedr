@@ -272,12 +272,12 @@ impl Fragment {
         theme: &Ink,
     ) -> StyledText {
         let text = text.into();
-        let mut marks=marks.into_iter().collect();
-        if let Some(query)=self.query.as_ref().filter(|q|!q.is_empty()) {
-            let mut ink=theme.clone();
-            ink.border=0xffdf83;
-            if let Some(start)=text.to_ascii_lowercase().find(query.as_ref()) {
-                marks=highlights(&text,marks,Some(start..start+query.len()),&ink);
+        let mut marks = marks.into_iter().collect();
+        if let Some(query) = self.query.as_ref().filter(|q| !q.is_empty()) {
+            let mut ink = theme.clone();
+            ink.border = 0xffdf83;
+            if let Some(start) = text.to_ascii_lowercase().find(query.as_ref()) {
+                marks = highlights(&text, marks, Some(start..start + query.len()), &ink);
             }
         }
         let mut marks = highlights(&text, marks, self.selected(), theme);

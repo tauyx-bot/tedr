@@ -66,7 +66,13 @@ impl Fleet {
     ) -> Result<()> {
         self.install_target(core, config, force, false)
     }
-    pub(super) fn install_target(&self, core: &Arc<Core>, config: MachineConfig, force: bool, mut restart: bool) -> Result<()> {
+    pub(super) fn install_target(
+        &self,
+        core: &Arc<Core>,
+        config: MachineConfig,
+        force: bool,
+        mut restart: bool,
+    ) -> Result<()> {
         let t = Target::from(&config);
         t.validate()?;
         let mut map = self.0.write().unwrap();

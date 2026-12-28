@@ -117,11 +117,19 @@ pub(super) fn project_menu(
                             let path = c.clone();
                             let machine = d.state.machine.clone();
                             let title = format!("移除项目「{}」？", d.project_name(&path));
-                            Desk::confirm_risk(&title, &format!("{path}\n仅从 tedr 移除，保留项目文件和聊天记录。"), "移除项目", w, cx, move |d, _, cx| {
-                                if d.state.machine == machine && d.project_info(&path).is_some() {
-                                    d.change_project("remove", path, None, cx);
-                                }
-                            });
+                            Desk::confirm_risk(
+                                &title,
+                                &format!("{path}\n仅从 tedr 移除，保留项目文件和聊天记录。"),
+                                "移除项目",
+                                w,
+                                cx,
+                                move |d, _, cx| {
+                                    if d.state.machine == machine && d.project_info(&path).is_some()
+                                    {
+                                        d.change_project("remove", path, None, cx);
+                                    }
+                                },
+                            );
                         });
                     }),
             )
@@ -135,46 +143,50 @@ impl Desk {
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let desk = cx.weak_entity();
-        let (mid, id, title) = (
-            s.machine_id.clone(),
-            s.id.clone(),
-            self.display_title(s),
-        );
+        let (mid, id, title) = (s.machine_id.clone(), s.id.clone(), self.display_title(s));
         let pinned = self.nav.pin_rank(s).is_some();
         move |menu, _, cx| {
             let (rename, target, machine) = (desk.clone(), id.clone(), mid.clone());
             let (pin, key) = (desk.clone(), (mid.clone(), id.clone()));
-            menu.min_w(px(198.)).item(command(
-                cx, if pinned { Glyph::StarFill } else { Glyph::Star },
-                if pinned { "取消置顶" } else { "置顶话题" }, "P",
-                move |_, cx| {
-                    let _ = pin.update(cx, |d, cx| d.set_pinned(key.clone(), !pinned, cx));
-                },
-            )).item(command(
-                cx,
-                Glyph::Pencil,
-                "重命名话题",
-                "R",
-                move |w, cx| {
-                    let _ = rename.update(cx, |d, cx| {
-                        if !d
-                            .state
-                            .current
-                            .as_ref()
-                            .is_some_and(|s| s.id == target && s.machine_id == machine)
-                        {
-                            d.nav.home = false;
-                            d.nav.pending = None;
-                            d.state.choose(&machine, Some(&target), None);
-                            d.sync(cx);
-                        }
-                        d.edit_nav(Edit::Session(target.clone()), w, cx);
-                    });
-                },
-            ))
-            .separator()
-            .item(copy(cx, "复制标题", "C", title.clone()))
-            .item(copy(cx, "复制会话 ID", "I", id.clone()))
+            menu.min_w(px(198.))
+                .item(command(
+                    cx,
+                    if pinned { Glyph::StarFill } else { Glyph::Star },
+                    if pinned {
+                        "取消置顶"
+                    } else {
+                        "置顶话题"
+                    },
+                    "P",
+                    move |_, cx| {
+                        let _ = pin.update(cx, |d, cx| d.set_pinned(key.clone(), !pinned, cx));
+                    },
+                ))
+                .item(command(
+                    cx,
+                    Glyph::Pencil,
+                    "重命名话题",
+                    "R",
+                    move |w, cx| {
+                        let _ = rename.update(cx, |d, cx| {
+                            if !d
+                                .state
+                                .current
+                                .as_ref()
+                                .is_some_and(|s| s.id == target && s.machine_id == machine)
+                            {
+                                d.nav.home = false;
+                                d.nav.pending = None;
+                                d.state.choose(&machine, Some(&target), None);
+                                d.sync(cx);
+                            }
+                            d.edit_nav(Edit::Session(target.clone()), w, cx);
+                        });
+                    },
+                ))
+                .separator()
+                .item(copy(cx, "复制标题", "C", title.clone()))
+                .item(copy(cx, "复制会话 ID", "I", id.clone()))
         }
     }
 }

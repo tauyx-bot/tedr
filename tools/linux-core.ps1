@@ -1,6 +1,7 @@
 param([switch]$Automation)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/..").Path
+if (!$Automation) { $null = & "$PSScriptRoot/build-commit.ps1" }
 $target='x86_64-unknown-linux-musl'
 $dir=if($Automation){"$root/target/isolated"}else{"$root/target"}
 $zig=Get-Command zig.exe -CommandType Application -ErrorAction SilentlyContinue

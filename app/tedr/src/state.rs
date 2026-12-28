@@ -90,11 +90,17 @@ impl State {
         }
     }
     pub fn recent_sessions(&self) -> Vec<&Session> {
-        let projects = self.data.projects.iter()
+        let projects = self
+            .data
+            .projects
+            .iter()
             .filter(|p| Some(&p.machine) == self.machine.as_ref())
             .map(|p| p.path.as_str())
             .collect::<std::collections::HashSet<_>>();
-        self.sessions.iter().filter(|s| !projects.contains(s.cwd.as_str())).collect()
+        self.sessions
+            .iter()
+            .filter(|s| !projects.contains(s.cwd.as_str()))
+            .collect()
     }
     pub fn projects(&self) -> Vec<String> {
         let mut items = self
@@ -163,7 +169,7 @@ mod tests {
             projects: vec![],
             machines: ["a", "b"]
                 .map(|id| Machine {
-                    detail:None,
+                    detail: None,
                     id: id.into(),
                     name: id.into(),
                     online: true,
@@ -217,8 +223,11 @@ mod tests {
         data.sessions[1].cwd = "one/sub".into();
         data.sessions[2].cwd = "one".into();
         data.projects.push(tedr_protocol::drafts::Project {
-            machine: "a".into(), path: "one".into(), name: "test".into(),
-            favorite: false, collapsed: true,
+            machine: "a".into(),
+            path: "one".into(),
+            name: "test".into(),
+            favorite: false,
+            collapsed: true,
         });
         let mut s = State::new(data, Link::Live);
         s.select(Some("a"), None);
@@ -233,13 +242,24 @@ mod tests {
     #[test]
     fn pin_order_is_machine_scoped_and_outside_recent_pages() {
         let sample = fixture().sessions[0].clone();
-        let rows: Vec<_> = (0..23).map(|i| Session {
-            id: i.to_string(), updated_at: 100 - i, ..sample.clone()
-        }).collect();
+        let rows: Vec<_> = (0..23)
+            .map(|i| Session {
+                id: i.to_string(),
+                updated_at: 100 - i,
+                ..sample.clone()
+            })
+            .collect();
         let mut nav = crate::sidebar::Navigation::default();
-        nav.pinned = vec![("b".into(), "0".into()), ("a".into(), "22".into()), ("a".into(), "2".into())];
+        nav.pinned = vec![
+            ("b".into(), "0".into()),
+            ("a".into(), "22".into()),
+            ("a".into(), "2".into()),
+        ];
         let (pins, rest) = nav.split_pins(&rows);
-        assert_eq!(pins.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["22", "2"]);
+        assert_eq!(
+            pins.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["22", "2"]
+        );
         assert_eq!(rest.len(), 21);
         assert_eq!(rest[0].id, "0");
         assert_eq!(crate::sidebar::recent_limit(&rest, None), 20);

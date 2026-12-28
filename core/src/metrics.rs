@@ -1,6 +1,7 @@
+use serde_json::{Value, json};
+#[cfg(unix)]
+use std::fs;
 use std::io;
-#[cfg(unix)]use std::fs;
-use serde_json::{Value,json};
 #[cfg(unix)]
 pub fn stats() -> io::Result<Value> {
     let rss = fs::read_to_string("/proc/self/statm")?

@@ -180,7 +180,9 @@ fn inject(root: &Path, name: &str, entry: V) -> Result<()> {
         .read(true)
         .write(true)
         .open(ep.path)?;
-    pipe.write_all(&frame(&json!({"method":"hello","token":ep.token,"testInject":true})))?;
+    pipe.write_all(&frame(
+        &json!({"method":"hello","token":ep.token,"testInject":true}),
+    ))?;
     pipe.write_all(&frame(&json!({"method":"testEntry","id":77,"data":{"sessionId":format!("local:codex:{name}"),"entry":entry}})))?;
     loop {
         let mut header = [0; wire::HEADER];
@@ -234,10 +236,10 @@ fn open(w: &mut Window, name: &str, last: usize) -> Result<()> {
     Ok(())
 }
 #[test]
-#[ignore="hidden GPUI"]
-fn rail_search()->Result<()> {
-    let dir=tempfile::tempdir()?;
-    let root=dir.path();
+#[ignore = "hidden GPUI"]
+fn rail_search() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
         let db=Store::open(root)?;
         let record=fresh(&json!({"agent":"codex","native":"rail","title":"导航测试","cwd":root,"updatedAt":1}));
@@ -246,61 +248,130 @@ fn rail_search()->Result<()> {
         let entries=(1..=300).map(|i|if i%2==1{row(i,"user",format!("第 {} 轮：如何验证滚动位置？",(i+1)/2))}else{row(i,"assistant",format!("第 {i} 条回答"))}).collect();
         db.upsert(key,entries).await
     })?;
-    let _backend=spawn(root,false)?;
-    for _ in 0..100 {if root.join("endpoint.json").exists(){break;} pause(25);}
-    let mut w=Window::new(root)?;
-    w.wait(|t|node(t,"session:local:local:codex:rail").is_some())?;
-    let start=Instant::now();
+    let _backend = spawn(root, false)?;
+    for _ in 0..100 {
+        if root.join("endpoint.json").exists() {
+            break;
+        }
+        pause(25);
+    }
+    let mut w = Window::new(root)?;
+    w.wait(|t| node(t, "session:local:local:codex:rail").is_some())?;
+    let start = Instant::now();
     w.click("session:local:local:codex:rail")?;
-    w.wait(|t|node(t,"assistant:row-300").is_some())?;
-    eprintln!("open to visible: {:?}",start.elapsed());
+    w.wait(|t| node(t, "assistant:row-300").is_some())?;
+    eprintln!("open to visible: {:?}", start.elapsed());
     pause(350);
-    w.wait(|t|node(t,"turn-mark:149").is_some())?;
+    w.wait(|t| node(t, "turn-mark:149").is_some())?;
     w.shot("rail")?;
     w.call("hover", &["turn-mark:149"])?;
     pause(250);
-    w.call("scroll", &["turn-mark:149","8000"])?;
+    w.call("scroll", &["turn-mark:149", "8000"])?;
     pause(300);
     w.shot("rail-open")?;
-    w.wait(|t|node(t,"turn-mark:0").is_some() && node(t,"assistant:row-300").is_some())?;
+    w.wait(|t| node(t, "turn-mark:0").is_some() && node(t, "assistant:row-300").is_some())?;
     w.call("key", &["ctrl-f"])?;
-    let start=Instant::now();
-    w.call("type", &["find-input","第 2 条回答"])?;
-    w.wait(|t|node(t,"assistant:row-2").is_some())?;
-    eprintln!("search to visible including debounce: {:?}",start.elapsed());
+    let start = Instant::now();
+    w.call("type", &["find-input", "第 2 条回答"])?;
+    w.wait(|t| node(t, "assistant:row-2").is_some())?;
+    eprintln!(
+        "search to visible including debounce: {:?}",
+        start.elapsed()
+    );
     w.shot("rail-find")?;
-    let before=w.call("tree",&[])?["timelineRows"].as_u64().unwrap();
-    ensure!(before<200,"unexpected eager history load: {before}");
+    let before = w.call("tree", &[])?["timelineRows"].as_u64().unwrap();
+    ensure!(before < 200, "unexpected eager history load: {before}");
     for _ in 0..25 {
-        w.call("scroll", &["timeline","-2400"])?;
+        w.call("scroll", &["timeline", "-2400"])?;
         pause(80);
-        if w.call("tree",&[])?["timelineRows"].as_u64().unwrap()>before {break;}
+        if w.call("tree", &[])?["timelineRows"].as_u64().unwrap() > before {
+            break;
+        }
     }
-    let next=w.wait(|t|t["timelineRows"].as_u64().unwrap()>before)?;
-    ensure!(next["timelineRows"].as_u64().unwrap()<300,"loaded more than one page");
+    let next = w.wait(|t| t["timelineRows"].as_u64().unwrap() > before)?;
+    ensure!(
+        next["timelineRows"].as_u64().unwrap() < 300,
+        "loaded more than one page"
+    );
     w.call("key", &["escape"])?;
-    w.wait(|t|node(t,"assistant:row-300").is_some())?;
+    w.wait(|t| node(t, "assistant:row-300").is_some())?;
     Ok(())
 }
 #[test]
-#[ignore="hidden GPUI"]
-fn startup_resize()->Result<()>{run(|w,_|{
-    open(w,"review",6)?;
-    for (width,height) in [(1800,1170),(2560,1334),(1920,1182),(1800,1170)] {
-        w.call("restore-size",&[&width.to_string(),&height.to_string()])?;
-        let t=w.wait(|t| (t["width"].as_f64().unwrap()*1.5-width as f64).abs()<1. && (t["height"].as_f64().unwrap()*1.5-height as f64).abs()<1.)?;
-        let main=node(&t,"main").unwrap();let nav=node(&t,"nav").unwrap();let dock=node(&t,"composer-card").unwrap();
-        let width=t["width"].as_f64().unwrap();let height=t["height"].as_f64().unwrap();
-        stable(nav["height"].as_f64().unwrap(),height)?;
-        stable(main["x"].as_f64().unwrap()+main["width"].as_f64().unwrap(),width)?;
-        stable(dock["x"].as_f64().unwrap()+dock["width"].as_f64().unwrap()/2.,(width+main["x"].as_f64().unwrap())/2.)?;
-        stable(dock["y"].as_f64().unwrap()+dock["height"].as_f64().unwrap(),height-20.)?;
-        if width>1500.{w.shot("startup-wide")?;}
-    }
-    Ok(())
-})}
+#[ignore = "hidden GPUI"]
+fn startup_resize() -> Result<()> {
+    run(|w, _| {
+        open(w, "review", 6)?;
+        for (width, height) in [
+            (1800, 1170),
+            (1050, 690),
+            (2560, 1334),
+            (1920, 1182),
+            (1800, 1170),
+        ] {
+            w.call("restore-size", &[&width.to_string(), &height.to_string()])?;
+            let t = w.wait(|t| {
+                (t["width"].as_f64().unwrap() * 1.5 - width as f64).abs() < 1.
+                    && (t["height"].as_f64().unwrap() * 1.5 - height as f64).abs() < 1.
+            })?;
+            let main = node(&t, "main").unwrap();
+            let nav = node(&t, "nav").unwrap();
+            let dock = node(&t, "composer-card").unwrap();
+            let width = t["width"].as_f64().unwrap();
+            let height = t["height"].as_f64().unwrap();
+            stable(nav["height"].as_f64().unwrap(), height)?;
+            stable(
+                main["x"].as_f64().unwrap() + main["width"].as_f64().unwrap(),
+                width,
+            )?;
+            stable(
+                dock["x"].as_f64().unwrap() + dock["width"].as_f64().unwrap() / 2.,
+                (width + main["x"].as_f64().unwrap()) / 2.,
+            )?;
+            stable(
+                dock["y"].as_f64().unwrap() + dock["height"].as_f64().unwrap(),
+                height - 20.,
+            )?;
+            if width < 701. {
+                w.shot("startup-narrow")?;
+                for id in ["composer", "composer-project", "model-trigger", "send"] {
+                    if let Some(n) = node(&t, id) {
+                        ensure!(
+                            n["clipped"] == false && n["width"].as_f64().unwrap() > 0.,
+                            "clipped {id}"
+                        );
+                    }
+                }
+                w.click("new-session")?;
+                let home = w.wait(|t| {
+                    node(t, "agent-trigger").is_some() && node(t, "model-trigger").is_some()
+                })?;
+                w.shot("home-narrow")?;
+                for id in [
+                    "composer",
+                    "composer-project",
+                    "agent-trigger",
+                    "model-trigger",
+                    "run-submit",
+                ] {
+                    let n = node(&home, id).ok_or_else(|| anyhow::anyhow!("missing {id}"))?;
+                    ensure!(
+                        n["clipped"] == false && n["width"].as_f64().unwrap() > 0.,
+                        "clipped {id}"
+                    );
+                }
+                w.call("scroll", &["session:local:local:codex:fold", "-425"])?;
+                open(w, "review", 6)?;
+            }
+            if width > 1500. {
+                w.shot("startup-wide")?;
+            }
+        }
+        Ok(())
+    })
+}
 #[test]
-#[ignore="hidden GPUI"]
+#[ignore = "hidden GPUI"]
 fn sidebar_sections() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -313,182 +384,252 @@ fn sidebar_sections() -> Result<()> {
         }
         Ok::<(),anyhow::Error>(())
     })?;
-    let _backend=spawn(root,false)?;
-    for _ in 0..100 {if root.join("endpoint.json").exists(){break;} pause(25);}
-    let mut w=Window::new(root)?;
+    let _backend = spawn(root, false)?;
+    for _ in 0..100 {
+        if root.join("endpoint.json").exists() {
+            break;
+        }
+        pause(25);
+    }
+    let mut w = Window::new(root)?;
     w.click("toggle-projects")?;
     w.click("toggle-recent")?;
-    w.wait(|t|node(t,"recent-more").is_none())?;
+    w.wait(|t| node(t, "recent-more").is_none())?;
     w.click("toggle-recent")?;
-    w.call("scroll", &["session:local:local:cursor:chat-32","-1600"])?;
+    w.call("scroll", &["session:local:local:cursor:chat-32", "-1600"])?;
     pause(350);
-    let t=w.wait(|t|node(t,"recent-more").is_some())?;
+    let t = w.wait(|t| node(t, "recent-more").is_some())?;
     w.shot("sidebar-bottom")?;
-    let button=node(&t,"recent-more").unwrap();
-    ensure!(y(&t,"settings")? - y(&t,"recent-more")? - button["height"].as_f64().unwrap() >= 40.);
+    let button = node(&t, "recent-more").unwrap();
+    ensure!(y(&t, "settings")? - y(&t, "recent-more")? - button["height"].as_f64().unwrap() >= 40.);
     w.click("recent-more")?;
-    w.wait(|t|node(t,"recent-more").is_none())?;
+    w.wait(|t| node(t, "recent-more").is_none())?;
     Ok(())
 }
 #[test]
-#[ignore="hidden GPUI"]
-fn topic_pins()->Result<()>{run(|w,root|{
-    open(w,"review",6)?;
-    let row = "session:local:local:codex:reading";
-    let star = "unpin:local:local:codex:reading";
-    let selected = "session:local:local:codex:review";
-    w.wait(|t|node(t,"composer-project").is_some_and(|n|n["text"]=="空"))?;
-    w.call("right-click", &[row])?;
-    pause(200);
-    w.call("key", &["P"])?;
-    let t = w.wait(|t|node(t,star).is_some() && node(t,"toggle-pinned").is_some())?;
-    let hit = node(&t,star).unwrap();
-    ensure!(hit["width"]==26. && hit["height"]==26.);
-    ensure!(y(&t,row)? < y(&t,"toggle-recent")?);
-    w.shot("topic-pinned")?;
-    w.click("toggle-pinned")?;
-    w.wait(|t|node(t,row).is_none() && node(t,selected).is_some())?;
-    w.click("toggle-pinned")?;
-    w.click(star)?;
-    w.wait(|t|node(t,"toggle-pinned").is_none() && node(t,selected).is_some_and(|n|n["selected"]==true))?;
-    w.call("right-click", &[row])?;
-    pause(200);
-    w.call("key", &["P"])?;
-    w.wait(|t|node(t,star).is_some())?;
-    pause(500);
-    *w = Window::new(root)?;
-    w.wait(|t|node(t,star).is_some())?;
-    w.click("add-project")?;
-    w.call("type", &["nav-input", root.to_str().unwrap()])?;
-    w.click("edit-accept")?;
-    w.wait(|t|node(t,star).is_some() && node(t,"toggle-pinned").is_none() && node(t,row).is_none()
-        && node(t,"project-session:local:local:codex:reading").is_some())?;
-    w.click("project-session:local:local:codex:review")?;
-    w.wait(|t|node(t,"composer-project").is_some_and(|n|n["text"] != "空"))?;
-    w.shot("topic-project-pin")?;
-    w.click(star)?;
-    w.wait(|t|node(t,star).is_none() && node(t,"project-session:local:local:codex:review").is_some_and(|n|n["selected"]==true))?;
-    Ok(())
-})}
+#[ignore = "hidden GPUI"]
+fn topic_pins() -> Result<()> {
+    run(|w, root| {
+        open(w, "review", 6)?;
+        let row = "session:local:local:codex:reading";
+        let star = "unpin:local:local:codex:reading";
+        let selected = "session:local:local:codex:review";
+        w.wait(|t| node(t, "composer-project").is_some_and(|n| n["text"] == "空"))?;
+        w.call("right-click", &[row])?;
+        pause(200);
+        w.call("key", &["P"])?;
+        let t = w.wait(|t| node(t, star).is_some() && node(t, "toggle-pinned").is_some())?;
+        let hit = node(&t, star).unwrap();
+        ensure!(hit["width"] == 26. && hit["height"] == 26.);
+        ensure!(y(&t, row)? < y(&t, "toggle-recent")?);
+        w.shot("topic-pinned")?;
+        w.click("toggle-pinned")?;
+        w.wait(|t| node(t, row).is_none() && node(t, selected).is_some())?;
+        w.click("toggle-pinned")?;
+        w.click(star)?;
+        w.wait(|t| {
+            node(t, "toggle-pinned").is_none()
+                && node(t, selected).is_some_and(|n| n["selected"] == true)
+        })?;
+        w.call("right-click", &[row])?;
+        pause(200);
+        w.call("key", &["P"])?;
+        w.wait(|t| node(t, star).is_some())?;
+        pause(500);
+        *w = Window::new(root)?;
+        w.wait(|t| node(t, star).is_some())?;
+        w.click("add-project")?;
+        w.call("type", &["nav-input", root.to_str().unwrap()])?;
+        w.click("edit-accept")?;
+        w.wait(|t| {
+            node(t, star).is_some()
+                && node(t, "toggle-pinned").is_none()
+                && node(t, row).is_none()
+                && node(t, "project-session:local:local:codex:reading").is_some()
+        })?;
+        w.click("project-session:local:local:codex:review")?;
+        w.wait(|t| node(t, "composer-project").is_some_and(|n| n["text"] != "空"))?;
+        w.shot("topic-project-pin")?;
+        w.click(star)?;
+        w.wait(|t| {
+            node(t, star).is_none()
+                && node(t, "project-session:local:local:codex:review")
+                    .is_some_and(|n| n["selected"] == true)
+        })?;
+        Ok(())
+    })
+}
 #[test]
-#[ignore="hidden GPUI"]
-fn topic_context()->Result<()>{run(|w,_|{
-    open(w,"review",6)?;
-    w.call("right-click", &["session:local:local:codex:reading"])?;
-    pause(300);
-    w.shot("topic-menu")?;
-    w.call("key", &["Escape"])?;
-    pause(150);
-    w.call("right-click", &["session:local:local:codex:reading"])?;
-    pause(200);
-    w.call("key", &["R"])?;
-    w.wait(|t|node(t,"nav-input").is_some_and(|n|n["text"]=="reading"))?;
-    Ok(())
-})}
+#[ignore = "hidden GPUI"]
+fn topic_context() -> Result<()> {
+    run(|w, _| {
+        open(w, "review", 6)?;
+        w.call("right-click", &["session:local:local:codex:reading"])?;
+        pause(300);
+        w.shot("topic-menu")?;
+        w.call("key", &["Escape"])?;
+        pause(150);
+        w.call("right-click", &["session:local:local:codex:reading"])?;
+        pause(200);
+        w.call("key", &["R"])?;
+        w.wait(|t| node(t, "nav-input").is_some_and(|n| n["text"] == "reading"))?;
+        Ok(())
+    })
+}
 #[test]
-#[ignore="hidden GPUI"]
-fn output_image_preview()->Result<()>{run(|w,_|{
-    open(w,"generated",3)?;
-    let t=w.wait(|t|node(t,"image:row-2").is_some())?;
-    ensure!(y(&t,"user:row-1")?<y(&t,"image:row-2")?);
-    ensure!(node(&t,"image:row-2").unwrap()["x"].as_f64().unwrap()<t["width"].as_f64().unwrap()/2.);
-    w.shot("output-image")?;
-    w.click("image:row-2")?;
-    w.wait(|t|node(t,"image-viewer").is_some())?;
-    w.call("key", &["Escape"])?;
-    w.wait(|t|node(t,"image-viewer").is_none())?;
-    Ok(())
-})}
+#[ignore = "hidden GPUI"]
+fn output_image_preview() -> Result<()> {
+    run(|w, _| {
+        open(w, "generated", 3)?;
+        let t = w.wait(|t| node(t, "image:row-2").is_some())?;
+        ensure!(y(&t, "user:row-1")? < y(&t, "image:row-2")?);
+        ensure!(
+            node(&t, "image:row-2").unwrap()["x"].as_f64().unwrap()
+                < t["width"].as_f64().unwrap() / 2.
+        );
+        w.shot("output-image")?;
+        w.click("image:row-2")?;
+        w.wait(|t| node(t, "image-viewer").is_some())?;
+        w.call("key", &["Escape"])?;
+        w.wait(|t| node(t, "image-viewer").is_none())?;
+        Ok(())
+    })
+}
 #[test]
-#[ignore="hidden GPUI"]
-fn structured_activity_rows()->Result<()>{run(|w,_|{
-    w.click("session:local:local:cursor:typed")?;
-    w.click("process:turn:typed")?;
-    w.click("toggle:row-2")?;
-    let tree=w.wait(|t|find_text(t,"暂不支持此消息类型").is_some() && find_text(t,"远端连接中断").is_some())?;
-    ensure!(find_text(&tree,"DO_NOT_RENDER_RAW_FRAME").is_none());
-    ensure!(find_text(&tree,"连接超时").is_none());
-    ensure!(node(&tree,"copy-tool:row-4").is_none());
-    pause(350);
-    w.shot("structured-activities")?;
-    w.click("toggle:row-4")?;
-    let tree=w.wait(|t|find_text(t,"连接超时").is_some())?;
-    ensure!(visible(&tree).filter(|n|n["id"]=="copy-tool:row-4").count()==1);
-    pause(250);
-    w.shot("failure-details")?;
-    w.click("toggle:row-4")?;
-    w.wait(|t|find_text(t,"连接超时").is_none())?;
-    w.click("toggle:row-6")?;
-    w.wait(|t|find_text(t,"已保留最近两轮").is_some())?;
-    pause(250);
-    w.shot("compaction-summary")?;
-    w.click("toggle:row-6")?;
-    w.wait(|t|find_text(t,"已保留最近两轮").is_none())?;
-    w.click("toggle:row-2")?;
-    let tree=w.wait(|t|node(t,"tools:row-7").is_some())?;
-    ensure!(node(&tree,"tools:row-7").unwrap()["text"]=="已完成 2 个子任务");
-    w.click("tools:row-7")?;
-    w.click("toggle:row-7")?;
-    let tree=w.wait(|t|find_text(t,"导入正常").is_some())?;
-    ensure!(node(&tree,"copy-tool:row-7").is_none());
-    ensure!(node(&tree,"copy-tool:row-9").is_some());
-    ensure!(find_text(&tree,"配置正常").is_none());
-    pause(250);
-    w.shot("helper-results")?;
-    Ok(())
-})}
-#[test]
-#[ignore="hidden GPUI"]
-fn paginated_steer_layout()->Result<()>{run(|w,_|{
-    w.click("session:local:local:codex:steer")?;
-    for (width,height) in [(1800,1170),(1920,1182),(2560,1334)] {
-        w.call("restore-size",&[&width.to_string(),&height.to_string()])?;
-        let t=w.wait(|t|find_text(t,"已改为单字母").is_some() && find_text(t,"先检查项目").is_some() && visible(t).any(|n|n["id"].as_str().is_some_and(|id|id.starts_with("image:"))))?;
-        let ids=|prefix:&str| visible(&t).filter_map(|n|n["id"].as_str()).filter(|s|s.starts_with(prefix)).collect::<Vec<_>>();
-        assert_eq!(ids("user:").len(),2);
-        assert_eq!(ids("image:").len(),1);
-        ensure!(y(&t,ids("image:")[0])?<y(&t,"user:p2")?);
-        ensure!(find_text(&t,"<image").is_none() && find_text(&t,"附件不可用").is_none());
+#[ignore = "hidden GPUI"]
+fn structured_activity_rows() -> Result<()> {
+    run(|w, _| {
+        w.click("session:local:local:cursor:typed")?;
+        w.click("process:turn:typed")?;
+        w.click("toggle:row-2")?;
+        let tree = w.wait(|t| {
+            find_text(t, "暂不支持此消息类型").is_some() && find_text(t, "远端连接中断").is_some()
+        })?;
+        ensure!(find_text(&tree, "DO_NOT_RENDER_RAW_FRAME").is_none());
+        ensure!(find_text(&tree, "连接超时").is_none());
+        ensure!(node(&tree, "copy-tool:row-4").is_none());
         pause(350);
-        w.shot(&format!("steer-{width}"))?;
-    }
-    Ok(())
-})}
+        w.shot("structured-activities")?;
+        w.click("toggle:row-4")?;
+        let tree = w.wait(|t| find_text(t, "连接超时").is_some())?;
+        ensure!(
+            visible(&tree)
+                .filter(|n| n["id"] == "copy-tool:row-4")
+                .count()
+                == 1
+        );
+        pause(250);
+        w.shot("failure-details")?;
+        w.click("toggle:row-4")?;
+        w.wait(|t| find_text(t, "连接超时").is_none())?;
+        w.click("toggle:row-6")?;
+        w.wait(|t| find_text(t, "已保留最近两轮").is_some())?;
+        pause(250);
+        w.shot("compaction-summary")?;
+        w.click("toggle:row-6")?;
+        w.wait(|t| find_text(t, "已保留最近两轮").is_none())?;
+        w.click("toggle:row-2")?;
+        let tree = w.wait(|t| node(t, "tools:row-7").is_some())?;
+        ensure!(node(&tree, "tools:row-7").unwrap()["text"] == "已完成 2 个子任务");
+        w.click("tools:row-7")?;
+        w.click("toggle:row-7")?;
+        let tree = w.wait(|t| find_text(t, "导入正常").is_some())?;
+        ensure!(node(&tree, "copy-tool:row-7").is_none());
+        ensure!(node(&tree, "copy-tool:row-9").is_some());
+        ensure!(find_text(&tree, "配置正常").is_none());
+        pause(250);
+        w.shot("helper-results")?;
+        Ok(())
+    })
+}
 #[test]
-#[ignore="hidden GPUI"]
-fn inline_title()->Result<()>{run(|w,_|{
-    open(w,"review",6)?;
-    w.call("double-click", &["header"])?;
-    let t=w.wait(|t|node(t,"nav-input").is_some())?;
-    let input=node(&t,"nav-input").unwrap();
-    ensure!(input["x"].as_f64().unwrap()>=node(&t,"main").unwrap()["x"].as_f64().unwrap());
-    w.shot("inline-title")?;
-    w.call("key",&["Escape"])?;
-    w.wait(|t|node(t,"nav-input").is_none())?;
-    w.call("double-click", &["header"])?;
-    w.call("type", &["nav-input","新标题"])?;
-    w.call("key", &["Enter"])?;
-    w.wait(|t|node(t,"header").is_some_and(|n|n["text"]=="新标题"))?;
-    Ok(())
-})}
+#[ignore = "hidden GPUI"]
+fn paginated_steer_layout() -> Result<()> {
+    run(|w, _| {
+        w.click("session:local:local:codex:steer")?;
+        for (width, height) in [(1800, 1170), (1920, 1182), (2560, 1334)] {
+            w.call("restore-size", &[&width.to_string(), &height.to_string()])?;
+            let t = w.wait(|t| {
+                find_text(t, "已改为单字母").is_some()
+                    && find_text(t, "先检查项目").is_some()
+                    && visible(t)
+                        .any(|n| n["id"].as_str().is_some_and(|id| id.starts_with("image:")))
+            })?;
+            let ids = |prefix: &str| {
+                visible(&t)
+                    .filter_map(|n| n["id"].as_str())
+                    .filter(|s| s.starts_with(prefix))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids("user:").len(), 2);
+            assert_eq!(ids("image:").len(), 1);
+            ensure!(y(&t, ids("image:")[0])? < y(&t, "user:p2")?);
+            ensure!(find_text(&t, "<image").is_none() && find_text(&t, "附件不可用").is_none());
+            pause(350);
+            w.shot(&format!("steer-{width}"))?;
+        }
+        Ok(())
+    })
+}
 #[test]
-#[ignore="hidden GPUI"]
-fn review_layout()->Result<()>{run(|w,_|{
-    open(w,"review",6)?;
-    let t=w.call("tree",&[])?;
-    let center=|id:&str|{let n=node(&t,id).unwrap();n["y"].as_f64().unwrap()+n["height"].as_f64().unwrap()/2.};
-    stable(center("machine-trigger"),center("workspace-search"))?;
-    ensure!(center("new-session") > center("machine-trigger") + 24.);
-    ensure!(center("add-project") > center("new-session") + 24.);
-    ensure!(node(&t,"workspace-picker").is_none()&&node(&t,"empty-project").is_none());
-    let ids=["user:row-1","assistant:row-2","user:row-3","user:row-4","process:turn:row-4","assistant:row-6"];
-    for pair in ids.windows(2){ensure!(y(&t,pair[0])?<y(&t,pair[1])?,"order: {pair:?}");}
-    w.shot(if t["width"]==1200.0{"review-1800"}else{"review-1920"})?;
-    w.click("process:turn:row-4")?;pause(250);
-    let t=w.call("tree",&[])?;
-    ensure!(y(&t,"user:row-4")?<y(&t,"process:turn:row-4")? && y(&t,"process:turn:row-4")?<y(&t,"assistant:row-6")?);
-    Ok(())
-})}
+#[ignore = "hidden GPUI"]
+fn inline_title() -> Result<()> {
+    run(|w, _| {
+        open(w, "review", 6)?;
+        w.call("double-click", &["header"])?;
+        let t = w.wait(|t| node(t, "nav-input").is_some())?;
+        let input = node(&t, "nav-input").unwrap();
+        ensure!(input["x"].as_f64().unwrap() >= node(&t, "main").unwrap()["x"].as_f64().unwrap());
+        w.shot("inline-title")?;
+        w.call("key", &["Escape"])?;
+        w.wait(|t| node(t, "nav-input").is_none())?;
+        w.call("double-click", &["header"])?;
+        w.call("type", &["nav-input", "新标题"])?;
+        w.call("key", &["Enter"])?;
+        w.wait(|t| node(t, "header").is_some_and(|n| n["text"] == "新标题"))?;
+        Ok(())
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn review_layout() -> Result<()> {
+    run(|w, _| {
+        open(w, "review", 6)?;
+        let t = w.call("tree", &[])?;
+        let center = |id: &str| {
+            let n = node(&t, id).unwrap();
+            n["y"].as_f64().unwrap() + n["height"].as_f64().unwrap() / 2.
+        };
+        stable(center("machine-trigger"), center("workspace-search"))?;
+        ensure!(center("new-session") > center("machine-trigger") + 24.);
+        ensure!(center("add-project") > center("new-session") + 24.);
+        ensure!(node(&t, "workspace-picker").is_none() && node(&t, "empty-project").is_none());
+        let ids = [
+            "user:row-1",
+            "assistant:row-2",
+            "user:row-3",
+            "user:row-4",
+            "process:turn:row-4",
+            "assistant:row-6",
+        ];
+        for pair in ids.windows(2) {
+            ensure!(y(&t, pair[0])? < y(&t, pair[1])?, "order: {pair:?}");
+        }
+        w.shot(if t["width"] == 1200.0 {
+            "review-1800"
+        } else {
+            "review-1920"
+        })?;
+        w.click("process:turn:row-4")?;
+        pause(250);
+        let t = w.call("tree", &[])?;
+        ensure!(
+            y(&t, "user:row-4")? < y(&t, "process:turn:row-4")?
+                && y(&t, "process:turn:row-4")? < y(&t, "assistant:row-6")?
+        );
+        Ok(())
+    })
+}
 
 #[test]
 #[ignore = "hidden GPUI"]
@@ -542,51 +683,80 @@ fn run(test: fn(&mut Window, &Path) -> Result<()>) -> Result<()> {
     result
 }
 #[test]
-#[ignore="hidden GPUI"]
-fn plan_and_helpers()->Result<()>{run(|w,_|{
-    open(w,"plans",5)?;
-    w.wait(|t|node(t,"toggle:row-1").is_some() && node(t,"toggle:row-2").is_none())?;
-    w.click("process:turn:p")?;
-    w.wait(|t|find_text(t,"已完成 2 个子任务").is_some())?;
-    w.click("toggle:row-2")?;
-    w.click("tools:row-3")?;
-    w.wait(|t|node(t,"toggle:row-4").is_some() && find_text(t,"回放历史").is_some() && node(t,"assistant:row-5").is_some())?;
-    pause(300);
-    w.shot("plan-helpers")?;
-    Ok(())
-})}
+#[ignore = "hidden GPUI"]
+fn plan_and_helpers() -> Result<()> {
+    run(|w, _| {
+        open(w, "plans", 5)?;
+        w.wait(|t| node(t, "toggle:row-1").is_some() && node(t, "toggle:row-2").is_none())?;
+        w.click("process:turn:p")?;
+        w.wait(|t| find_text(t, "已完成 2 个子任务").is_some())?;
+        w.click("toggle:row-2")?;
+        w.click("tools:row-3")?;
+        w.wait(|t| {
+            node(t, "toggle:row-4").is_some()
+                && find_text(t, "回放历史").is_some()
+                && node(t, "assistant:row-5").is_some()
+        })?;
+        pause(300);
+        w.shot("plan-helpers")?;
+        Ok(())
+    })
+}
 #[test]
-#[ignore="hidden GPUI"]
-fn complete_turn_disclosure()->Result<()>{run(|w,_|{
-    open(w,"example",12)?;
-    let t=w.wait(|t|find_text(t,"两端二进制").is_some())?;
-    let key="process:turn:sample";
-    ensure!(node(&t,key).is_some_and(|n|n["text"]=="用时 1分钟26秒"));
-    ensure!(node(&t,"assistant:row-2").is_none() && find_text(&t,"失败").is_none());
-    let suffix=t["width"].as_f64().unwrap()*1.5;
-    w.shot(&format!("collapsed-{suffix}"))?;
-    w.click(key)?;pause(350);
-    let t=w.wait(|t|node(t,"tools:row-10").is_some())?;
-    for (id,n) in [(3,3),(7,2),(10,2)]{ensure!(node(&t,&format!("tools:row-{id}")).unwrap()["text"].as_str().unwrap().starts_with(&format!("已运行 {n} 条命令")));}
-    ensure!(find_text(&t,"详细失败输出").is_none());
-    w.shot(&format!("expanded-{suffix}"))?;
-    w.click("tools:row-3")?;w.wait(|t|node(t,"toggle:row-3").is_some())?;
-    ensure!(find_text(&w.call("tree",&[])?,"详细失败输出").is_none());
-    ensure!(node(&w.call("tree",&[])?,"copy-tool:row-33").is_none());
-    ensure!(find_text(&w.call("tree",&[])?,"systemctl status").is_none());
-    w.click("toggle:row-3")?;w.wait(|t|find_text(t,"详细失败输出").is_some())?;
-    let t=w.call("tree",&[])?;
-    ensure!(node(&t,"copy-tool:row-3").is_some());
-    ensure!(find_text(&t,"systemctl status example.service").is_some());
-    ensure!(visible(&t).filter(|n|n["id"]=="copy-tool:row-33").count()==1);
-    w.shot(&format!("log-{suffix}"))?;
-    w.click(key)?;w.wait(|t|node(t,"assistant:row-12").is_some()&&find_text(t,"详细失败输出").is_none())?;
-    w.click("session:local:local:codex:attachments")?;
-    let t=w.wait(|t|node(t,"image:native:0:image:0").is_some()&&find_text(t,"这是我刚进去的画面").is_some())?;
-    ensure!(find_text(&t,"Files mentioned").is_none()&&find_text(&t,"C:/Temp").is_none());
-    w.shot(&format!("attached-{suffix}"))?;
-    Ok(())
-})}
+#[ignore = "hidden GPUI"]
+fn complete_turn_disclosure() -> Result<()> {
+    run(|w, _| {
+        open(w, "example", 12)?;
+        let t = w.wait(|t| find_text(t, "两端二进制").is_some())?;
+        let key = "process:turn:sample";
+        ensure!(node(&t, key).is_some_and(|n| n["text"] == "用时 1分钟26秒"));
+        ensure!(node(&t, "assistant:row-2").is_none() && find_text(&t, "失败").is_none());
+        let suffix = t["width"].as_f64().unwrap() * 1.5;
+        w.shot(&format!("collapsed-{suffix}"))?;
+        w.click(key)?;
+        pause(350);
+        let t = w.wait(|t| node(t, "tools:row-10").is_some())?;
+        for (id, n) in [(3, 3), (7, 2), (10, 2)] {
+            ensure!(
+                node(&t, &format!("tools:row-{id}")).unwrap()["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("已运行 {n} 条命令"))
+            );
+        }
+        ensure!(find_text(&t, "详细失败输出").is_none());
+        w.shot(&format!("expanded-{suffix}"))?;
+        w.click("tools:row-3")?;
+        w.wait(|t| node(t, "toggle:row-3").is_some())?;
+        ensure!(find_text(&w.call("tree", &[])?, "详细失败输出").is_none());
+        ensure!(node(&w.call("tree", &[])?, "copy-tool:row-33").is_none());
+        ensure!(find_text(&w.call("tree", &[])?, "systemctl status").is_none());
+        w.click("toggle:row-3")?;
+        w.wait(|t| find_text(t, "详细失败输出").is_some())?;
+        let t = w.call("tree", &[])?;
+        ensure!(node(&t, "copy-tool:row-3").is_some());
+        ensure!(find_text(&t, "systemctl status example.service").is_some());
+        ensure!(
+            visible(&t)
+                .filter(|n| n["id"] == "copy-tool:row-33")
+                .count()
+                == 1
+        );
+        w.shot(&format!("log-{suffix}"))?;
+        w.click(key)?;
+        w.wait(|t| {
+            node(t, "assistant:row-12").is_some() && find_text(t, "详细失败输出").is_none()
+        })?;
+        w.click("session:local:local:codex:attachments")?;
+        let t = w.wait(|t| {
+            node(t, "image:native:0:image:0").is_some()
+                && find_text(t, "这是我刚进去的画面").is_some()
+        })?;
+        ensure!(find_text(&t, "Files mentioned").is_none() && find_text(&t, "C:/Temp").is_none());
+        w.shot(&format!("attached-{suffix}"))?;
+        Ok(())
+    })
+}
 #[test]
 #[ignore = "hidden GPUI"]
 fn reading_and_questions() -> Result<()> {
@@ -653,6 +823,8 @@ fn history_and_follow() -> Result<()> {
         w.click("new-session")?;
         open(w, "paged", 300)?;
         ensure!(node(&w.call("tree", &[])?, "assistant:row-300").is_some());
+        let gap = w.call("reading", &[])?["gap"].as_f64().unwrap();
+        ensure!(gap.abs() <= 2., "reopened timeline gap: {gap}");
         let mut last = top(w)?;
         let mut pages = 0;
         for _ in 0..45 {
@@ -758,7 +930,12 @@ fn selection_and_folding() -> Result<()> {
             pause(150);
         }
         let origin = y(&w.call("tree", &[])?, "user:row-1")?;
-        for id in ["process:turn:row-1", "tools:row-2", "toggle:row-2", "process:turn:row-1"] {
+        for id in [
+            "process:turn:row-1",
+            "tools:row-2",
+            "toggle:row-2",
+            "process:turn:row-1",
+        ] {
             w.click(id)?;
             pause(200);
             stable(origin, y(&w.call("tree", &[])?, "user:row-1")?)?;

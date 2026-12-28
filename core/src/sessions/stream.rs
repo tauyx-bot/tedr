@@ -105,45 +105,81 @@ impl Live {
         Ok(())
     }
     pub(super) async fn complete_text(
-        &mut self, core: &Core, kind: &'static str, item: String, body: String,
+        &mut self,
+        core: &Core,
+        kind: &'static str,
+        item: String,
+        body: String,
         phase: tedr_protocol::timeline::MessagePhase,
     ) -> Result<()> {
-        if self.turn.is_empty() || item.is_empty() { return Ok(()); }
+        if self.turn.is_empty() || item.is_empty() {
+            return Ok(());
+        }
         if phase != tedr_protocol::timeline::MessagePhase::Unknown {
             self.stream.phases.insert(item.clone(), phase);
         }
-        if body.is_empty() && kind != "plan" { return Ok(()); }
+        if body.is_empty() && kind != "plan" {
+            return Ok(());
+        }
         self.stream.open = None;
         let row = {
             let mut tail = self.stream.tail.lock().unwrap();
             let part = self.part(&mut tail, kind, item);
-            if part.entry.removed() { return Ok(()); }
-            if kind == "plan" && body.is_empty() { part.entry.status = Some("removed".into()); }
+            if part.entry.removed() {
+                return Ok(());
+            }
+            if kind == "plan" && body.is_empty() {
+                part.entry.status = Some("removed".into());
+            }
             part.replace(body, true)
         };
         self.record(core, row, None).await
     }
     fn part<'a>(&self, tail: &'a mut Vec<Part>, kind: &str, item: String) -> &'a mut Part {
         let phase = self.stream.phases.get(&item).cloned().unwrap_or_default();
-        if let Some(index) = tail.iter().position(|p| p.entry.kind == kind && p.entry.turn.item_id.as_ref() == Some(&item)) {
+        if let Some(index) = tail
+            .iter()
+            .position(|p| p.entry.kind == kind && p.entry.turn.item_id.as_ref() == Some(&item))
+        {
             let part = &mut tail[index];
             part.entry.turn.phase = phase;
             return part;
         }
-        let mut entry = Entry { id: format!("{}:{kind}:{item}", self.turn), kind: kind.into(), ..Default::default() };
+        let mut entry = Entry {
+            id: format!("{}:{kind}:{item}", self.turn),
+            kind: kind.into(),
+            ..Default::default()
+        };
         entry.turn.id.clone_from(&self.stream.turn_id);
         entry.turn.item_id = Some(item);
         entry.turn.phase = phase;
-        tail.push(Part { entry, ..Default::default() });
+        tail.push(Part {
+            entry,
+            ..Default::default()
+        });
         tail.last_mut().unwrap()
     }
-    pub(super) async fn replace_draft(&mut self, core: &Core, old: &str, item: String,
-        body: String, closed: bool, phase: tedr_protocol::timeline::MessagePhase) -> Result<()> {
-        if self.turn.is_empty() { return Ok(()); }
+    pub(super) async fn replace_draft(
+        &mut self,
+        core: &Core,
+        old: &str,
+        item: String,
+        body: String,
+        closed: bool,
+        phase: tedr_protocol::timeline::MessagePhase,
+    ) -> Result<()> {
+        if self.turn.is_empty() {
+            return Ok(());
+        }
         let row = {
             let mut tail = self.stream.tail.lock().unwrap();
-            let Some(part) = tail.iter_mut().find(|p| !p.closed && p.entry.kind == "assistant"
-                && p.entry.turn.item_id.as_deref() == Some(old)) else { return Ok(()); };
+            let Some(part) = tail.iter_mut().find(|p| {
+                !p.closed
+                    && p.entry.kind == "assistant"
+                    && p.entry.turn.item_id.as_deref() == Some(old)
+            }) else {
+                return Ok(());
+            };
             part.entry.turn.phase = self.stream.phases.get(&item).cloned().unwrap_or(phase);
             part.entry.turn.item_id = Some(item);
             part.replace(body, closed)
@@ -151,7 +187,11 @@ impl Live {
         self.record(core, row, None).await
     }
     pub(super) async fn delta(
-        &mut self, core: &Core, kind: &'static str, mut item: String, text: &str,
+        &mut self,
+        core: &Core,
+        kind: &'static str,
+        mut item: String,
+        text: &str,
     ) -> Result<()> {
         if item.is_empty() {
             if self.stream.open != Some(kind) {
@@ -164,12 +204,16 @@ impl Live {
             let mut tail = self.stream.tail.lock().unwrap();
             let len = tail.len();
             let part = self.part(&mut tail, kind, item);
-            if part.closed { return Ok(()); }
+            if part.closed {
+                return Ok(());
+            }
             part.entry.text.push_str(text);
             tail.len() > len
         };
         // Store a new block before a subsequent tool can claim its position.
-        if new { self.store(core).await?; }
+        if new {
+            self.store(core).await?;
+        }
         self.tick(core).await
     }
     pub(super) async fn tick(&mut self, core: &Core) -> Result<()> {
@@ -222,7 +266,9 @@ impl Live {
             return Ok(());
         }
         for row in &mut rows {
-            if row.turn.id.is_empty() { row.turn.id.clone_from(&self.stream.turn_id); }
+            if row.turn.id.is_empty() {
+                row.turn.id.clone_from(&self.stream.turn_id);
+            }
             row.id = tedr_protocol::timeline::tool_row_id(&row.turn.id, &row.id);
         }
         rows.retain(|row| !self.stream.tools.get(&row.id).is_some_and(Entry::removed));
@@ -234,7 +280,8 @@ impl Live {
             }
             self.stream.tools.insert(id, row.clone());
         }
-        self.record_batch(core, rows.into_iter().map(|r| json!(r)).collect(), None).await
+        self.record_batch(core, rows.into_iter().map(|r| json!(r)).collect(), None)
+            .await
     }
     /// Ends the reply: everything written so far is stored and nothing is left "running".
     pub(super) async fn settle(&mut self, core: &Core) -> Result<()> {
@@ -263,44 +310,62 @@ impl Live {
     }
 
     /// Picks up what other clients wrote to the session's own record.
-    fn history_owner(&self) -> Option<(u64,u64)> {
-        (self.turn.is_empty() && !matches!(self.row.view.status, SessionStatus::Working | SessionStatus::Blocked))
-            .then_some((self.generation,self.stream.revision))
+    fn history_owner(&self) -> Option<(u64, u64)> {
+        (self.turn.is_empty()
+            && !matches!(
+                self.row.view.status,
+                SessionStatus::Working | SessionStatus::Blocked
+            ))
+        .then_some((self.generation, self.stream.revision))
     }
-    pub(crate) async fn refresh(core: &Core, id:&str) -> Result<()> {
-        let slot=core.slot(id)?;
-        let _importing=slot.importing.lock().await;
-        let s=slot.lock().await;
-        let Some(owner) = s.history_owner() else {return Ok(())};
+    pub(crate) async fn refresh(
+        core: &Core,
+        id: &str,
+    ) -> Result<Option<tedr_protocol::timeline::HistoryIssue>> {
+        let slot = core.slot(id)?;
+        let _importing = slot.importing.lock().await;
+        let s = slot.lock().await;
+        let Some(owner) = s.history_owner() else {
+            return Ok(None);
+        };
         let Some(path) = s.row.path.clone() else {
-            return Ok(());
+            return Ok(None);
         };
-        let Some(signature) = history::signature(&path) else {
-            return Ok(());
-        };
-        if s.seen == Some(signature) {
-            return Ok(());
-        }
+        let seen = s.seen;
         let agent = s.kind().to_owned();
         drop(s);
+        let Some(signature) = history::signature(&path) else {
+            return Ok(Some(tedr_protocol::timeline::HistoryIssue::RecordNotFound));
+        };
+        if seen == Some(signature) {
+            return Ok(None);
+        }
         let mark = serde_json::from_value(core.db.get("native", id).await?)?;
-        let (path,news) = tokio::task::spawn_blocking(move || history::read(&path, &agent, mark).map(|news|(path,news))).await??;
-        let mut s=slot.lock().await;
+        let (path, news) = tokio::task::spawn_blocking(move || {
+            history::read(&path, &agent, mark).map(|news| (path, news))
+        })
+        .await??;
+        let mut s = slot.lock().await;
         if s.history_owner() != Some(owner) || s.row.path.as_ref() != Some(&path) {
-            return Ok(());
+            return Ok(None);
         }
         let unmatched = news.mark.unmatched;
-        let changes = core.db
+        let changes = core
+            .db
             .import(id, news.rows, json!(news.mark), news.replace)
             .await?;
         s.seen = Some(signature);
         if let Some(batch) = changes.filter(|_| !news.replace) {
-            if !batch.is_empty() { s.timeline(core, batch, None); }
+            if !batch.is_empty() {
+                s.timeline(core, batch, None);
+            }
         } else {
             core.publish(json!({"type":"reload","sessionId":id}));
         }
-        if unmatched { s.history_unmatched(core); }
-        Ok(())
+        if unmatched {
+            s.history_unmatched(core);
+        }
+        Ok(unmatched.then_some(tedr_protocol::timeline::HistoryIssue::HistoryUnmatched))
     }
     /// Remembers that the next matching turn in the record is already on screen.
     pub(super) async fn claim(&self, core: &Core, r: &Submission) -> Result<()> {
@@ -319,14 +384,14 @@ impl Live {
 
 #[test]
 fn history_read_cannot_commit_after_an_intervening_turn() {
-    let mut live=Live::new(Record::from_history(&json!({"agent":"pi","native":"file"})));
-    let owner=live.history_owner().unwrap();
-    live.turn="new".into();
+    let mut live = Live::new(Record::from_history(&json!({"agent":"pi","native":"file"})));
+    let owner = live.history_owner().unwrap();
+    live.turn = "new".into();
     assert!(live.history_owner().is_none());
-    live.stream.revision+=1;
+    live.stream.revision += 1;
     live.turn.clear();
-    assert_ne!(live.history_owner(),Some(owner));
-    let next=live.history_owner().unwrap();
-    live.generation+=1;
-    assert_ne!(live.history_owner(),Some(next));
+    assert_ne!(live.history_owner(), Some(owner));
+    let next = live.history_owner().unwrap();
+    live.generation += 1;
+    assert_ne!(live.history_owner(), Some(next));
 }

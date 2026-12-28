@@ -36,7 +36,12 @@ impl Desk {
         }
         menu
     }
-    pub(super) fn finish_search(&mut self, key: Option<DraftKey>, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_search(
+        &mut self,
+        key: Option<DraftKey>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.nav.edit = None;
         self.nav.filter = None;
         if let Some((mid, id)) = key {

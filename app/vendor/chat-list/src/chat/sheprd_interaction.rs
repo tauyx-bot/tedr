@@ -26,7 +26,7 @@ impl Reading {
         first: usize,
         rows: impl Iterator<Item = (EntryId, u64, &'a str, Option<&'a Document>, bool)>,
     ) {
-        self.document.sync(first,rows);
+        self.document.sync(first, rows);
         self.selected.validate(&self.document);
     }
     pub fn begin_frame(&self) {
@@ -124,16 +124,19 @@ pub struct Selectable<'a> {
     ink: Ink,
 }
 impl Selectable<'_> {
-    pub fn highlight(mut self, query:Option<SharedString>)->Self {self.query=query;self}
+    pub fn highlight(mut self, query: Option<SharedString>) -> Self {
+        self.query = query;
+        self
+    }
     pub(super) fn fragment(&self, cell: Cell) -> Option<Fragment> {
-        let mut f=Fragment::new(
+        let mut f = Fragment::new(
             self.id,
             cell,
             &self.reading.document,
             &self.reading.selected,
             &self.reading.geometry,
         )?;
-        f.query=self.query.clone();
+        f.query = self.query.clone();
         Some(f)
     }
     pub fn plain(&self, text: SharedString) -> Div {

@@ -3,14 +3,22 @@ use super::*;
 use crate::error::AgentError;
 use agent_client_protocol::{JsonRpcMessage, schema::ProtocolVersion, v1::schema as acp};
 use serde::Deserialize;
-use tedr_protocol::timeline::Entry;
 use std::sync::{Arc, Mutex};
+use tedr_protocol::timeline::Entry;
 use tokio::sync::oneshot;
 
 pub(crate) fn media(content: &V) -> Option<tedr_protocol::timeline::Entry> {
-    if !matches!(text(&content["type"]), "image" | "resource" | "resource_link") { return None; }
+    if !matches!(
+        text(&content["type"]),
+        "image" | "resource" | "resource_link"
+    ) {
+        return None;
+    }
     if content["type"] == "resource_link" && !content["name"].is_string() {
-        return media_entry(acp::ContentBlock::ResourceLink(acp::ResourceLink::new("资源", content["uri"].as_str()?)));
+        return media_entry(acp::ContentBlock::ResourceLink(acp::ResourceLink::new(
+            "资源",
+            content["uri"].as_str()?,
+        )));
     }
     media_entry(acp::ContentBlock::deserialize(content).ok()?)
 }
@@ -21,12 +29,16 @@ fn media_entry(content: acp::ContentBlock) -> Option<tedr_protocol::timeline::En
         acp::ContentBlock::Image(image) => {
             let mime = image.mime_type.as_str();
             if !matches!(mime, "image/png" | "image/jpeg" | "image/webp")
-                || image.data.is_empty() || image.data.len() > 8 * 1024 * 1024 {
+                || image.data.is_empty()
+                || image.data.len() > 8 * 1024 * 1024
+            {
                 return None;
             }
             return Some(Entry {
-                kind: "image".into(), blocks: vec![ContentBlock::OutputImage],
-                image: Some(format!("data:{mime};base64,{}", image.data)), ..Default::default()
+                kind: "image".into(),
+                blocks: vec![ContentBlock::OutputImage],
+                image: Some(format!("data:{mime};base64,{}", image.data)),
+                ..Default::default()
             });
         }
         acp::ContentBlock::ResourceLink(link) => (link.name, link.uri),
@@ -36,10 +48,16 @@ fn media_entry(content: acp::ContentBlock) -> Option<tedr_protocol::timeline::En
         },
         _ => return None,
     };
-    let name = if name.is_empty() { "资源".into() } else { name };
+    let name = if name.is_empty() {
+        "资源".into()
+    } else {
+        name
+    };
     Some(Entry {
-        kind: "resource".into(), text: name.clone(),
-        blocks: vec![ContentBlock::Resource { name, uri }], ..Default::default()
+        kind: "resource".into(),
+        text: name.clone(),
+        blocks: vec![ContentBlock::Resource { name, uri }],
+        ..Default::default()
     })
 }
 
@@ -149,8 +167,13 @@ pub(super) fn update(p: &V, previous: Option<&Entry>) -> Event {
     use acp::SessionUpdate::*;
     let u = &p["update"];
     match text(&u["sessionUpdate"]) {
-        "user_message_chunk" => return u["prompt_id"].as_str().or(p["_meta"]["promptId"].as_str())
-            .filter(|s| !s.is_empty()).map_or(Event::Ignore, |id| Event::Receipt(id.into())),
+        "user_message_chunk" => {
+            return u["prompt_id"]
+                .as_str()
+                .or(p["_meta"]["promptId"].as_str())
+                .filter(|s| !s.is_empty())
+                .map_or(Event::Ignore, |id| Event::Receipt(id.into()));
+        }
         "config_option_update" => return Event::Config(u["configOptions"].clone()),
         "tool_call" | "tool_call_update" => return tool(u, previous),
         _ => {}
@@ -182,19 +205,33 @@ pub(super) fn update(p: &V, previous: Option<&Entry>) -> Event {
 
 pub(super) fn tool(u: &V, previous: Option<&Entry>) -> Event {
     use acp::ToolCallStatus;
-    let Ok(update) = acp::ToolCallUpdate::deserialize(u) else { return Event::Ignore };
+    let Ok(update) = acp::ToolCallUpdate::deserialize(u) else {
+        return Event::Ignore;
+    };
     let call = update.tool_call_id.0.as_ref();
-    if call.trim().is_empty() { return Event::Ignore; }
+    if call.trim().is_empty() {
+        return Event::Ignore;
+    }
     let f = update.fields;
     // A status-free update can still supply the final title, output or exit code.
     if Entry::terminal_status(previous.and_then(|row| row.status.as_deref()))
-        && (matches!(f.status, Some(ToolCallStatus::Pending | ToolCallStatus::InProgress))
-            || (f.status.is_none() && u["sessionUpdate"] == "tool_call")) {
+        && (matches!(
+            f.status,
+            Some(ToolCallStatus::Pending | ToolCallStatus::InProgress)
+        ) || (f.status.is_none() && u["sessionUpdate"] == "tool_call"))
+    {
         return Event::Ignore;
     }
-    let name = u["toolName"].as_str().or(f.name.as_deref()).filter(|s| !s.is_empty())
-        .or(previous.and_then(|row| row.name.as_deref()).filter(|s| !s.is_empty())).or(u["kind"].as_str())
-        .or(f.title.as_deref()).unwrap_or_default();
+    let name = u["toolName"]
+        .as_str()
+        .or(f.name.as_deref())
+        .filter(|s| !s.is_empty())
+        .or(previous
+            .and_then(|row| row.name.as_deref())
+            .filter(|s| !s.is_empty()))
+        .or(u["kind"].as_str())
+        .or(f.title.as_deref())
+        .unwrap_or_default();
     let status = match f.status {
         Some(ToolCallStatus::Completed) => "completed",
         Some(ToolCallStatus::Failed) => "failed",
@@ -225,12 +262,22 @@ pub(super) fn tool(u: &V, previous: Option<&Entry>) -> Event {
                     Some(old) => similar::TextDiff::configure()
                         .timeout(std::time::Duration::from_millis(25))
                         .diff_lines(&old, &d.new_text)
-                        .unified_diff().context_radius(4).header(&path, &path).to_string(),
+                        .unified_diff()
+                        .context_radius(4)
+                        .header(&path, &path)
+                        .to_string(),
                 };
                 companions.push(Entry {
-                    id: if path.is_empty() { format!("{call}:diff:{i}") } else { format!("diff:{}", json!([call, path])) },
-                    kind: "diff".into(), name: Some(path.into_owned()), call_id: Some(call.into()),
-                    text: patch, ..Default::default()
+                    id: if path.is_empty() {
+                        format!("{call}:diff:{i}")
+                    } else {
+                        format!("diff:{}", json!([call, path]))
+                    },
+                    kind: "diff".into(),
+                    name: Some(path.into_owned()),
+                    call_id: Some(call.into()),
+                    text: patch,
+                    ..Default::default()
                 });
             }
             _ => {}
@@ -238,9 +285,17 @@ pub(super) fn tool(u: &V, previous: Option<&Entry>) -> Event {
     }
     // Cursor also sends inline resource text without the URI required by ACP.
     if visible.is_empty() {
-        visible.extend(items(&u["content"]).iter().filter_map(|b| b["content"]["resource"]["text"].as_str().map(str::to_owned)));
+        visible.extend(
+            items(&u["content"])
+                .iter()
+                .filter_map(|b| b["content"]["resource"]["text"].as_str().map(str::to_owned)),
+        );
     }
-    let output = if visible.is_empty() { raw.map(tool_output).unwrap_or_default() } else { visible.join("\n") };
+    let output = if visible.is_empty() {
+        raw.map(tool_output).unwrap_or_default()
+    } else {
+        visible.join("\n")
+    };
     let mut rows = Event::tool_rows(u, call, name, status, f.raw_input.as_ref(), exit, output);
     rows.extend(companions);
     Event::Tool(rows)
@@ -251,41 +306,67 @@ pub(super) fn tool_output(raw: &V) -> String {
     match (raw["stdout"].as_str(), raw["stderr"].as_str()) {
         (Some(out), Some(err)) => format!("{out}\n{err}"),
         (Some(s), None) | (None, Some(s)) => s.into(),
-        _ if raw.as_object().is_some_and(|obj| obj.keys().all(|k| k == "exitCode")) => String::new(),
-        _ => raw.as_str().map(str::to_owned).unwrap_or_else(|| raw.to_string()),
+        _ if raw
+            .as_object()
+            .is_some_and(|obj| obj.keys().all(|k| k == "exitCode")) =>
+        {
+            String::new()
+        }
+        _ => raw
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| raw.to_string()),
     }
 }
 
 #[test]
 fn edit_diff_keeps_context_and_skips_unchanged_files() {
-    let Event::Tool(rows) = tool(&json!({"toolCallId":"c","content":[
-        {"type":"diff","path":"a","oldText":"first\nold\nlast\n","newText":"first\nnew\nlast\n"},
-        {"type":"diff","path":"b","oldText":"same","newText":"same"}
-    ]}), None) else { panic!() };
+    let Event::Tool(rows) = tool(
+        &json!({"toolCallId":"c","content":[
+            {"type":"diff","path":"a","oldText":"first\nold\nlast\n","newText":"first\nnew\nlast\n"},
+            {"type":"diff","path":"b","oldText":"same","newText":"same"}
+        ]}),
+        None,
+    ) else {
+        panic!()
+    };
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1].text, "--- a\n+++ a\n@@ -1,3 +1,3 @@\n first\n-old\n+new\n last\n");
+    assert_eq!(
+        rows[1].text,
+        "--- a\n+++ a\n@@ -1,3 +1,3 @@\n first\n-old\n+new\n last\n"
+    );
 }
 
 #[test]
 fn tool_output_prefers_visible_content_and_requires_call_identity() {
     let mut p = json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"cmd","status":"completed",
         "rawOutput":{"stdout":"ok","stderr":"warning"}}});
-    let Event::Tool(rows) = update(&p, None) else {panic!()};
-    assert_eq!(rows.last().unwrap().text,"ok\nwarning");
+    let Event::Tool(rows) = update(&p, None) else {
+        panic!()
+    };
+    assert_eq!(rows.last().unwrap().text, "ok\nwarning");
     p["update"]["content"] = json!([{"type":"content","content":{"type":"text","text":"visible"}}]);
-    let Event::Tool(rows) = update(&p, None) else {panic!()};
-    assert_eq!(rows.len(),2);
-    assert_eq!(rows[1].text,"visible");
+    let Event::Tool(rows) = update(&p, None) else {
+        panic!()
+    };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].text, "visible");
     p["update"]["content"] = json!([
         {"type":"content","content":{"type":"text","text":""}},
         {"type":"diff","path":"missing-new-text","oldText":"not a deletion"}
     ]);
-    let Event::Tool(rows) = update(&p, None) else {panic!()};
-    assert_eq!(rows.len(), 1, "empty visible output suppresses raw streams; malformed diff is ignored");
-    for invalid in [V::Null,json!("")] {
+    let Event::Tool(rows) = update(&p, None) else {
+        panic!()
+    };
+    assert_eq!(
+        rows.len(),
+        1,
+        "empty visible output suppresses raw streams; malformed diff is ignored"
+    );
+    for invalid in [V::Null, json!("")] {
         p["update"]["toolCallId"] = invalid;
         p["update"]["id"] = json!("not-a-call");
-        assert!(matches!(update(&p, None),Event::Ignore));
+        assert!(matches!(update(&p, None), Event::Ignore));
     }
 }
 
@@ -295,10 +376,15 @@ fn chunk(c: acp::ContentChunk, thinking: bool, p: &V) -> Event {
     match c.content {
         acp::ContentBlock::Text(t) => Event::delta(thinking, &t.text, &id),
         _ if thinking => Event::Ignore,
-        _ if content["resource"]["text"].is_string() => Event::delta(false,text(&content["resource"]["text"]),&id),
+        _ if content["resource"]["text"].is_string() => {
+            Event::delta(false, text(&content["resource"]["text"]), &id)
+        }
         other => media_entry(other).map_or(Event::Ignore, |mut entry| {
             entry.turn.item_id = (!id.is_empty()).then_some(id);
-            entry.id = p["_meta"]["eventId"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+            entry.id = p["_meta"]["eventId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             Event::Media(entry)
         }),
@@ -309,7 +395,9 @@ fn chunk(c: acp::ContentChunk, thinking: bool, p: &V) -> Event {
 fn unnamed_history_link_keeps_its_uri() {
     let link = media(&json!({"type":"resource_link","uri":"https://example.org"})).unwrap();
     assert_eq!(link.text, "资源");
-    assert!(matches!(&link.blocks[0], tedr_protocol::timeline::ContentBlock::Resource { uri, .. } if uri == "https://example.org"));
+    assert!(
+        matches!(&link.blocks[0], tedr_protocol::timeline::ContentBlock::Resource { uri, .. } if uri == "https://example.org")
+    );
 }
 
 #[test]
@@ -317,43 +405,58 @@ fn cursor_preserves_quoted_tags_in_user_prose() {
     let prose = "解释 `<user_query>示例</user_query>` 的作用";
     let literal = "<user_query>示例</user_query> 后面的内容也要保留";
     assert_eq!(visible_input(literal), Some(literal));
-    assert_eq!(visible_input(prose),Some(prose));
-    assert_eq!(visible_input(&format!("<user_query>{prose}</user_query>")),Some(prose));
-    assert_eq!(visible_input("<user_info>cwd</user_info><user_query>yes</user_query>"),Some("yes"));
+    assert_eq!(visible_input(prose), Some(prose));
+    assert_eq!(
+        visible_input(&format!("<user_query>{prose}</user_query>")),
+        Some(prose)
+    );
+    assert_eq!(
+        visible_input("<user_info>cwd</user_info><user_query>yes</user_query>"),
+        Some("yes")
+    );
 }
 
 pub(crate) fn visible_input(raw: &str) -> Option<&str> {
     let body = raw.trim();
     // A compaction summary can quote earlier user_query blocks.
-    let body = body.strip_prefix("<summary>")
+    let body = body
+        .strip_prefix("<summary>")
         .and_then(|s| s.rsplit_once("</summary>"))
-        .map(|(_,tail)| tail.trim_start())
+        .map(|(_, tail)| tail.trim_start())
         .filter(|s| s.starts_with("<transcript_location>") && s.contains("</transcript_location>"))
         .unwrap_or(body);
-    let body = body.strip_prefix("<transcript_location>")
+    let body = body
+        .strip_prefix("<transcript_location>")
         .and_then(|s| s.split_once("</transcript_location>"))
-        .map_or(body, |(_,tail)| tail.trim());
+        .map_or(body, |(_, tail)| tail.trim());
     let input = if body.starts_with("<user_info>") || body.starts_with("<timestamp>") {
         &body[body.find("<user_query>")?..]
     } else {
         body
     };
-    Some(input.strip_prefix("<user_query>")
-        .and_then(|query| query.strip_suffix("</user_query>"))
-        .map_or(input, str::trim))
+    Some(
+        input
+            .strip_prefix("<user_query>")
+            .and_then(|query| query.strip_suffix("</user_query>"))
+            .map_or(input, str::trim),
+    )
 }
 
 pub(crate) fn user_text(block: &V) -> Option<&str> {
-    block["_meta"]["displayText"].as_str().or_else(|| block["text"].as_str())
+    block["_meta"]["displayText"]
+        .as_str()
+        .or_else(|| block["text"].as_str())
 }
 
-pub(super) fn replay_chunk(p:&V) -> Event {
+pub(super) fn replay_chunk(p: &V) -> Event {
     let u = &p["update"];
     if u["sessionUpdate"] == "user_message_chunk" {
-        if u["content"]["type"] == "text" && let Some(display) = user_text(&u["content"]) {
+        if u["content"]["type"] == "text"
+            && let Some(display) = user_text(&u["content"])
+        {
             return Event::delta(false, display, text(&u["messageId"]));
         }
-        return acp::ContentChunk::deserialize(u).map_or(Event::Ignore, |c| chunk(c,false,p));
+        return acp::ContentChunk::deserialize(u).map_or(Event::Ignore, |c| chunk(c, false, p));
     }
     update(p, None)
 }
@@ -572,7 +675,9 @@ impl Agent {
     }
     pub(crate) fn restored_entries(&mut self) -> Result<Vec<tedr_protocol::timeline::Entry>> {
         let replay = self.pipe.take_replay();
-        if self.configs.is_none() && let Some(options) = replay.config() {
+        if self.configs.is_none()
+            && let Some(options) = replay.config()
+        {
             let current = self.settings.model.as_deref();
             if current.is_none() || option(options, "model").and_then(value) == current {
                 self.config(options);
@@ -583,26 +688,44 @@ impl Agent {
     fn read_config<'a>(&mut self, response: &'a V) -> (Option<&'a str>, Option<&'a str>) {
         let options = &response["configOptions"];
         let (model, thinking) = self.config(options);
-        if model.is_some() { return (model, thinking); }
-        let fallback = response["models"]["currentModelId"].as_str().or(response["currentModelId"].as_str());
+        if model.is_some() {
+            return (model, thinking);
+        }
+        let fallback = response["models"]["currentModelId"]
+            .as_str()
+            .or(response["currentModelId"].as_str());
         if fallback.is_some() && self.settings.model.as_deref() != fallback {
             self.settings.model = fallback.map(str::to_owned);
-            if !options.is_array() { self.settings.thinking = None; self.configs = None; }
+            if !options.is_array() {
+                self.settings.thinking = None;
+                self.configs = None;
+            }
         }
         (fallback, thinking)
     }
     pub fn config<'a>(&mut self, options: &'a V) -> (Option<&'a str>, Option<&'a str>) {
-        if !options.is_array() { return (None, None); }
-        let model = option(options,"model");
-        let thinking = option(options,"thought_level");
-        let id = |o: &V| o["id"].as_str().filter(|s| !s.is_empty()).map(acp::SessionConfigId::new);
+        if !options.is_array() {
+            return (None, None);
+        }
+        let model = option(options, "model");
+        let thinking = option(options, "thought_level");
+        let id = |o: &V| {
+            o["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(acp::SessionConfigId::new)
+        };
         let selected = (model.and_then(value), thinking.and_then(value));
-        if let Some(model) = selected.0 { self.settings.model = Some(model.into()); }
+        if let Some(model) = selected.0 {
+            self.settings.model = Some(model.into());
+        }
         self.settings.thinking = selected.1.map(str::to_owned);
         self.configs = Some(Config {
             model: model.and_then(id),
             thinking: thinking.and_then(id),
-            levels: thinking.filter(|o| o["options"].is_array()).map(models::levels),
+            levels: thinking
+                .filter(|o| o["options"].is_array())
+                .map(models::levels),
         });
         selected
     }
@@ -616,12 +739,23 @@ impl Agent {
             _ => c.thinking.as_ref(),
         });
         let response = if let Some(id) = id {
-            request(&self.pipe, acp::SetSessionConfigOptionRequest::new(
-                self.native.clone(), id.clone(), acp::SessionConfigValueId::new(value),
-            )).await?
+            request(
+                &self.pipe,
+                acp::SetSessionConfigOptionRequest::new(
+                    self.native.clone(),
+                    id.clone(),
+                    acp::SessionConfigValueId::new(value),
+                ),
+            )
+            .await?
         } else {
             ensure!(field == "model", "Cursor 未提供该选项");
-            self.pipe.call("session/set_model", json!({"sessionId":self.native,"modelId":value})).await?
+            self.pipe
+                .call(
+                    "session/set_model",
+                    json!({"sessionId":self.native,"modelId":value}),
+                )
+                .await?
         };
         let (model, thinking) = self.read_config(&response);
         let current = if field == "model" { model } else { thinking };
@@ -648,7 +782,9 @@ impl Agent {
 }
 
 fn option<'a>(options: &'a V, category: &str) -> Option<&'a V> {
-    items(options).iter().find(|o| o["category"].as_str().unwrap_or(text(&o["id"])) == category)
+    items(options)
+        .iter()
+        .find(|o| o["category"].as_str().unwrap_or(text(&o["id"])) == category)
 }
 
 fn value(option: &V) -> Option<&str> {

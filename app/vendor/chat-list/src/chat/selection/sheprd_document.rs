@@ -179,7 +179,9 @@ impl Document {
         rows: impl Iterator<Item = (EntryId, u64, &'a str, Option<&'a crate::Document>, bool)>,
     ) {
         let mut cached: HashMap<_, _> = self.entries.drain(first..).map(|e| (e.id, e)).collect();
-        for key in cached.keys() {self.positions.remove(key);}
+        for key in cached.keys() {
+            self.positions.remove(key);
+        }
         for (id, revision, text, rich, continuation) in rows {
             let revision = revision * 2 + u64::from(rich.is_some());
             let projected = match cached.remove(&id) {

@@ -33,35 +33,48 @@ use tokio::sync::{Mutex, MutexGuard, Notify, TryLockError, mpsc};
 use uuid::Uuid;
 mod events;
 mod stream;
+use tedr_protocol::timeline::HistoryIssue;
 use tokio::time::sleep;
+pub(crate) type HistoryUpdate = (u64, Option<HistoryIssue>, Option<Vec<V>>);
 /// Shows a session, connects it, and keeps up with other clients for as long as it is watched.
-pub(crate) async fn follow(core: Arc<Core>, id: String, mode: tedr_protocol::WatchMode, sub: u64, first: mpsc::Sender<(u64, bool, Option<Vec<V>>)>) {
+pub(crate) async fn follow(
+    core: Arc<Core>,
+    id: String,
+    mode: tedr_protocol::WatchMode,
+    sub: u64,
+    first: mpsc::Sender<HistoryUpdate>,
+) {
     if mode == tedr_protocol::WatchMode::Interactive {
         let (core, id) = (core.clone(), id.clone());
         tokio::spawn(async move {
             sleep(Duration::from_millis(150)).await;
-            if core.reading(&id) { let _ = Live::restore(&core, &id).await; }
+            if core.reading(&id) {
+                let _ = Live::restore(&core, &id).await;
+            }
         });
     }
     let shown = core.db.any(&id).await.unwrap_or(false);
     if shown {
-        let _ = first.send((sub, false,None)).await;
-    } else if let Some(path)=core.preview_path(&id)
-        && let Ok(Ok(rows))=tokio::task::spawn_blocking(move ||crate::history::tail_preview(&path)).await
-        && !rows.is_empty() {
-        let _=first.send((sub,false,Some(rows))).await;
+        let _ = first.send((sub, None, None)).await;
+    } else if let Some(path) = core.preview_path(&id)
+        && let Ok(Ok(rows)) =
+            tokio::task::spawn_blocking(move || crate::history::tail_preview(&path)).await
+        && !rows.is_empty()
+    {
+        let _ = first.send((sub, None, Some(rows))).await;
     }
-    let mut stale = Live::refresh(&core, &id).await.is_err();
-    if !shown || stale {
-        let _ = first.send((sub, stale,None)).await;
-    }
+    let mut previous = shown.then_some(None);
     loop {
-        sleep(Duration::from_secs(3)).await;
-        let failed = Live::refresh(&core, &id).await.is_err();
-        if failed != stale {
-            stale = failed;
-            if first.send((sub, stale,None)).await.is_err() { return; }
+        let issue = Live::refresh(&core, &id)
+            .await
+            .unwrap_or(Some(HistoryIssue::HistoryRefreshFailed));
+        if previous != Some(issue) {
+            previous = Some(issue);
+            if first.send((sub, issue, None)).await.is_err() {
+                return;
+            }
         }
+        sleep(Duration::from_secs(3)).await;
     }
 }
 
@@ -181,10 +194,16 @@ impl Live {
             }
         }
         self.row.view.capabilities = caps.into_iter().map(str::to_owned).collect();
-        let levels = self.agent.as_ref().and_then(Agent::session_levels).unwrap_or_else(|| core.levels(
-            self.kind(),
-            self.row.view.settings.model.as_deref().unwrap_or_default(),
-        ));
+        let levels = self
+            .agent
+            .as_ref()
+            .and_then(Agent::session_levels)
+            .unwrap_or_else(|| {
+                core.levels(
+                    self.kind(),
+                    self.row.view.settings.model.as_deref().unwrap_or_default(),
+                )
+            });
         self.row.view.settings.reasoning = levels;
         self.row.view.settings.confirmed = writable;
         core.patch(&self.row);
@@ -260,7 +279,12 @@ impl Live {
             && self.queue.is_empty()
             && now.saturating_duration_since(self.last) >= Duration::from_secs(900)
     }
-    fn listen(&mut self, core: &Arc<Core>, slot: &Arc<Slot>, mut rx: crate::process::Notifications) {
+    fn listen(
+        &mut self,
+        core: &Arc<Core>,
+        slot: &Arc<Slot>,
+        mut rx: crate::process::Notifications,
+    ) {
         use crate::process::Incoming;
         self.generation += 1;
         let gen_id = self.generation;
@@ -286,7 +310,9 @@ impl Live {
                     None => s.tick(&core).await,
                     Some(Some(Incoming::Notification(msg))) => s.event(&core, msg).await,
                     Some(Some(Incoming::Idle(revision, idle))) => {
-                        if revision != s.stream.revision { continue; }
+                        if revision != s.stream.revision {
+                            continue;
+                        }
                         match idle {
                             Ok(true) => match s.stream.settling.take() {
                                 Some(error) => s.finish(&core, &error).await,
@@ -325,10 +351,12 @@ impl Live {
         let timeout = if kind == "cursor" { 50 } else { 10 };
         let init = async {
             ensure!(cwd.is_dir(), "原工作目录不可用");
-            tokio::time::timeout(Duration::from_secs(timeout),Agent::start(&kind,&cwd)).await?
+            tokio::time::timeout(Duration::from_secs(timeout), Agent::start(&kind, &cwd)).await?
         };
-        let (started,history)=tokio::join!(init,Self::refresh(core,id));
-        if let Err(e)=history { eprintln!("读取 {id} 的原生记录失败: {e}"); }
+        let (started, history) = tokio::join!(init, Self::refresh(core, id));
+        if let Err(e) = history {
+            eprintln!("读取 {id} 的原生记录失败: {e}");
+        }
         let result = tokio::time::timeout(Duration::from_secs(timeout), async {
             let (mut a, events) = started?;
             a.open(&cwd, Some(&native)).await?;
@@ -340,8 +368,11 @@ impl Live {
         .and_then(|x| x);
         // Use refresh's lock order. A connection timeout must not detach an SQLite write.
         let _importing = slot.importing.lock().await;
-        let mut s=slot.lock().await;
-        ensure!(s.generation==generation && s.row.native==native,"会话已变化");
+        let mut s = slot.lock().await;
+        ensure!(
+            s.generation == generation && s.row.native == native,
+            "会话已变化"
+        );
         match result {
             Ok((a, events, entries)) => {
                 if !entries.is_empty() {
@@ -409,16 +440,22 @@ impl Live {
             .to_string();
         let plan = args[..args.len() - 1].iter().any(|v| v == "--plan");
         ensure!(core.has_model(&kind, &model), "请选择可用模型");
-        let r = Submission::new(request, message.clone(), images.into_iter().map(|(_, p)| p).collect())?;
+        let r = Submission::new(
+            request,
+            message.clone(),
+            images.into_iter().map(|(_, p)| p).collect(),
+        )?;
         let (mut a, events) = core.startup(&kind, &cwd).await?;
         a.open(&cwd, None).await?;
         if a.settings.model.as_deref() != Some(model.as_str()) {
             a.set("set_model", &model).await?;
         }
-        if let Some(level) = thinking.as_deref() && a.settings.thinking.as_deref()!=Some(level) {
+        if let Some(level) = thinking.as_deref()
+            && a.settings.thinking.as_deref() != Some(level)
+        {
             a.set("set_thinking", level).await?;
         }
-        if plan && a.settings.permission.as_deref()!=Some("plan") {
+        if plan && a.settings.permission.as_deref() != Some("plan") {
             a.set("set_permission_mode", "plan").await?;
         }
         let mut row = Record::from_history(
@@ -447,23 +484,31 @@ impl Live {
         let agent = self.agent.as_mut().ok_or_else(|| anyhow!("连接不可用"))?;
         let images = match agent.prompt(message, &r.images, id, &self.stop).await {
             Ok(images) => images,
-            Err(e) => return Err(match AgentError::of(&e) {
-                Some(AgentError::Timeout | AgentError::Disconnected | AgentError::Unconfirmed) => {
-                    self.fail(core, &e).await;
-                    AgentError::Unconfirmed.into()
-                }
-                Some(AgentError::Occupied) => {
-                    self.fail(core, &e).await;
-                    e
-                }
-                _ => e,
-            }),
+            Err(e) => {
+                return Err(match AgentError::of(&e) {
+                    Some(
+                        AgentError::Timeout | AgentError::Disconnected | AgentError::Unconfirmed,
+                    ) => {
+                        self.fail(core, &e).await;
+                        AgentError::Unconfirmed.into()
+                    }
+                    Some(AgentError::Occupied) => {
+                        self.fail(core, &e).await;
+                        e
+                    }
+                    _ => e,
+                });
+            }
         };
         self.last = Instant::now();
         self.turn = id.to_string();
         self.stream.started = Instant::now();
         let handled = agent.turn.is_empty();
-        self.stream.turn_id = if handled { id.into() } else { agent.turn.clone() };
+        self.stream.turn_id = if handled {
+            id.into()
+        } else {
+            agent.turn.clone()
+        };
         self.sent.insert(id.to_string());
         self.stopped = false;
         self.recent.push_back(id.to_owned());
@@ -476,7 +521,9 @@ impl Live {
         self.row.view.actions.clear();
         self.row.view.updated_at = now() as i64;
         self.publish(core);
-        if !handled { self.claim(core, r).await?; }
+        if !handled {
+            self.claim(core, r).await?;
+        }
         let opener = json!({"kind":"user","id":id,"text":message,"turn":{"id":self.stream.turn_id,"status":"running"}});
         self.stream.opener = Some(opener.clone());
         let mut rows = vec![opener];
@@ -484,7 +531,11 @@ impl Live {
             "kind":"image","id":format!("{id}:image:{i}"),"text":"","image":image,"turn":{"id":self.stream.turn_id}
         })));
         self.record_batch(core, rows, Some(id)).await?;
-        if handled { Box::pin(self.finish(core, "")).await } else { self.save(core).await }
+        if handled {
+            Box::pin(self.finish(core, "")).await
+        } else {
+            self.save(core).await
+        }
     }
     pub async fn dispatch(
         core: &Arc<Core>,
@@ -497,9 +548,9 @@ impl Live {
             return Ok(json!({"ok":true,"type":"check"}));
         }
         let slot = core.slot(&id.0)?;
-        if matches!(action,Action::Send{..} | Action::Resend{..}) {
-            let _connected=slot.connecting.lock().await;
-            Self::refresh(core,&id.0).await?;
+        if matches!(action, Action::Send { .. } | Action::Resend { .. }) {
+            let _connected = slot.connecting.lock().await;
+            Self::refresh(core, &id.0).await?;
         }
         let mut s = match action {
             Action::Interrupt { .. } => slot.interrupt().await,
@@ -513,7 +564,9 @@ impl Live {
         let op = match action {
             Action::Send { .. } | Action::Resend { .. } => {
                 let (text, images) = match action {
-                    Action::Send { text, images } => (text, images.into_iter().map(|(_, p)| p).collect()),
+                    Action::Send { text, images } => {
+                        (text, images.into_iter().map(|(_, p)| p).collect())
+                    }
                     Action::Resend { source } => core.db.prompt(&id.0, source).await?,
                     _ => unreachable!(),
                 };
@@ -533,7 +586,10 @@ impl Live {
             }
             Action::Interrupt { .. } => {
                 s.stopped = true;
-                let agent = s.agent.as_ref().ok_or_else(|| anyhow!("没有正在执行的任务"))?;
+                let agent = s
+                    .agent
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("没有正在执行的任务"))?;
                 agent.interrupt().await?;
                 for pending in s.ask.iter().chain(&s.waiting) {
                     pending.cancel_permission(agent).await?;

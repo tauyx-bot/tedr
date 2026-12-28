@@ -154,7 +154,9 @@ impl Desk {
     }
 
     pub(super) fn start_home(&mut self, cx: &mut Context<Self>) {
-        if !self.can_chat(){return;}
+        if !self.can_chat() {
+            return;
+        }
         let Some(key) = self.composer_key() else {
             return;
         };
@@ -216,11 +218,15 @@ impl Desk {
         let mut message = text.clone();
         if let Some(files) = self.controls.files.get(&key) {
             for file in files {
-                if !message.is_empty() { message.push('\n'); }
+                if !message.is_empty() {
+                    message.push('\n');
+                }
                 message.push_str(&file.name());
             }
         }
-        let Some(local_id) = self.chat.as_mut().and_then(|chat| chat.engage(message)) else { return };
+        let Some(local_id) = self.chat.as_mut().and_then(|chat| chat.engage(message)) else {
+            return;
+        };
         self.controls.menu = None;
         self.controls.pending.insert(key.clone());
         self.controls.notices.remove(&key);
@@ -238,7 +244,11 @@ impl Desk {
                     }
                     field.update(cx, |f, cx| {
                         if !f.is_composing() {
-                            let draft = if f.text().is_empty() { text.clone() } else { format!("{text}\n{}", f.text()) };
+                            let draft = if f.text().is_empty() {
+                                text.clone()
+                            } else {
+                                format!("{text}\n{}", f.text())
+                            };
                             f.rewrite(&draft, draft.len()..draft.len(), cx);
                         }
                     });
@@ -246,8 +256,14 @@ impl Desk {
                 match reply {
                     Reply::Started(id) => {
                         if let Some(store) = &desk.store {
-                            store.save(&key.0, &key.1, if owns { "" } else { field.read(cx).text() });
-                            if owns { store.save(&key.0, &id, field.read(cx).text()); }
+                            store.save(
+                                &key.0,
+                                &key.1,
+                                if owns { "" } else { field.read(cx).text() },
+                            );
+                            if owns {
+                                store.save(&key.0, &id, field.read(cx).text());
+                            }
                         }
                         desk.controls.files.remove(&key);
                         desk.controls.notices.remove(&key);

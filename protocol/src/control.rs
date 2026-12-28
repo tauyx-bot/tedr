@@ -16,10 +16,21 @@ pub struct Request {
     rename_all_fields = "camelCase"
 )]
 pub enum Action {
-    Outline { query: String, after: i64 },
-    Warm { provider: String, cwd: String },
-    Locate { anchor: String, direction: i8 },
-    Manage{operation:Management},
+    Outline {
+        query: String,
+        after: i64,
+    },
+    Warm {
+        provider: String,
+        cwd: String,
+    },
+    Locate {
+        anchor: String,
+        direction: i8,
+    },
+    Manage {
+        operation: Management,
+    },
     Check,
     Setting {
         op: String,
@@ -64,7 +75,9 @@ pub enum Action {
         images: Vec<(PathBuf, String)>,
         text: String,
     },
-    Resend { source: String },
+    Resend {
+        source: String,
+    },
     Interrupt {
         #[serde(default)]
         confirm_unknown: bool,
@@ -76,7 +89,7 @@ pub enum Action {
 
 #[derive(Debug, PartialEq)]
 pub enum Reply {
-    Outline(Vec<(i64,String,String)>, bool),
+    Outline(Vec<(i64, String, String)>, bool),
     Located(Vec<timeline::Entry>, bool, bool),
     Managed(Managed),
     Project(String),
@@ -97,11 +110,24 @@ pub enum Reply {
     rename_all_fields = "camelCase"
 )]
 pub enum Response {
-    Outline { hits: Vec<(i64,String,String)>, more: bool },
-    Located { entries: Vec<timeline::Entry>, older: bool, newer: bool },
-    Managed{result:Managed},
-    Project { path: String },
-    Directories { paths: Vec<String> },
+    Outline {
+        hits: Vec<(i64, String, String)>,
+        more: bool,
+    },
+    Located {
+        entries: Vec<timeline::Entry>,
+        older: bool,
+        newer: bool,
+    },
+    Managed {
+        result: Managed,
+    },
+    Project {
+        path: String,
+    },
+    Directories {
+        paths: Vec<String>,
+    },
     Choose,
     Answer,
     Queue,
@@ -109,10 +135,16 @@ pub enum Response {
     Setting,
     Models,
     Warm,
-    Run { session_id: SessionId },
-    Send { delivery: DeliveryState },
+    Run {
+        session_id: SessionId,
+    },
+    Send {
+        delivery: DeliveryState,
+    },
     Interrupt,
-    Put { path: String },
+    Put {
+        path: String,
+    },
 }
 fn decode(v: &Value) -> Reply {
     match v["ok"].as_bool() {
@@ -126,9 +158,13 @@ fn decode(v: &Value) -> Reply {
         None => return Reply::Unconfirmed,
     }
     match serde_json::from_value(v.clone()) {
-        Ok(Response::Outline{hits,more})=>Reply::Outline(hits,more),
-        Ok(Response::Located{entries,older,newer})=>Reply::Located(entries,older,newer),
-        Ok(Response::Managed{result})=>Reply::Managed(result),
+        Ok(Response::Outline { hits, more }) => Reply::Outline(hits, more),
+        Ok(Response::Located {
+            entries,
+            older,
+            newer,
+        }) => Reply::Located(entries, older, newer),
+        Ok(Response::Managed { result }) => Reply::Managed(result),
         Ok(Response::Project { path }) => Reply::Project(path),
         Ok(Response::Directories { paths }) => Reply::Directories(paths),
         Ok(Response::Run { session_id }) => Reply::Started(session_id.0),
@@ -197,14 +233,18 @@ async fn upload(machine: &str, path: &std::path::Path, epoch: u64) -> io::Result
 
 pub type PendingReply = oneshot::Receiver<Reply>;
 pub fn submit(machine: &str, session: Option<&str>, action: Action) -> PendingReply {
-    submit_identified(machine,session,action).1
+    submit_identified(machine, session, action).1
 }
-pub fn submit_identified(machine:&str,session:Option<&str>,action:Action)->(String,PendingReply){
-    let id=uuid::Uuid::new_v4().to_string();
-    let request_id=Some(RequestId(id.clone()));
+pub fn submit_identified(
+    machine: &str,
+    session: Option<&str>,
+    action: Action,
+) -> (String, PendingReply) {
+    let id = uuid::Uuid::new_v4().to_string();
+    let request_id = Some(RequestId(id.clone()));
     let (tx, rx) = oneshot::channel();
     let Some(worker) = WORKER.get() else {
-        return (id,rx);
+        return (id, rx);
     };
     let epoch = EPOCH.load(Ordering::Acquire);
     let machine = machine.to_owned();
@@ -227,7 +267,7 @@ pub fn submit_identified(machine:&str,session:Option<&str>,action:Action)->(Stri
         };
         let _ = tx.send(result.unwrap_or(Reply::Unconfirmed));
     });
-    (id,rx)
+    (id, rx)
 }
 #[test]
 fn uncertain_delivery_is_not_a_failure_or_an_ack() {

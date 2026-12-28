@@ -4,8 +4,13 @@ use super::{V, events::Event, text};
 
 pub(crate) fn assistant_error(message: &V) -> Option<String> {
     (message["stopReason"] == "error").then(|| {
-        message["errorMessage"].as_str().filter(|s| !s.is_empty())
-            .unwrap_or("Pi 请求失败").chars().take(512).collect()
+        message["errorMessage"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Pi 请求失败")
+            .chars()
+            .take(512)
+            .collect()
     })
 }
 
