@@ -5,7 +5,6 @@ use super::*;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Journal {
-    helpers: crate::providers::orca_codex_helpers::Helpers,
     opener: Option<V>,
     compacted: bool,
     completed: std::collections::HashSet<String>,
@@ -138,10 +137,12 @@ fn millis(value: &V) -> Option<u64> {
 }
 impl Reader {
     fn helper_rows(&mut self, rows: Vec<tedr_protocol::timeline::Entry>) {
-        if !self.mark.native_turn || self.mark.own { return; }
         for mut row in rows {
-            row.turn.id.clone_from(&self.mark.turn);
-            row.id = tedr_protocol::timeline::tool_row_id(&self.mark.turn,&row.id);
+            if row.turn.id.is_empty() {
+                if !self.mark.native_turn { continue; }
+                row.turn.id.clone_from(&self.mark.turn);
+            }
+            row.id = tedr_protocol::timeline::tool_row_id(&row.turn.id,&row.id);
             let mut value = json!(row);
             value["origin"] = json!("native");
             if let Some(saved) = self.rows.iter_mut().rev().find(|e|e["id"] == row.id) {
@@ -158,6 +159,7 @@ impl Reader {
         if source == "session_meta" {
             self.mark.paginated = p["history_mode"] == "paginated";
             self.mark.segment = text(&p["id"]).into();
+            self.mark.helpers = Default::default();
             self.mark.native_turn = false;
             self.mark.turn.clear();
             self.mark.own = false;
@@ -249,6 +251,7 @@ impl Reader {
             }
             self.mark.native_turn = false;
             self.mark.started = None;
+            self.mark.own = false;
             self.mark.journal = Journal::default();
             return;
         }
@@ -281,7 +284,7 @@ impl Reader {
             );
         }
         if typed && matches!(text(&it["type"]), "CollabAgentToolCall" | "collabAgentToolCall") {
-            let rows = self.mark.journal.helpers.call(it, started);
+            let rows = self.mark.helpers.call(it, started, &self.mark.turn);
             self.helper_rows(rows);
             return;
         }
@@ -322,7 +325,7 @@ impl Reader {
                 .map(str::to_owned)
                 .unwrap_or_else(|| content(&it["content"]));
             let (body, names) = if role == "user" {
-                if let Some(rows) = self.mark.journal.helpers.notification(&raw) {
+                if let Some(rows) = self.mark.helpers.notification(&raw) {
                     self.helper_rows(rows);
                     return;
                 }
@@ -334,7 +337,7 @@ impl Reader {
             let origin = if typed { "typed" } else { source };
             let native_id = it["id"].as_str().filter(|s| !s.is_empty());
             let item_id = native_id.unwrap_or(&id);
-            let client = it["client_id"].as_str().or(it["clientId"].as_str());
+            let client = it["clientUserMessageId"].as_str().or(it["client_id"].as_str()).or(it["clientId"].as_str());
             let row_id = client.unwrap_or(&id);
             let phase = it["phase"].as_str().or(p["phase"].as_str());
             if !self.mark.native_turn
@@ -435,6 +438,11 @@ impl Reader {
                         format!("{name} · 附件不可用"),
                     );
                 }
+            } else if self.mark.own && self.mark.native_turn && typed && !started
+                && let (Some(submission),Some(item)) = (self.mark.linked.get(&self.mark.turn),native_id)
+                && !body.trim().is_empty() {
+                self.rows.push(json!({"id":format!("{submission}:assistant:{item}"),"kind":role,
+                    "turn":{"id":self.mark.turn},"text":body,"origin":"native","linked":true}));
             } else {
                 self.say(id.clone(), role, body);
             }

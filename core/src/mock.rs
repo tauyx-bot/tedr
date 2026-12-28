@@ -10,6 +10,7 @@ pub fn run() -> Result<()> {
     let mut native = uuid::Uuid::new_v4().to_string();
     let mut effort = "medium".to_string();
     let mut extension = None;
+    let mut permission = None;
     for line in io::stdin().lock().lines() {
         let r: V = serde_json::from_str(&line?)?;
         let p = &r["params"];
@@ -58,6 +59,10 @@ pub fn run() -> Result<()> {
             "cursor/list_available_models" => {
                 reply(json!({"models":[{"value":"fixture","name":"Fixture Cursor"},{"value":"reasoner","name":"Cursor Reasoner","configOptions":[{"category":"thought_level","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}]}))
             }
+            "session/set_config_option" => {
+                let model = if p["configId"] == "model" && p["value"] == "reasoner" { "reasoner" } else { "fixture" };
+                reply(json!({"configOptions":[{"id":"model","category":"model","currentValue":model}]}));
+            }
             "set_thinking_level" => {
                 effort = text(&r["level"]).into();
                 reply(json!({}));
@@ -94,7 +99,7 @@ pub fn run() -> Result<()> {
                     }
                     event("session/update",json!({"sessionId":"foreign","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"foreign"}}}));
                 }
-                reply(json!({"sessionId":native,"models":{"currentModelId":"fixture"}}));
+                reply(json!({"sessionId":native,"models":{"currentModelId":"fixture"},"configOptions":[{"id":"model","category":"model","currentValue":"fixture"}]}));
             }
             "turn/start" | "prompt" | "session/prompt" => {
                 let msg = r["message"]
@@ -102,6 +107,14 @@ pub fn run() -> Result<()> {
                     .or(p["input"][0]["text"].as_str())
                     .unwrap_or(text(&p["prompt"][0]["text"]));
                 let codex = method == "turn/start";
+                if method == "session/prompt" && msg == "ask-permission" {
+                    permission = Some(id.clone());
+                    emit(json!({"jsonrpc":"2.0","id":911,"method":"session/request_permission","params":{
+                        "sessionId":native,"toolCall":{"toolCallId":"shell","title":"list"},
+                        "options":[{"optionId":"no","kind":"reject_once","name":"拒绝"}]
+                    }}));
+                    continue;
+                }
                 if msg == "hold-first-send" {
                     let gate = std::path::PathBuf::from(std::env::var_os("TEDR_RUST_HOME").unwrap()).join("release-first-send");
                     let start = std::time::Instant::now();
@@ -113,10 +126,17 @@ pub fn run() -> Result<()> {
                     emit(json!({"id":id,"error":{"message":"rejected"}}));
                     continue;
                 }
+                if pi && msg == "pi-handled" {
+                    reply(json!({"disposition":"handled"}));
+                    continue;
+                }
                 if codex {
                     reply(json!({"turn":{"id":uuid::Uuid::new_v4().to_string()}}));
                 } else if pi {
                     reply(json!({}));
+                    if msg == "桌面继续" {
+                        emit(json!({"type":"message_start","message":{"role":"user","timestamp":9001}}));
+                    }
                 }
                 if pi && matches!(msg,"pi-note"|"pi-resume") {
                     extension=Some(msg=="pi-resume");
@@ -374,6 +394,17 @@ pub fn run() -> Result<()> {
             "turn/interrupt" => {
                 reply(json!({}));
                 event("turn/completed", json!({"turn":{"status":"interrupted"}}));
+            }
+            "session/cancel" if permission.is_some() => {}
+            "" if id == 911 => {
+                let outcome = &r["result"]["outcome"];
+                let reason = if outcome == &json!({"outcome":"cancelled"}) {
+                    "cancelled"
+                } else {
+                    anyhow::ensure!(outcome == &json!({"outcome":"selected","optionId":"no"}));
+                    "end_turn"
+                };
+                emit(json!({"jsonrpc":"2.0","id":permission.take(),"result":{"stopReason":reason}}));
             }
             "" if id == 910 => {}
             "" if r.get("error").is_some() => {

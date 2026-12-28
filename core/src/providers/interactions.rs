@@ -1,4 +1,6 @@
 use super::*;
+use agent_client_protocol::v1::schema as acp;
+use serde::Deserialize;
 use anyhow::anyhow;
 use uuid::Uuid;
 fn strings(v: &V) -> Vec<String> {
@@ -29,6 +31,15 @@ pub(crate) struct Interaction {
     pub actions: Vec<(String, String)>,
 }
 impl Interaction {
+    pub async fn refuse(agent: &Agent, v: &V, why: &str) -> Result<String> {
+        let reply = if v["type"] == "extension_ui_request" {
+            json!({"type":"extension_ui_response","id":v["id"],"cancelled":true})
+        } else {
+            json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"not supported by tedr"}})
+        };
+        agent.pipe.write(reply).await?;
+        Ok(format!("未处理 Agent 的请求 {}：{why}", text(&v["method"])))
+    }
     pub fn parse(m: &str, id: &V, p: &V) -> Result<Option<Self>> {
         let mut questionnaire = None;
         let mut approval = None;
@@ -52,7 +63,12 @@ impl Interaction {
         .collect::<Vec<_>>()
         .join("\n");
         match m{
-            "session/request_permission"=>for o in items(&p["options"]){options.push((text(&o["optionId"]).into(),text(&o["name"]).into()));},
+            "session/request_permission" => {
+                for option in Vec::<acp::PermissionOption>::deserialize(&p["options"])? {
+                    ensure!(!option.option_id.0.is_empty() && !option.name.trim().is_empty(), "权限选项无效");
+                    options.push((option.option_id.to_string(), option.name));
+                }
+            }
             "extension_ui_request"=>match text(&p["method"]){
                 "input"|"editor"=>questions.push(json!({"id":"value","question":title,"multiSelect":false,"options":[],"allowOther":true,"multiline":p["method"]=="editor"})),
                 "select"=>for name in strings(&p["options"]){options.push((name.clone(),name));},
@@ -116,6 +132,13 @@ impl Interaction {
             choices: options,
         }))
     }
+    pub async fn cancel_permission(&self, agent: &Agent) -> Result<()> {
+        if self.method == "session/request_permission" {
+            let result = acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Cancelled);
+            agent.pipe.write(json!({"jsonrpc":"2.0","id":self.id,"result":result})).await?;
+        }
+        Ok(())
+    }
     pub async fn respond(
         &self,
         agent: &Agent,
@@ -163,7 +186,9 @@ impl Interaction {
                 json!({"outcome":{"outcome":if choice=="accept"{"accepted"}else{"cancelled"}}})
             }
             "session/request_permission" => {
-                json!({"outcome":{"outcome":"selected","optionId":choice}})
+                json!(acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Selected(
+                    acp::SelectedPermissionOutcome::new(choice.to_owned()),
+                )))
             }
             "cursor/ask_question" => {
                 let mut rows = vec![];

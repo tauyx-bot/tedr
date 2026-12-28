@@ -1,7 +1,7 @@
 //! Rust adaptation of Orca bab3c9a4 native-chat-turn-grouping and native-chat-turn-fold.
 //! Copyright (c) 2026 Lovecast Inc., MIT. See core/UPSTREAM.md.
 use super::*;
-use tedr_protocol::timeline::{TurnStatus, visible_replies};
+use tedr_protocol::timeline::project_turns;
 
 impl Transcript {
     pub fn process(&mut self, key: &str) {
@@ -19,64 +19,17 @@ impl Transcript {
     pub(super) fn project_from(&mut self, (first_message, first_row): (usize, usize)) {
         self.generation = self.generation.wrapping_add(1);
         let mut rows = Vec::new();
-        let mut start = first_message;
         let mut active = HashSet::new();
         let mut headers = HashSet::new();
-        while start < self.messages.len() {
-            self.tail = (start, first_row + rows.len());
-            let head = &self.messages[start].entry;
-            let mut end = start + 1;
-            let mut native = head.turn.id.as_str();
-            while end < self.messages.len() {
-                let next = &self.messages[end].entry;
-                if (next.kind == "user" && (native.is_empty() || next.turn.id.is_empty()))
-                    || (!next.turn.id.is_empty() && !native.is_empty() && next.turn.id != native)
-                {
-                    break;
-                }
-                if native.is_empty() {
-                    native = &next.turn.id;
-                }
-                end += 1;
-            }
-            let mut prompt = (head.kind == "user").then_some(start);
-            let mut first = start + usize::from(prompt.is_some());
-            while first < end
-                && !self.messages[first].entry.output_image()
-                && matches!(
-                    self.messages[first].entry.kind.as_str(),
-                    "image" | "attachment"
-                )
-            {
-                self.push(&mut rows, first, false, false, None, None);
-                first += 1;
-            }
-            if prompt.is_some() && !(first > start + 1 && head.text == "（图片）") {
-                self.push(&mut rows, start, false, false, None, None);
-            }
-            if first == end {
-                start = end;
-                continue;
-            }
-            let entry = |i: usize| &self.messages[i].entry;
-            let status = (start..end).rev().find_map(|i| entry(i).turn.status);
-            let running = matches!(status, Some(TurnStatus::Running | TurnStatus::Waiting));
-            let replies = visible_replies((start..end).map(entry));
-            let last_answer = replies.iter().max().map(|i| start + i);
-            let answer = last_answer.map(|last| {
-                let mut i = last;
-                while i > first && replies.contains(&(i - 1 - start)) {
-                    i -= 1;
-                }
-                i
-            });
-            let boundary = answer.unwrap_or(end);
-            let foldable = |i: usize| {
-                let e = entry(i);
-                e.process_activity() || (e.kind == "assistant" && !replies.contains(&(i - start)))
-            };
-            let process = (first..end).find(|&i| foldable(i));
-            let key = format!("turn:{}", if native.is_empty() { &head.id } else { native });
+        let entry = |i: usize| &self.messages[i].entry;
+        self.tail = (0,0);
+        for turn in project_turns(first_message, self.messages.len(), entry) {
+            let start = turn.start;
+            self.tail = if turn.continued { (0,0) } else { (start, first_row + rows.len()) };
+            let (end, running, process) = (turn.end, turn.running, turn.process);
+            let key = turn.key.clone();
+            let boundary = turn.answer.map_or(end, |(first, _)| first);
+            let mut prompt = turn.prompt;
             let mut open = false;
             if process.is_some() {
                 headers.insert(key.clone());
@@ -89,10 +42,10 @@ impl Transcript {
                 }
                 open = active.contains(&key) || self.groups.contains(&key);
             }
-            let mut i = first;
+            let mut i = start;
             let mut header = None;
             while i < end {
-                if entry(i).status.as_deref() == Some("removed") {
+                if entry(i).removed() {
                     i += 1;
                     continue;
                 }
@@ -104,7 +57,9 @@ impl Transcript {
                         && !entry(i).output_image()
                         && matches!(entry(i).kind.as_str(), "image" | "attachment")
                     {
-                        self.push(&mut rows, i, false, false, None, None);
+                        if !entry(i).removed() {
+                            self.push(&mut rows, i, false, false, None, None);
+                        }
                         i += 1;
                     }
                     if i == user + 1 || entry(user).text != "（图片）" {
@@ -113,14 +68,7 @@ impl Transcript {
                     continue;
                 }
                 if process == Some(i) {
-                    let title = if running {
-                        "正在处理…".into()
-                    } else {
-                        (start..end)
-                            .rev()
-                            .find(|&n| entry(n).turn.duration_ms.is_some())
-                            .map_or_else(|| "查看过程".into(), |n| entry(n).turn.label())
-                    };
+                    let title = turn.title.clone();
                     header = Some(rows.len());
                     rows.push(self.header(i, &key, "process", title, open, !running));
                 }
@@ -135,7 +83,7 @@ impl Transcript {
                 {
                     Self::close_row(&mut rows, h);
                 }
-                if foldable(i) {
+                if turn.folds(i, entry(i)) {
                     if !open {
                         i += 1;
                         continue;
@@ -143,7 +91,7 @@ impl Transcript {
                     if entry(i).tool_activity() {
                         let begin = i;
                         let mut class = None;
-                        while i < end && entry(i).tool_activity() {
+                        while i < end && !entry(i).removed() && entry(i).tool_activity() {
                             if entry(i).kind == "tool" {
                                 let next = entry(i).tool_class();
                                 if class.is_some_and(|c| c != next) {
@@ -158,7 +106,7 @@ impl Transcript {
                     }
                     self.push(&mut rows, i, true, !running, None, None);
                 } else {
-                    let range = answer.filter(|_| last_answer == Some(i)).map(|a| (a, i));
+                    let range = turn.answer.filter(|&(_, last)| last == i);
                     self.push(&mut rows, i, false, false, range, prompt);
                 }
                 i += 1;
@@ -171,26 +119,11 @@ impl Transcript {
             {
                 Self::close_row(&mut rows, h);
             }
-            if answer.is_none() && status == Some(TurnStatus::Completed) && process.is_some() {
-                let mut r = self.header(first, &key, "notice", "已完成".into(), false, true);
-                r.body = "已完成".into();
-                rows.push(r);
-            }
-            if matches!(
-                status,
-                Some(TurnStatus::Interrupted | TurnStatus::Failed | TurnStatus::Unconfirmed)
-            ) && !(first..end).any(|i| entry(i).kind == "error")
-            {
-                let label = match status {
-                    Some(TurnStatus::Interrupted) => "已中断",
-                    Some(TurnStatus::Unconfirmed) => "执行结果未确认",
-                    _ => "任务未完成",
-                };
-                let mut r = self.header(first, &key, "notice", label.into(), false, true);
+            if let Some(label) = turn.notice {
+                let mut r = self.header(start, &key, "notice", label.into(), false, true);
                 r.body = label.into();
                 rows.push(r);
             }
-            start = end;
         }
         if first_message == 0 {
             self.groups.retain(|id| !id.starts_with("turn:") || headers.contains(id));
@@ -226,7 +159,6 @@ impl Transcript {
             nested: kind == "tools",
             divider: false,
             failed: false,
-            completed,
             time: "".into(),
             answer: None,
             prompt: None,

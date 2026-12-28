@@ -1,9 +1,101 @@
 //! Adapted from Orca bab3c9a4 native-chat-turn-fold.ts (Lovecast Inc., MIT).
-use super::{Entry, MessagePhase};
+use super::{Entry, MessagePhase, TurnStatus};
 use std::collections::HashSet;
 
+/// Transient indices into the caller's timeline. No message content is copied.
+#[derive(Clone)]
+pub struct Fold {
+    pub key: String,
+    pub end: usize,
+    pub running: bool,
+    pub process: Option<usize>,
+    pub title: String,
+    pub answer: Option<(usize, usize)>,
+    pub notice: Option<&'static str>,
+    replies: std::sync::Arc<HashSet<usize>>,
+    pub start: usize,
+    pub prompt: Option<usize>,
+    pub continued: bool,
+}
+
+impl Fold {
+    pub fn folds(&self, i: usize, e: &Entry) -> bool {
+        e.process_activity() || (e.kind == "assistant" && !self.replies.contains(&i))
+    }
+}
+
+/// Orca nativeChatRowTurnKeys/nativeChatTurnBarRows: compute ownership before
+/// folding; do not reorder journal rows when earlier turns resume.
+pub fn project_turns<'a>(start: usize, len: usize, entry: impl Fn(usize) -> &'a Entry) -> Vec<Fold> {
+    use TurnStatus::*;
+    let mut groups = std::collections::HashMap::<&str, Vec<usize>>::new();
+    let mut spans = Vec::new();
+    let mut i = start;
+    while i < len {
+        if entry(i).removed() { i += 1; continue; }
+        let first = i;
+        let mut native = entry(i).turn.id.as_str();
+        i += 1;
+        while i < len {
+            let e = entry(i);
+            if !e.removed() {
+                if (e.kind == "user" && (native.is_empty() || e.turn.id.is_empty()))
+                    || (!native.is_empty() && !e.turn.id.is_empty() && native != e.turn.id) { break; }
+                if native.is_empty() { native = &e.turn.id; }
+            }
+            i += 1;
+        }
+        let key = if native.is_empty() { &entry(first).id } else { native };
+        groups.entry(key).or_default().extend((first..i).filter(|&n| !entry(n).removed()));
+        spans.push((first,i,key));
+    }
+    let mut folds = std::collections::HashMap::new();
+    for (key, indices) in groups {
+        let rows = || indices.iter().copied();
+        let status = rows().rev().find_map(|i| entry(i).turn.status);
+        let running = matches!(status, Some(Running | Waiting));
+        let replies = visible_replies(rows().map(&entry)).into_iter().map(|i|indices[i]).collect::<HashSet<_>>();
+        let answer = replies.iter().max().map(|&last| {
+            let first = (indices[0]..last).rev().take_while(|&i| entry(i).removed() || replies.contains(&i))
+                .filter(|i| replies.contains(i)).last().unwrap_or(last);
+            (first,last)
+        });
+        let process = rows().find(|&i| entry(i).process_activity() || (entry(i).kind=="assistant" && !replies.contains(&i)));
+        let title = if running { "正在处理…".into() } else {
+            rows().rev().map(&entry).find(|e| e.turn.duration_ms.is_some()).map_or_else(|| "查看过程".into(), |e| e.turn.label())
+        };
+        let notice = match status {
+            Some(Completed) if answer.is_none() && process.is_some() => Some("已完成"),
+            Some(Interrupted | Failed | Unconfirmed) if rows().any(|i| entry(i).kind == "error") => None,
+            Some(Interrupted) => Some("已中断"),
+            Some(Unconfirmed) => Some("执行结果未确认"),
+            Some(Failed) => Some("任务未完成"),
+            _ => None,
+        };
+        folds.insert(key,(indices, Fold {key:format!("turn:{key}"),start:0,end:0,process,running,title,answer,notice,replies:replies.into(),prompt:None,continued:false}));
+    }
+    spans.into_iter().map(|(start,end,key)| {
+        let (indices, fold) = folds.get_mut(key).unwrap();
+        let mut span = fold.clone();
+        span.start=start;
+        span.end=end;
+        span.continued=indices[0]!=start;
+        if let Some(i) = (start..end).rev().find(|&i| entry(i).kind=="user" && !entry(i).removed()) { fold.prompt=Some(i); }
+        if indices.last().is_some_and(|&i|i>=end) {span.notice=None;}
+        span
+    }).collect()
+}
+
+pub fn reply_text<'a>(entries: impl Iterator<Item = &'a Entry>) -> String {
+    entries
+        .filter(|e| !e.removed() && e.kind == "assistant")
+        .map(|e| e.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// Indices within one host-attributed turn. Reasoning splits prose but is not work.
-pub fn visible_replies<'a>(entries: impl Iterator<Item = &'a Entry>) -> HashSet<usize> {
+fn visible_replies<'a>(entries: impl Iterator<Item = &'a Entry>) -> HashSet<usize> {
     let mut visible = HashSet::new();
     let mut latest = None;
     let mut previous_words = None;
@@ -13,6 +105,9 @@ pub fn visible_replies<'a>(entries: impl Iterator<Item = &'a Entry>) -> HashSet<
     let mut steer_reply = false;
     let mut split = Vec::new();
     for (i, e) in entries.enumerate() {
+        if e.removed() {
+            continue;
+        }
         match e.kind.as_str() {
             "thinking" => {
                 thought = true;
@@ -59,6 +154,17 @@ pub fn visible_replies<'a>(entries: impl Iterator<Item = &'a Entry>) -> HashSet<
         }
     }
     visible
+}
+
+#[test]
+fn revoked_reply_cannot_hide_a_valid_answer() {
+    let mut rows = ["assistant", "tool", "assistant"].map(|kind| Entry {
+        kind: kind.into(),
+        text: "words".into(),
+        ..Default::default()
+    });
+    rows[2].status = Some("removed".into());
+    assert_eq!(visible_replies(rows.iter()), HashSet::from([0]));
 }
 
 #[test]

@@ -99,28 +99,15 @@ impl Replay {
                     "tool_call" | "tool_call_update" | "plan" | "plan_update" | "plan_removed"
                 )
             {
-                let event = cursor::event(
-                    &json!({"method":"session/update","params":p}),
-                    &self.session,
-                    "",
-                );
-                let changes = match event {
+                let changes = match cursor::update(&p) {
                     events::Event::Tool(entries) => entries,
-                    events::Event::Steps { item, blocks } => vec![Entry {
-                        id: format!("plan:{item}"),
-                        kind: "plan".into(),
-                        status: blocks.is_empty().then(|| "removed".into()),
-                        text: "计划步骤".into(),
-                        blocks,
-                        ..Default::default()
-                    }],
                     _ => continue,
                 };
                 for mut change in changes {
                     change.turn.id.clone_from(owner);
                     change.id = tedr_protocol::timeline::tool_row_id(owner, &change.id);
                     if let Some(&i) = positions.get(&change.id) {
-                        if rows[i].status.as_deref() == Some("removed") {
+                        if rows[i].removed() {
                             continue;
                         }
                         if change.kind == "tool" {
@@ -175,23 +162,16 @@ impl Replay {
             // Delayed blocks can belong to an earlier prompt without changing
             // the active prompt for subsequent untagged frames.
             let scope = prompts.get(prompt).unwrap_or(&turn);
-            let content = &u["content"];
-            if let Some(mut entry) = cursor::media(content) {
-                if kind == "user" && entry.output_image() {
-                    entry.blocks.clear();
+            let body = match cursor::replay_chunk(&p) {
+                events::Event::Media(mut entry) => {
+                    if kind == "user" && entry.output_image() { entry.blocks.clear(); }
+                    entry.id = identity(scope, &entry.kind, group);
+                    entry.turn.id.clone_from(scope);
+                    entry.turn.item_id = Some(message.into());
+                    rows.push(entry);
+                    continue;
                 }
-                entry.id = identity(scope, &entry.kind, group);
-                entry.turn.id.clone_from(scope);
-                entry.turn.item_id = Some(message.into());
-                rows.push(entry);
-                continue;
-            }
-            let body = match text(&content["type"]) {
-                "text" if kind == "user" => content["_meta"]["displayText"]
-                    .as_str()
-                    .unwrap_or(text(&content["text"])),
-                "text" => text(&content["text"]),
-                "resource" => text(&content["resource"]["text"]),
+                events::Event::Delta { text, .. } => text,
                 _ => continue,
             };
             if body.is_empty() {
@@ -201,7 +181,7 @@ impl Replay {
             if kind != "user" && !message.is_empty() {
                 let key = (scope.to_owned(), kind, message.to_owned());
                 if let Some(&i) = owners.get(&key) {
-                    rows[i].text.push_str(body);
+                    rows[i].text.push_str(&body);
                     continue;
                 }
                 owners.insert(key, rows.len());
@@ -212,12 +192,12 @@ impl Replay {
                 && last.turn.item_id.as_deref() == Some(message)
                 && (kind != "user" || last_group == group)
             {
-                last.text.push_str(body);
+                last.text.push_str(&body);
                 continue;
             }
             let mut entry = Entry {
                 kind: kind.into(),
-                text: body.into(),
+                text: body,
                 ..Default::default()
             };
             entry.turn.id.clone_from(scope);
@@ -387,6 +367,24 @@ fn delayed_blocks_use_explicit_owner_without_switching_active_prompt() {
     assert_eq!(rows[5].kind, "resource");
     assert_eq!(rows[6].text, "active");
     assert_ne!(rows[2].id, rows[6].id);
+}
+
+#[test]
+fn markdown_plan_is_not_a_removal() {
+    let mut r = Replay::default();
+    r.begin(1,"s");
+    for update in [
+        json!({"sessionUpdate":"user_message_chunk","messageId":"q","content":{"type":"text","text":"plan"}}),
+        json!({"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"a","content":"# First"}}),
+        json!({"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"a","content":"# Revised"}}),
+    ] {
+        assert!(r.route(&json!({"method":"session/update","params":{"sessionId":"s","update":update}})));
+    }
+    let rows = r.project().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].text, "# Revised");
+    assert_eq!(rows[1].turn.item_id.as_deref(), Some("named:a"));
+    assert_ne!(rows[1].status.as_deref(), Some("removed"));
 }
 
 #[test]

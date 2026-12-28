@@ -22,13 +22,10 @@ pub(crate) fn tool_input(value: &V) -> Option<String> {
 }
 
 pub(crate) enum Event {
+    Receipt(String),
     ReplaceDraft {
         old: String, item: String, body: String, closed: bool,
         phase: tedr_protocol::timeline::MessagePhase,
-    },
-    Steps {
-        item: String,
-        blocks: Vec<tedr_protocol::timeline::ContentBlock>,
     },
     Media(Entry),
     Plan {
@@ -114,12 +111,22 @@ impl Event {
         };
         let name = it["toolName"]
             .as_str()
+            .or(it["name"].as_str())
             .or(it["kind"].as_str())
             .or(it["title"].as_str())
             .unwrap_or(text(&it["type"]));
         let status =
             if it["isError"] == true || it["exitCode"].as_i64().is_some_and(|code| code != 0) {
                 "failed"
+            } else if method == "session/update" {
+                use agent_client_protocol::v1::schema::ToolCallStatus;
+                use serde::Deserialize;
+                match ToolCallStatus::deserialize(&it["status"]) {
+                    Ok(ToolCallStatus::Completed) => "completed",
+                    Ok(ToolCallStatus::Failed) => "failed",
+                    _ if it["status"] == "cancelled" => "interrupted",
+                    _ => "running",
+                }
             } else if matches!(
                 method,
                 "item/started" | "tool_execution_start" | "tool_execution_update"
@@ -129,8 +136,6 @@ impl Event {
                 match it["status"].as_str() {
                     Some("inProgress" | "in_progress" | "pending") => "running",
                     Some(status) => status,
-                    // An ACP update may carry only new content.
-                    None if method == "session/update" => "running",
                     None => "completed",
                 }
             };

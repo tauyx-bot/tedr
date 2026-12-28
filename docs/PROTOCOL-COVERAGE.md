@@ -1,20 +1,14 @@
 # 消息协议覆盖清单
 
-Codex 12：`orca_codex_helpers.rs` 共享实时、历史接收者和通知解析。`receiver_snapshots_keep_order_labels_and_exclude_missing_threads` 验证接收者、标题及游标重开，`helper_snapshots_and_notifications_have_one_identity` 比较分段与完整导入，`helper_results_stay_in_parent_turn_after_restart` 验证两个子任务及结果重启后归属。未完成：独立子线程的迟到事件、跨轮再次委派和无父轮次活动恢复。
+| 接入 | 身份与恢复边界 |
+|---|---|
+| Codex App Server | 按客户端消息、原生轮次及 Item ID 关联。完整快照可校正流式回答；独立子线程与重复委派不能仅凭接收者推断父轮次。 |
+| Pi RPC | 读取有效分支；用户回显时间戳有歧义时保留记录。旧格式位置和跨批时间戳不能单独证明身份。 |
+| Cursor ACP | 按 prompt、message 和 event 身份重放，保持有界接收。SQLite 读取位置不等于消息身份；设置以实际回读为准。 |
 
-工具输入：Codex 11、Pi 10、Cursor 6 按需重建。`codex_command_history_preserves_argv_and_exit_status` 覆盖历史参数与退出码；`command_input_preserves_options_and_partial_updates` 覆盖额外字段、混合数组和部分更新；`process_links_results_and_preserves_answer_target` 比较折叠标题、展开正文和复制数据。历史工具内容沿用既有大小限制。
+历史行与游标同事务提交。没有可信锚点时保留本地内容并提示，不按正文相同认领。连接或轮次变化时放弃过期读取。非连续轮次共享过程入口，保留原始顺序。
 
-Codex 解析版本 10：`compaction_items_collapse_per_turn_across_imports` 核对历史压缩身份，`three_protocols_preserve_turns_across_restart` 包含压缩前后用量和重复完成。Orca `codex-structured-journal-items.test.ts` 的中断重试、显式和静默替换、steer 与 async 保护场景对应 `interrupted_retry_keeps_partial_reply` 和 `retry_reuses_draft_position_except_after_steer_or_async`。局部覆盖：断言持久化位置与可见内容，不等价于逐次记录 Orca tombstone；计划及思考的重试替换未完整覆盖。
-
-Cursor ACP：`delayed_blocks_use_explicit_owner_without_switching_active_prompt` 验证迟到的具名文字、匿名思考、追加输入及链接；`tool_companions_follow_path_across_reordered_snapshots` 验证文件顺序变化、参数继承及图片资源；`settled_tool_companions_survive_late_drafts_and_reopen` 验证 SQLite 重开后拒绝未完成快照回退。这些为 tedr 隔离测试，并非上游全部原始用例。工具多媒体仍按内容位置编号，未证明媒体重排时身份稳定。
-
-`storage.rs::catch_up` 在末行无法匹配时仍可补入两个已知原生位置之间的缺失项。按会话、记录 ID、类别、轮次和 item ID 校验，顺序冲突或重复 ID 不提交。补入和本地尾部重排在同一事务内完成；尾部仍有无法定位的新增帧时同时刷新和提示。`replay_fills_gaps_without_a_matching_tail_and_rejects_reordering` 验证中间工具、结果、同文输入、本地尾部、乱序拒绝及重开幂等。没有任何共同身份时仍不合并，未证明跨来源映射。
-
-`history.rs` 校验 JSONL 已消费字节的 SHA-256，压缩源以解压后的完整行计算，半行不推进游标。`packed_prefix_tracks_complete_lines_across_rewrites` 覆盖同长度改写与半行补全。Pi 解析版本 8：普通及压缩输入统一经 `pi_branch.rs` 选择有效分支，`branch_change_reprojects_only_active_messages` 对照归档前后结果。压缩 Pi 文件以已锁定的 `tempfile`（从测试依赖移至运行依赖）提供匿名可寻址文件，关闭即释放，需要可用临时磁盘空间。这是 tedr 存储适配，不代表上游测试全量覆盖。
-
-ACP 重放按 prompt、通道及 messageId 归属具名文本；追加输入按 eventId 分组，保留同一事件下的多帧文字和附件。恢复与原生刷新共用导入锁和会话代次检查，握手超时不取消已开始的重放事务。可越过本地通知定位已知记录；正式结束的快照可缩短已存文本，计划撤销后旧内容不能将其恢复。无法确定新增范围时保留本地历史并提示。尚缺无可信锚点外部补入、完整跨来源映射和所有过期任务竞争用例。
-
-原生缓存重建保留首条匹配消息之前的本地记录；已关联本地 ID 用 SQLite 消息 JSON 内部标记 `linked` 在再次重建时沿用。实时完整快照关闭对应流式块，忽略其后迟到的增量，允许后续完整快照校正。
+## 上游与实现对应
 
 Orca `bab3c9a4af65e9963174912a6e5bc40e41728bee`，源路径相对 `src/`，许可见 `core/vendor/orca/LICENSE`。状态按整模块判定；下列 Rust 回归只能证明对应行为，不能证明整个 TS 测试套件等价。未列出的传递依赖尚待审查。
 

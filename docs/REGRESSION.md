@@ -1,20 +1,12 @@
 # Rust 回归入口
 
-`structured_activity_rows` 的 `helper-results.png`：检查两项子任务共用一组，第一项展开后仅结果显示复制按钮，第二项结果保持隐藏。1920×1182 已实际查看。
+## 按改动范围验收
 
-`pi_extension_before_idle_reply`：模拟 `get_state` 返回前插入可见扩展通知，分别验证仅通知时当前轮结束、扩展启动新执行时旧响应无效且后续回答保留。对应 Orca `rpc-turns.test.ts` 的两个竞争场景。
-
-消息协调：`replay_scopes_named_channels_and_marked_followups` 验证同文、跨轮同 ID、迟到文本及隐藏帧；`late_replay_extends_native_stream_without_replacing_local_tail` 验证本地尾部保护和幂等；`rebuild_joins_exact_native_item_without_crossing_turns` 连续重建两次。`three_protocols_preserve_turns_across_restart` 包含 Codex 与 Pi 完整快照后迟到增量；`commentary_is_not_part_of_the_final_answer` 验证连续最终回答与单段降级。均为隔离测试，不代表真实模型验证。
-
-历史保护：`ancestor_prefixes_oldest_first_exclude_later_turns`、`rejects_cycles_missing_parents_and_invalid_boundaries` 覆盖三层物理前缀及异常。`broken_parent_keeps_cached_rows_then_recovers` 验证真实 IPC 只读订阅、失败时保留缓存和游标以及原地恢复。`equal_length_replacement_invalidates_cursor` 覆盖普通 JSONL 已读前缀中间等长替换；`partial_line_waits_and_corrupt_line_rejects_the_batch` 区分半行和损坏整行。`output_image_preview` 检查生成图位置、点击和 Esc。Pi 终态与外部补入、Cursor 资源与 WAL 补入见协议覆盖表。
-
-`one_interjection_can_span_multiple_blocks` 检查同一事件多帧；`late_completion_and_removal_never_settle_the_next_prompt` 检查迟到完成及撤销；`replay_corrects_closed_text_and_keeps_removals_across_restart` 检查正式短快照、撤销和重复打开；`unknown_local_submission_is_not_a_replay_anchor` 禁止按正文合并不同来源输入。
-
-`acp_load_drains_before_response_and_reopens_once` 在 load 响应之前发送 300 条重放及一条异会话事件，验证两次启动均为 300 条。`load_is_scoped_and_bounded`、`inserting_an_earlier_turn_preserves_ids` 验证重放上限与身份。`structured_activity_rows` 展开计划并检查链接、失败与未知记录；`unsupported_frame_is_never_a_selection_source` 检查复制来源。以上为隔离模拟用例。
-
-`paginated_steer_mirrors_across_reads` 逐条读取脱敏 ordinal 34697/34698 和 34951/34952，比较全量与增量结果。`paginated_steer_layout` 在 1800、1920、2560 三种宽度下验证两个问题、一张缩略图、前后回复与附件相对位置。`concurrent_blocks_and_repeated_stamps`、`compaction_precedes_kept_messages`、`transport_notice_after_work_or_recovery` 和 `named_plan_replaces_and_clears_same_item` 分别覆盖 Pi 与 ACP 的特定行为。
-
-`three_protocols_preserve_turns_across_restart` 连续两次提交同文，验证跨轮工具 ID、计划快照、Pi 完整块校正及重启复读。`excludes_terminal_history_and_respects_codex_writer` 验证终端缓存不可见、不可订阅、不可发送且未删除。`plan_and_helpers` 检查双层折叠、计划正文和子任务。`whole_turn_is_one_disclosure_after_pagination_and_settle` 校验分页、折叠、正文复制及身份。`complete_turn_disclosure` 验证 3/2/2 命令组、失败日志、原生日志图片与请求正文。默认隐藏窗口 1920×1182，可设置 `TEDR_TEST_DEFAULT_WINDOW=1` 检查 1800×1170，`startup_resize` 另覆盖 2560×1334。跨协议样例不替代真实模型验证。
+- 自动化使用独立临时 `TEDR_RUST_HOME`、模拟 Agent 和 GPUI 内部事件。仅按语义 ID 操作已有业务，不用系统键鼠、坐标点击或测试接口控制正常应用，不截用户窗口。Linux 构建工具链与测试数据分离。
+- 协议和状态用纯函数测试，网络收发走隔离真实 TCP。检查子进程、网络目标、凭证来源和清理路径；覆盖断线重连、重复、乱序、半包、超大包、后端退出、切换后旧结果迟到。改协议同时运行三协议重启和旧缓存隔离回归。
+- 桌面测试窗口隐藏、不激活，150% 缩放、浅色。日常默认 1920×1182；涉及布局、窗口或正式发布时另跑 1800×1170 和 2560×1334。界面改动要实际打开截图，与 `.plans/reference/` 及[产品基准](rules/frontend.md)对照。
+- 做 DSH 对照时实际运行隔离 Web 回放，逐场景查看首页、项目、输入浮层、发送、流式、折叠和完成截图。模拟记录不代表真实聊天或系统输入法验证。改输入要试真实中文输入法，未试须说明。
+- 性能改动先测再改，前后使用同一脚本和发布版，记录机器、次数和 P95。遵守[全局授权限制](../AGENTS.md)。
 
 ## 构建
 
@@ -30,7 +22,7 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 
 在仓库根运行 `tedr-test.cmd`。默认只使用本机临时目录、模拟 Agent 和隐藏窗口。远端用例仅在显式授权的隔离目录运行。`tools/linux-core.ps1 -Automation` 构建隔离 Linux Core，正式版不带该开关。
 
-窗口用例位于 [Rust 时间线回归](../core/tests/window/timeline.rs)，由 `tedr-test.cmd` 单独运行隐藏窗口阶段。1920 物理像素宽，150% 缩放，浅色。定位同一消息 ID，布局稳定后垂直偏差不超过 2 逻辑像素。复制测试通过 GPUI 派发 Ctrl+C，写入测试剪贴板，不覆盖系统剪贴板。
+窗口用例位于 [Rust 时间线回归](../core/tests/window/timeline.rs)，由 `tedr-test.cmd` 单独运行隐藏窗口阶段。定位同一消息 ID，布局稳定后垂直偏差不超过 2 逻辑像素。复制测试通过 GPUI 派发 Ctrl+C，写入测试剪贴板，不覆盖系统剪贴板。
 
 - `history_and_follow`：S01–S05、S07、S08、S10。SQLite 预置 300 条记录，自动化版 Core 通过 IPC 注入内容增量与状态变更。
 - `selection_and_folding`：S06、S09。测试跨消息选择与复制、工具组展开及底部收起、代码展开。
@@ -55,7 +47,5 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 |S10|拖动滚动条到中段，再回到底部恢复跟随|
 
 新轮次：本人发送确认后，提示行应位于可视区顶部 -2 到 +65 逻辑像素；短回复及完成时保持位置，长回复跟随，主动上滚后解除。失败、排队未执行、后台更新不触发定位。
-
-历史实验记录：[传输](REPORT.md)、[优化](OPTIMIZATION.md)、[薄宿主](HOST.md)、[源码研究](RESEARCH.md)。其中的命令与源码路径已退役。完整 Runtime 见 [三机数据](lan.json) 和 [测量口径](../core/UPSTREAM.md)。
 
 Pi 重试与压缩：`pi_turn_failure_survives_until_settlement` 检查成功、重试耗尽、取消和部分结果，历史页应保留同轮摘要且没有临时运行状态。`structured_activity_rows` 使用隔离结构化消息，点击摘要展开后采集 `compaction-summary.png`，再次收起后正文不再可见。已查看 1920×1182 样例，不能替代最终三尺寸矩阵。

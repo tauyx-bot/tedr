@@ -9,8 +9,8 @@ pub(crate) mod events;
 pub(crate) mod interactions;
 mod models;
 pub(crate) mod orca_acp_replay;
-pub(crate) mod orca_codex_image;
 pub(crate) mod orca_codex_helpers;
+pub(crate) mod orca_codex_image;
 mod orca_pi_failure;
 pub(crate) mod pi;
 use base64::Engine;
@@ -122,13 +122,22 @@ impl Agent {
         self.turn = id.into();
         self.pi_failure = Default::default();
         self.notice = Default::default();
-        let mut input = vec![json!({"type":"text","text":message})];
+        use agent_client_protocol::v1::schema::{ContentBlock, ImageContent};
+        if self.kind == Provider::Codex {
+            let mut input = vec![json!({"type":"text","text":message})];
+            input.extend(
+                files
+                    .iter()
+                    .map(|path| json!({"type":"localImage","path":path})),
+            );
+            return self.send_codex(id, input).await;
+        }
+        let mut input = Vec::new();
+        if self.kind == Provider::Cursor {
+            input.push(ContentBlock::from(message.to_owned()));
+        }
         let mut images = vec![];
         for path in files {
-            if self.kind == Provider::Codex {
-                input.push(json!({"type":"localImage","path":path}));
-                continue;
-            }
             let bytes = tokio::fs::read(path).await?;
             ensure!(bytes.len() <= 8 << 20, "图片过大");
             let mime = if bytes.starts_with(&[255, 216]) {
@@ -138,17 +147,17 @@ impl Agent {
             } else {
                 "image/png"
             };
-            let image = json!({"type":"image","mimeType":mime,"data":base64::engine::general_purpose::STANDARD.encode(bytes)});
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
             if self.kind == Provider::Pi {
-                images.push(image)
+                images.push(json!({"type":"image","mimeType":mime,"data":data}))
             } else {
-                input.push(image)
+                input.push(ContentBlock::Image(ImageContent::new(data, mime)))
             }
         }
-        match self.kind {
-            Provider::Codex => self.send_codex(id, input).await,
-            Provider::Pi => self.send_pi(message, images).await,
-            Provider::Cursor => self.send_cursor(id, input, stop).await,
+        if self.kind == Provider::Pi {
+            self.send_pi(message, images).await
+        } else {
+            self.send_cursor(id, input, stop).await
         }
     }
     pub async fn interrupt(&self) -> Result<()> {

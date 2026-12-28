@@ -1,6 +1,6 @@
 use super::*;
 mod fold;
-pub use fold::visible_replies;
+pub use fold::{project_turns, reply_text};
 
 /// The same native tool ID may be reused by the next prompt.
 pub fn tool_row_id(turn: &str, local: &str) -> String {
@@ -147,10 +147,11 @@ impl Entry {
             || (matches!(self.kind.as_str(), "image" | "resource")
                 && self.call_id.as_deref().is_some_and(|id| !id.is_empty()))
     }
+    pub fn removed(&self) -> bool {
+        self.status.as_deref() == Some("removed")
+    }
     pub fn process_activity(&self) -> bool {
-        self.tool_activity()
-            || self.kind == "thinking"
-            || (self.kind == "plan" && self.status.as_deref() != Some("removed"))
+        !self.removed() && (self.tool_activity() || matches!(self.kind.as_str(), "thinking" | "plan"))
     }
     /// Only an explicitly settled snapshot can shorten a streamed reply.
     pub fn reconcile_replay(&self, previous: &Self) -> Option<Self> {
@@ -159,16 +160,17 @@ impl Entry {
             || self.turn.id != previous.turn.id
             || self.turn.item_id != previous.turn.item_id
             || self.call_id != previous.call_id
-            || previous.status.as_deref() == Some("removed")
+            || previous.removed()
         {
             return None;
         }
         let settled = |s| {
             matches!(s, Some(TurnStatus::Completed | TurnStatus::Interrupted | TurnStatus::Failed))
         };
-        if settled(previous.turn.status) && !settled(self.turn.status)
-            && self.status.as_deref() != Some("removed")
-        {
+        if self.removed() {
+            return Some(self.clone());
+        }
+        if settled(previous.turn.status) && !settled(self.turn.status) {
             return None;
         }
         let mut next = self.clone();

@@ -367,6 +367,8 @@ async fn native_sessions_and_restart() -> Result<()> {
         if !has(&first, sub, "模拟回复") {
             b.wait(|v| has(v, sub, "模拟回复")).await?;
         }
+        // A visible reply can precede settlement (Pi still has to confirm idle).
+        recovery::idle(&mut b, &id).await?;
         let refused=b.request("control",json!({"type":"send","machineId":"local","sessionId":id,"requestId":"rejected-message","text":"reject"})).await?;
         ensure!(
             refused["ok"] == false && refused["error"] == "rejected",
@@ -383,6 +385,7 @@ async fn native_sessions_and_restart() -> Result<()> {
                 .await?;
             b.wait(|v| has(v, sub, &format!("模拟回复 42：{msg}")))
                 .await?;
+            recovery::idle(&mut b, &id).await?;
         }
         if agent == "codex" {
             b.call(json!({"type":"send","text":"hold","sessionId":id}))

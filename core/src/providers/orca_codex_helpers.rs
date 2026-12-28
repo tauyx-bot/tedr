@@ -10,6 +10,8 @@ pub(crate) struct Helpers {
     pending: HashMap<String, (Vec<String>, String)>,
     labels: HashMap<String, String>,
     #[serde(default)]
+    parents: HashMap<String, String>,
+    #[serde(default)]
     settled: std::collections::HashSet<String>,
 }
 
@@ -63,10 +65,13 @@ impl Helpers {
             rows.push(Entry { id:format!("{key}:result"), call_id:Some(key),
                 kind:"result".into(), text:message.into(), ..Default::default() });
         }
+        if let Some(turn) = self.parents.get(id) {
+            for row in &mut rows { row.turn.id.clone_from(turn); }
+        }
         rows
     }
 
-    pub(crate) fn call(&mut self, item: &V, started: bool) -> Vec<Entry> {
+    pub(crate) fn call(&mut self, item: &V, started: bool, turn: &str) -> Vec<Entry> {
         let call = text(&item["id"]);
         if call.is_empty() { return vec![]; }
         let (mut receivers, mut prompt) = self.pending.remove(call).unwrap_or_default();
@@ -80,6 +85,7 @@ impl Helpers {
         let states = item.get("agentsStates").unwrap_or(&item["agents_states"]);
         let mut rows = Vec::new();
         for id in receivers {
+            if !turn.is_empty() { self.parents.entry(id.clone()).or_insert_with(|| turn.into()); }
             let state = &states[&id];
             if !prompt.is_empty() { self.labels.entry(id.clone()).or_insert_with(||prompt.clone()); }
             rows.extend(self.rows(&id, text(&state["status"]), text(&state["message"])));
@@ -93,17 +99,18 @@ fn receiver_snapshots_keep_order_labels_and_exclude_missing_threads() {
     use serde_json::json;
     let mut helpers = Helpers::default();
     let start = json!({"id":"spawn","prompt":"review  \n history"});
-    assert!(helpers.call(&start,true).is_empty());
+    assert!(helpers.call(&start,true,"a").is_empty());
     let mut restored:Helpers = serde_json::from_value(json!(helpers)).unwrap();
     let spawn = json!({"id":"spawn","receiverThreadIds":["a","a","",null]});
-    let rows = restored.call(&spawn,false);
+    let rows = restored.call(&spawn,false,"a");
     assert_eq!(rows.len(),1);
     assert_eq!(rows[0].text,"review history");
-    restored.call(&json!({"id":"wait","receiverThreadIds":["a","b"]}),true);
+    restored.call(&json!({"id":"wait","receiverThreadIds":["a","b"]}),true,"b");
     let end = json!({"id":"wait","receiverThreadIds":["b","missing"],"agentsStates":{
         "a":{"status":"completed","message":"done"},"b":{"status":"errored","message":"failed"},
         "missing":{"status":"notFound"}}});
-    let rows = restored.call(&end,false);
+    let rows = restored.call(&end,false,"b");
+    assert_eq!(rows[0].turn.id,"a");
     assert_eq!(rows.iter().map(|e|e.text.as_str()).collect::<Vec<_>>(),["review history","done","b","failed"]);
     let notify = r#"<subagent_notification>{"agent_id":"a","agent_path":"alias","status":{"completed":"done"}}</subagent_notification>"#;
     assert_eq!(restored.notification(notify).unwrap(),rows[..2]);

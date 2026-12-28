@@ -216,6 +216,9 @@ impl Live {
         self.timeline(core, vec![e], own);
         Ok(())
     }
+    fn history_unmatched(&self, core: &Core) {
+        core.publish(json!({"type":"entry","sessionId":self.id(),"data":{"reset":false,"stale":true,"entries":[],"reason":"history_unmatched"}}));
+    }
     async fn save(&self, core: &Core) -> Result<()> {
         core.db.put("sessions", self.id(), &json!(self.row)).await
     }
@@ -345,7 +348,7 @@ impl Live {
                                 core.publish(json!({"type":"reload","sessionId":id}));
                             }
                             if matches!(result, ReplayResult::Unmatched | ReplayResult::Partial) {
-                                core.publish(json!({"type":"entry","sessionId":id,"data":{"reset":false,"stale":true,"entries":[],"reason":"history_unmatched"}}));
+                                s.history_unmatched(core);
                             }
                         }
                         Err(e) => {
@@ -451,7 +454,7 @@ impl Live {
             .await;
         if let Err(e) = result {
             return Err(match AgentError::of(&e) {
-                Some(AgentError::Timeout | AgentError::Disconnected) => {
+                Some(AgentError::Timeout | AgentError::Disconnected | AgentError::Unconfirmed) => {
                     self.fail(core, &e).await;
                     AgentError::Unconfirmed.into()
                 }
@@ -483,11 +486,12 @@ impl Live {
         self.row.view.actions.clear();
         self.row.view.updated_at = now() as i64;
         self.publish(core);
-        self.claim(core, &r).await?;
+        let handled = self.agent.as_ref().is_some_and(|a| a.turn.is_empty());
+        if !handled { self.claim(core, &r).await?; }
         let opener = json!({"kind":"user","id":id,"text":message,"turn":{"id":self.stream.turn_id,"status":"running"}});
         self.stream.opener = Some(opener.clone());
         self.record(core, opener, Some(id)).await?;
-        self.save(core).await
+        if handled { Box::pin(self.finish(core, "")).await } else { self.save(core).await }
     }
     pub async fn dispatch(
         core: &Arc<Core>,
@@ -531,11 +535,11 @@ impl Live {
             }
             Action::Interrupt { .. } => {
                 s.stopped = true;
-                s.agent
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("没有正在执行的任务"))?
-                    .interrupt()
-                    .await?;
+                let agent = s.agent.as_ref().ok_or_else(|| anyhow!("没有正在执行的任务"))?;
+                agent.interrupt().await?;
+                for pending in s.ask.iter().chain(&s.waiting) {
+                    pending.cancel_permission(agent).await?;
+                }
                 "interrupt"
             }
             Action::Setting { op, value } => {

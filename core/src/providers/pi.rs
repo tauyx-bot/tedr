@@ -1,4 +1,27 @@
 use super::{events::Event, *};
+use serde::Deserialize;
+
+pub(crate) fn block(block:&V)->Option<(&'static str,String)> {
+    use pi_rpc::protocol::ContentBlock;
+    match text(&block["type"]) {
+        "image" => {
+            let mime=text(&block["mimeType"]);
+            let data=text(&block["data"]);
+            return (matches!(mime,"image/png"|"image/jpeg"|"image/gif"|"image/webp")
+                && !data.is_empty() && !data.starts_with("blob:") && data.len()<=4*1024*1024)
+                .then(|| ("image",format!("data:{mime};base64,{data}")));
+        }
+        "thinking" if block["redacted"] == true => return None,
+        "thinking" if block["thinking"].is_null() => return Some(("thinking",block["text"].as_str()?.into())),
+        "text" | "thinking" => (),
+        _=>return None,
+    }
+    match ContentBlock::deserialize(block).ok()? {
+        ContentBlock::Text{text,..}=>Some(("assistant",text)),
+        ContentBlock::Thinking{thinking,..}=>Some(("thinking",thinking)),
+        _=>None,
+    }
+}
 
 // Orca rpc-messages.ts: stamp, key and the per-message block set.
 #[derive(Default)]
@@ -7,13 +30,11 @@ pub(crate) struct Messages {
     seen: std::collections::HashMap<u64, usize>,
     ordinal: usize,
     active: Option<String>,
-    open: std::collections::BTreeSet<String>,
 }
 
 impl Messages {
     pub fn start(&mut self, timestamp: Option<u64>, generation: u64) {
         self.ordinal += 1;
-        self.open.clear();
         self.active = Some(
             if let Some(ts) =
                 timestamp.filter(|ts| self.seen.len() < 256 || self.seen.contains_key(ts))
@@ -40,17 +61,29 @@ impl Messages {
         } else {
             kind
         };
-        let id = format!(
-            "message:{}:{index}:{channel}",
-            self.active.as_deref().unwrap()
-        );
-        self.open.insert(id.clone());
-        id
+        format!("message:{}:{index}:{channel}", self.active.as_deref().unwrap_or_default())
     }
-    pub fn end(&mut self) -> std::collections::BTreeSet<String> {
+    pub fn end(&mut self) {
         self.active = None;
-        std::mem::take(&mut self.open)
     }
+}
+
+#[test]
+fn missing_index_is_zero_but_invalid_index_is_not() {
+    let mut frame = json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"valid"}});
+    assert!(matches!(event(&frame),Event::BlockDelta{index:0,..}));
+    frame["assistantMessageEvent"]["contentIndex"]=json!(-1);
+    assert!(matches!(event(&frame),Event::Ignore));
+}
+
+#[test]
+fn redacted_blocks_never_replace_visible_content() {
+    let frame = json!({"type":"message_end","message":{"role":"assistant","content":[
+        {"type":"thinking","redacted":true,"thinking":"hidden"},
+        {"type":"unknown"}, {"type":"text","text":"answer"}
+    ]}});
+    let Event::MessageEnd(blocks) = event(&frame) else {panic!()};
+    assert_eq!(blocks,[(2,"assistant","answer".to_owned())]);
 }
 
 #[test]
@@ -64,7 +97,8 @@ fn concurrent_blocks_and_repeated_stamps() {
         );
     }
     assert_eq!(m.key(1, 0, "assistant"), "message:1:1:0:assistant");
-    assert_eq!(m.end().len(), 160);
+    m.end();
+    assert!(m.active.is_none());
     let ts = 1791281821988;
     for suffix in ["", ":1"] {
         m.start(Some(ts), 1);
@@ -137,26 +171,24 @@ pub(super) fn event(v: &V) -> Event {
             } else { Event::Ignore }
         }
         "message_update" => {
-            let x = &v["assistantMessageEvent"];
-            let kind = match text(&x["type"]) {
-                "thinking_delta" | "thinking_end" => "thinking",
-                "text_delta" | "text_end" => "assistant",
-                _ => return Event::Ignore,
-            };
-            if text(&x["type"]).ends_with("_end") {
-                Event::BlockEnd {
-                    index: x["contentIndex"].as_u64().unwrap_or_default() as usize,
-                    kind,
-                    body: text(&x["content"]).into(),
-                }
-            } else {
-                Event::BlockDelta {
-                    index: x["contentIndex"].as_u64().unwrap_or_default() as usize,
-                    kind,
-                    text: text(&x["delta"]).into(),
-                }
+            use pi_rpc::protocol::v1_10::AssistantEvent::*;
+            let mut x = &v["assistantMessageEvent"];
+            let mut normalized;
+            if x.is_object() && x.get("contentIndex").is_none() {
+                normalized = x.clone();
+                normalized["contentIndex"] = json!(0);
+                x = &normalized;
+            }
+            match pi_rpc::protocol::v1_10::AssistantEvent::deserialize(x) {
+                Ok(TextDelta {content_index,delta}) => Event::BlockDelta {index:content_index as usize,kind:"assistant",text:delta},
+                Ok(ThinkingDelta {content_index,delta}) => Event::BlockDelta {index:content_index as usize,kind:"thinking",text:delta},
+                Ok(TextEnd {content_index,content}) => Event::BlockEnd {index:content_index as usize,kind:"assistant",body:content},
+                Ok(ThinkingEnd {content_index,content}) => Event::BlockEnd {index:content_index as usize,kind:"thinking",body:content},
+                _ => Event::Ignore,
             }
         }
+        "message_start" if v["message"]["role"] == "user" => v["message"]["timestamp"]
+            .as_u64().map_or(Event::Boundary, |ts| Event::Receipt(format!("pi:{ts}"))),
         "message_start" if v["message"]["role"] == "assistant" || v["message"].is_null() => {
             Event::MessageStart(v["message"]["timestamp"].as_u64())
         }
@@ -173,11 +205,7 @@ pub(super) fn event(v: &V) -> Event {
             items(&v["message"]["content"])
                 .iter()
                 .enumerate()
-                .filter_map(|(i, b)| match text(&b["type"]) {
-                    "text" => Some((i, "assistant", b["text"].as_str()?.into())),
-                    "thinking" => Some((i, "thinking", b["thinking"].as_str()?.into())),
-                    _ => None,
-                })
+                .filter_map(|(i, b)| block(b).map(|(kind,body)|(i,kind,body)))
                 .collect(),
         ),
         "message_start" | "message_end" | "turn_end" => Event::Boundary,
@@ -259,12 +287,15 @@ impl Agent {
                 == Some(value),
             "Pi 未确认设置"
         );
-        return Ok(());
+        Ok(())
     }
     pub(super) async fn send_pi(&mut self, message: &str, images: Vec<V>) -> Result<()> {
-        self.pipe
+        let result = self.pipe
             .call("pi:prompt", json!({"message":message,"images":images}))
             .await?;
+        if result["disposition"] == "handled" {
+            self.turn.clear();
+        }
         Ok(())
     }
     pub(super) async fn interrupt_pi(&self) -> Result<()> {

@@ -36,7 +36,6 @@ pub(super) struct Row {
     pub first: bool,
     pub nested: bool,
     pub divider: bool,
-    pub completed: bool,
     pub failed: bool,
     pub time: SharedString,
     pub answer: Option<(usize, usize)>,
@@ -178,12 +177,7 @@ impl Transcript {
         self.messages[index].entry.text.clone()
     }
     pub fn answer(&self, range: (usize, usize)) -> String {
-        self.messages[range.0..=range.1]
-            .iter()
-            .filter(|m| m.entry.kind == "assistant")
-            .map(|m| m.entry.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        tedr_protocol::timeline::reply_text(self.messages[range.0..=range.1].iter().map(|m| &m.entry))
     }
     pub fn source(&self, row: &Row) -> Option<&str> {
         self.messages.get(row.message)?.entry.image.as_deref()
@@ -464,7 +458,6 @@ impl Transcript {
                 first: i == 0,
                 nested,
                 divider: false,
-                completed: completed || e.status.as_deref() == Some("done"),
                 failed: matches!(e.status.as_deref(), Some("error" | "failed")),
                 time: e.time.clone().unwrap_or_default().into(),
                 answer: answer.filter(|_| last),

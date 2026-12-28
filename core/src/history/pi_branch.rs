@@ -11,6 +11,7 @@ impl Reader {
             file.seek(SeekFrom::Start(offset))?;
             let mut index = HashMap::new();
             let mut compactions = HashMap::new();
+            let mut stamps = HashMap::new();
             let mut leaf = self.mark.pi_leaf.clone();
             let mut switched = false;
             // Orca rpc-history-import.ts: completedPiHistory. Keep the first
@@ -34,6 +35,9 @@ impl Reader {
                     continue;
                 }
                 let legacy = !self.mark.pi_tree && v.get("parentId").is_none();
+                if v["message"]["role"] == "user" && let Some(ts) = v["message"]["timestamp"].as_u64() {
+                    *stamps.entry(ts).or_insert(0) += 1;
+                }
                 let fallback = format!("#{file_index}");
                 let id = if legacy {
                     fallback.as_str()
@@ -86,10 +90,7 @@ impl Reader {
                 leaf = Some(id.to_owned());
             }
             if switched {
-                self.mark = Mark {
-                    sent: std::mem::take(&mut self.mark.sent),
-                    ..Default::default()
-                };
+                self.mark.rebuild();
                 self.rows.clear();
                 self.replace = true;
                 continue;
@@ -125,11 +126,14 @@ impl Reader {
                 file.seek(SeekFrom::Start(at))?;
                 line.clear();
                 file.read_until(b'\n', &mut line)?;
-                let v = serde_json::from_slice::<V>(&line)?;
+                let mut v = serde_json::from_slice::<V>(&line)?;
                 anyhow::ensure!(
                     id.starts_with('#') || v["id"] == id,
                     "读取期间 Pi 文件已更改"
                 );
+                if v["message"]["role"] == "user" && v["message"]["timestamp"].as_u64().is_some_and(|ts| stamps[&ts] > 1) {
+                    v["message"]["timestamp"] = V::Null;
+                }
                 self.pi(format!("native:pi:{id}"), &v);
             }
             self.mark.pi_leaf = leaf;
@@ -150,6 +154,7 @@ fn pi_blocks_keep_attachments_and_hide_extension_state() -> Result<()> {
         json!({"role":"custom","display":false,"content":"PRIVATE"}),
         json!({"role":"custom","display":true,"content":"visible"}),
         json!({"role":"bashExecution","command":" ls ","exitCode":2,"output":"  failed"}),
+        json!({"role":"assistant","content":[{"type":"thinking","redacted":true,"thinking":"PRIVATE"}]}),
         json!({"role":"assistant","stopReason":"aborted","content":[]}),
     ];
     fs::write(

@@ -200,7 +200,7 @@ async fn state(b: &mut Backend, id: &str, f: impl Fn(&V) -> bool) -> Result<V> {
     }
     anyhow::bail!("state not reached: {:?}", last(b))
 }
-async fn idle(b: &mut Backend, id: &str) -> Result<()> {
+pub(super) async fn idle(b: &mut Backend, id: &str) -> Result<()> {
     state(b, id, |s| s["status"] == "idle").await?;
     Ok(())
 }
@@ -433,12 +433,51 @@ async fn slow_agents_block_neither_the_connection_nor_stop() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn cursor_setting_requires_actual_readback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut b = Backend::launch(dir.path()).await?;
+    ready(&mut b,dir.path(),"cursor").await?;
+    let id=create(&mut b,dir.path(),"cursor",1).await?;
+    let set=|v:&str| json!({"type":"setting","op":"set_model","value":v,"sessionId":id});
+    b.call(set("reasoner")).await?;
+    assert!(b.call(set("unconfirmed")).await.is_err());
+    drop(b);
+    let mut b=Backend::launch(dir.path()).await?;
+    b.call(json!({"type":"check","sessionId":id})).await?;
+    state(&mut b,&id,|s|s["settings"]["model"]=="fixture").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cursor_permission_selection_and_interrupt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut b = Backend::launch(dir.path()).await?;
+    ready(&mut b, dir.path(), "cursor").await?;
+    let id = create(&mut b, dir.path(), "cursor", 1).await?;
+    for interrupt in [false, true] {
+        say(&mut b, &id, "ask-permission").await?;
+        let ask = state(&mut b, &id, |s| s["status"] == "blocked").await?;
+        assert_eq!(ask["actions"][0][1], "拒绝");
+        let action = if interrupt {
+            json!({"type":"interrupt","sessionId":id})
+        } else {
+            json!({"type":"choose","sessionId":id,"choice":ask["actions"][0][0]})
+        };
+        b.call(action).await?;
+        idle(&mut b, &id).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn pi_extension_before_idle_reply() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let mut b = Backend::launch(root).await?;
     ready(&mut b, root, "pi").await?;
     let id = create(&mut b, root, "pi", 1).await?;
+    say(&mut b, &id, "pi-handled").await?;
+    idle(&mut b, &id).await?;
     for (n, prompt) in ["pi-note", "pi-resume"].into_iter().enumerate() {
         say(&mut b, &id, prompt).await?;
         idle(&mut b, &id).await?;
@@ -582,7 +621,8 @@ async fn turns_from_other_clients_appear_without_restart() -> Result<()> {
     say(&mut b, &id, "桌面继续").await?;
     b.wait(|v| has(v, 1, "模拟回复 42：桌面继续")).await?;
     idle(&mut b, &id).await?;
-    add(line("user", "桌面继续") + &line("assistant", "模拟回复 42：桌面继续"))?;
+    let receipt = json!({"type":"message","message":{"role":"user","timestamp":9001,"content":"桌面继续"}});
+    add(format!("{receipt}\n") + &line("assistant", "模拟回复 42：桌面继续"))?;
     sleep(Duration::from_millis(3500)).await;
     let shown = [
         "user:第一问",

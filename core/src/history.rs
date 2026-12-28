@@ -179,38 +179,51 @@ pub struct Mark {
     pi_tree: bool,
     pi_index: usize,
     journal: orca_codex::Journal,
+    helpers: crate::providers::orca_codex_helpers::Helpers,
     paginated: bool,
     segment: String,
     sent: Vec<Sent>,
+    linked: HashMap<String, String>,
+    pub unmatched: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct Sent {
     id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    text: String,
+    #[serde(default)]
+    receipt: Option<String>,
 }
 impl Mark {
-    pub fn sent(&mut self, id: &str, turn: Option<&str>, text: &str) {
-        self.sent.push(Sent {
-            id: id.into(),
-            turn: turn.map(str::to_owned),
-            text: if turn.is_some() { String::new() } else { text.trim().into() },
-        });
+    pub fn sent(&mut self, id: &str, turn: Option<&str>) {
+        self.sent.push(Sent { id: id.into(), turn: turn.map(str::to_owned), receipt: None });
     }
-    fn user(&mut self, client: Option<&str>, body: &str) {
-        let body = body.trim();
-        let found = self.sent.iter().position(|s| match client {
-            Some(id) => s.id == id && (!self.native_turn || s.turn.as_ref().is_none_or(|t| *t == self.turn)),
-            None if self.native_turn => s.turn.as_ref() == Some(&self.turn),
-            None if s.turn.is_some() || s.text.is_empty() => false,
-            // Image attachments may add their own text.
-            None => s.text == body || body.lines().next() == Some(s.text.as_str()),
+    pub fn confirm(&mut self, id: &str, receipt: String) {
+        if let Some(s) = self.sent.iter_mut().find(|s| s.id == id && s.receipt.is_none()) {
+            s.receipt = Some(receipt);
+        }
+    }
+    fn rebuild(&mut self) {
+        *self = Self { sent: std::mem::take(&mut self.sent), linked: std::mem::take(&mut self.linked), ..Default::default() };
+    }
+    fn link_key(&self, client: Option<&str>, receipt: Option<&str>) -> String {
+        if self.native_turn || client.is_some() { self.turn.clone() }
+        else { format!("{}:{}", self.turn, receipt.unwrap_or_default()) }
+    }
+    fn user(&mut self, client: Option<&str>, receipt: Option<&str>) {
+        let mut matches = self.sent.iter().enumerate().filter(|(_,s)| {
+            if let Some(id) = client {
+                s.id == id && (!self.native_turn || s.turn.as_ref().is_none_or(|t| *t == self.turn))
+            } else if self.native_turn { s.turn.as_ref() == Some(&self.turn) }
+            else { receipt.is_some() && s.receipt.as_deref() == receipt }
         });
+        let found = matches.next().map(|(i,_)| i).filter(|_| matches.next().is_none());
         self.own = found.is_some();
         if let Some(i) = found {
-            self.sent.remove(i);
+            let sent = self.sent.remove(i);
+            self.linked.insert(self.link_key(client, receipt), sent.id);
+            if self.sent.is_empty() { self.unmatched = false; }
+        } else if !self.native_turn && client.is_none() && !self.sent.is_empty() {
+            self.unmatched = true;
         }
     }
 }
@@ -310,15 +323,12 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
             None => Box::new(fs::File::open(path)?),
         })
     };
-    let version = match agent { "codex" => 12, "pi" => 10, "cursor" => 6, _ => 3 };
+    let version = match agent { "codex" => 13, "pi" => 12, "cursor" => 7, _ => 3 };
     let mut input = None;
     let mut digest = Sha256::new();
     let valid=match mark.as_ref() {
         Some(m) if m.offset==0=>true,
-        Some(m) if m.version == version && cursor => {
-            let end: i64 = blobs(path)?.query_row("SELECT coalesce(max(rowid),0) FROM blobs", [], |r| r.get(0))?;
-            m.offset <= end as u64
-        }
+        Some(m) if m.version == version && cursor => true,
         Some(m) if m.version == version && m.checkpoint.is_some() => {
             let file: &mut dyn Read = match pi.as_mut() {
                 Some(file) => file,
@@ -332,13 +342,7 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
         _=>false,
     };
     let mut mark=mark.unwrap_or_default();
-    if agent == "codex" {
-        // Legacy cursors stored prompt text without a native turn identity.
-        for sent in &mut mark.sent {
-            sent.text.clear();
-        }
-    }
-    if !valid {mark=Mark{sent:std::mem::take(&mut mark.sent),..Default::default()};}
+    if !valid { mark.rebuild(); }
     let mut reader = Reader {
         replace: !valid,
         mark,
@@ -403,7 +407,7 @@ struct Reader {
 }
 impl Reader {
     fn push(&mut self, mut row: V) {
-        if !self.mark.own {
+        if !self.mark.own || (self.mark.native_turn && row["callId"].is_string()) {
             row["origin"]=json!("native");
             if !self.mark.turn.is_empty(){
                 row["turn"]["id"]=json!(self.mark.turn);
@@ -420,8 +424,17 @@ impl Reader {
         }
     }
     fn user(&mut self, id: String, client: Option<&str>, body: &str) {
+        self.input(id, client, body, None);
+    }
+    fn input(&mut self, id: String, client: Option<&str>, body: &str, receipt: Option<&str>) {
         if !self.mark.native_turn{self.mark.turn=client.unwrap_or(&id).to_owned();}
-        self.mark.user(client, body);
+        let key = self.mark.link_key(client, receipt);
+        if let Some(submission) = self.mark.linked.get(&key)
+            && client.is_none_or(|c| c == submission) && !self.mark.own {
+            self.mark.own = true;
+            return;
+        }
+        self.mark.user(client, receipt);
         let body = if body.trim().is_empty() {
             "（图片）"
         } else {
@@ -479,8 +492,6 @@ impl Reader {
                 .join("\n\n")
         };
         match text(&it["type"]) {
-            "UserMessage" => self.user(id, it["client_id"].as_str(), &content(&it["content"])),
-            "AgentMessage" => self.say(id, "assistant", content(&it["content"])),
             "Reasoning" => {
                 let summary = lines(&it["summary_text"]);
                 let body = if summary.is_empty() {
@@ -526,11 +537,8 @@ impl Reader {
             _ => {}
         }
     }
-    fn pi_image(&mut self,id:String,block:&V,output:bool) {
-        let mime=text(&block["mimeType"]);
-        let data=text(&block["data"]);
-        if !matches!(mime,"image/png"|"image/jpeg"|"image/gif"|"image/webp") || data.is_empty() || data.starts_with("blob:") || data.len()>4*1024*1024 {return;}
-        let mut row=json!({"id":id,"kind":"image","text":"","image":format!("data:{mime};base64,{data}")});
+    fn pi_image(&mut self,id:String,image:String,output:bool) {
+        let mut row=json!({"id":id,"kind":"image","text":"","image":image});
         if output {row["blocks"]=json!([tedr_protocol::timeline::ContentBlock::OutputImage]);}
         self.push(row);
     }
@@ -550,9 +558,10 @@ impl Reader {
         let m = &v["message"];
         match text(&m["role"]) {
             "user" => {
-                self.user(id.clone(), None, &content(&m["content"]));
+                let stamp = m["timestamp"].as_u64().map(|ts| format!("pi:{ts}"));
+                self.input(id.clone(), None, &content(&m["content"]), stamp.as_deref());
                 for (n,block) in items(&m["content"]).iter().enumerate() {
-                    if block["type"]=="image" {self.pi_image(format!("{id}:image:{n}"),block,false);}
+                    if let Some(("image",image))=crate::providers::pi::block(block) {self.pi_image(format!("{id}:image:{n}"),image,false);}
                 }
             }
             "custom"|"hookMessage" if m["display"]==true => self.say(id.clone(),"notice",content(&m["content"])),
@@ -576,12 +585,11 @@ impl Reader {
             "assistant" => {
                 for (n, b) in items(&m["content"]).iter().enumerate() {
                     let id = format!("{id}:{n}");
-                    match text(&b["type"]) {
-                        "text" => self.say(id, "assistant", text(&b["text"]).into()),
-                        "thinking" => self.say(id, "thinking", b["thinking"].as_str().unwrap_or(text(&b["text"])).into()),
-                        "image" => self.pi_image(id,b,true),
-                        "toolCall" => self.call(text(&b["id"]), text(&b["name"]), &b["arguments"]),
-                        _ => {}
+                    match crate::providers::pi::block(b) {
+                        Some(("image",image)) => self.pi_image(id,image,true),
+                        Some((kind,body)) => self.say(id,kind,body),
+                        None if b["type"]=="toolCall" => self.call(text(&b["id"]), text(&b["name"]), &b["arguments"]),
+                        None => {}
                     }
                 }
             }
@@ -615,6 +623,16 @@ impl Reader {
     }
     fn cursor(&mut self, path: &Path) -> Result<()> {
         let db = blobs(path)?;
+        let db = db.unchecked_transaction()?;
+        if self.mark.offset > 0 {
+            use rusqlite::OptionalExtension;
+            let checkpoint = db.query_row("SELECT cast(data as blob) FROM blobs WHERE rowid=? AND length(data)<=4194304",
+                [self.mark.offset as i64], |r| r.get::<_,Vec<u8>>(0)).optional()?.map(|bytes| Sha256::digest(bytes).into());
+            if checkpoint.is_none() || checkpoint != self.mark.checkpoint {
+                self.mark.rebuild();
+                self.replace = true;
+            }
+        }
         let mut q=db.prepare("SELECT rowid,cast(data as blob) FROM blobs WHERE rowid>? AND length(data)<=4194304 ORDER BY rowid")?;
         let mut rows = q.query([self.mark.offset as i64])?;
         while let Some(row) = rows.next()? {
@@ -623,6 +641,7 @@ impl Reader {
             let Ok(mut raw) = row.get::<_, Vec<u8>>(1) else {
                 continue;
             };
+            self.mark.checkpoint = Some(Sha256::digest(&raw).into());
             if raw.starts_with(&[0x28,0xb5,0x2f,0xfd]){
                 let Ok(decoder)=zstd::stream::read::Decoder::new(raw.as_slice()) else{continue};
                 let mut decoded=Vec::new();
@@ -649,10 +668,11 @@ impl Reader {
                         .split_once("<user_query>")
                         .and_then(|(_, tail)| tail.split_once("</user_query>"))
                         .map(|(message, _)| message.trim());
+                    let receipt = v["promptId"].as_str().or(v["_meta"]["promptId"].as_str());
                     match query {
-                        Some(message) => self.user(id, None, message),
+                        Some(message) => self.input(id, None, message, receipt),
                         None if body.trim_start().starts_with("<user_info>") || body.is_empty() => {}
-                        None => self.user(id, None, body),
+                        None => self.input(id, None, body, receipt),
                     }
                 }
                 "assistant" if v["content"].is_string() => {
@@ -679,299 +699,4 @@ impl Reader {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-    fn show(rows: &[V]) -> Vec<String> {
-        rows.iter()
-            .map(|r| format!("{}:{}", text(&r["kind"]), text(&r["text"])))
-            .collect()
-    }
-    fn item(it: V) -> String {
-        format!(
-            "{}\n",
-            json!({"type":"event_msg","payload":{"type":"item_completed","item":it}})
-        )
-    }
-    #[test]
-    fn packed_prefix_tracks_complete_lines_across_rewrites() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("rollout.jsonl");
-        let packed = path.with_extension("jsonl.zst");
-        let save = |data: &str| -> Result<()> {
-            fs::write(&packed, zstd::encode_all(data.as_bytes(), 1)?)?;
-            Ok(())
-        };
-        let user = |body: &str| format!("{}\n", json!({"type":"event_msg",
-            "payload":{"type":"user_message","message":body}}));
-        let first = user("first");
-        let tail = user(&"x".repeat(20000));
-        save(&format!("{first}{}", tail.trim_end()))?;
-        let initial = read(&path, "codex", None)?;
-        assert_eq!(initial.mark.offset, first.len() as u64);
-        assert_eq!(show(&initial.rows), ["user:first"]);
-        save(&format!("{first}{tail}"))?;
-        let next = read(&path, "codex", Some(initial.mark))?;
-        assert!(!next.replace);
-        assert_eq!(next.rows.len(), 1);
-        assert_eq!(next.rows[0]["text"], "x".repeat(20000));
-        save(&format!("{}{tail}", user("other")))?;
-        let changed = read(&path, "codex", Some(next.mark))?;
-        assert!(changed.replace);
-        assert_eq!(changed.rows[0]["text"], "other");
-        let reopened = read(&path, "codex", Some(changed.mark))?;
-        assert!(!reopened.replace && reopened.rows.is_empty());
-        Ok(())
-    }
-    #[test]
-    fn legacy_codex_cursor_does_not_claim_external_input_by_first_line() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("rollout.jsonl");
-        let mark = serde_json::from_value(json!({"sent":[{"id":"local","text":"same"}]}))?;
-        let row = json!({"type":"response_item","payload":{"type":"message","role":"user",
-            "content":[{"type":"input_text","text":"same\nexternal"}]}});
-        fs::write(&path, format!("{row}\n"))?;
-        let news = read(&path, "codex", Some(mark))?;
-        assert_eq!(show(&news.rows), ["user:same\nexternal"]);
-        assert_eq!(news.mark.sent[0].id, "local");
-        assert!(news.mark.sent[0].text.is_empty());
-        Ok(())
-    }
-    #[test]
-    fn codex_claims_survive_reopen_and_out_of_order_turns() -> Result<()> {
-        let mut mark = Mark::default();
-        for i in 0..257 {
-            mark.sent(&format!("c{i}"), Some(&format!("t{i}")), "重复输入");
-        }
-        let saved = serde_json::to_string(&mark)?;
-        assert!(!saved.contains("重复输入"));
-        let mut mark: Mark = serde_json::from_str(&saved)?;
-        mark.native_turn = true;
-        mark.turn = "external".into();
-        mark.user(None, "重复输入\n附件");
-        assert!(!mark.own);
-        mark.user(Some("c0"), "重复输入");
-        assert!(!mark.own);
-        for i in [256, 0] {
-            mark.turn = format!("t{i}");
-            mark.user(None, "原生包装后的输入");
-            assert!(mark.own);
-            mark.user(None, "重复输入");
-            assert!(!mark.own);
-        }
-        assert_eq!(mark.sent.len(), 255);
-        Ok(())
-    }
-    #[test]
-    fn codex_command_history_preserves_argv_and_exit_status() -> Result<()> {
-        let dir=tempfile::tempdir()?;
-        let path=dir.path().join("rollout.jsonl");
-        fs::write(&path,item(json!({"type":"CommandExecution","id":"c","command":["git","status","--short"],"exit_code":3,"status":"failed"})))?;
-        let rows=read(&path,"codex",None)?.rows;
-        let entry:tedr_protocol::timeline::Entry=serde_json::from_value(rows[0].clone())?;
-        assert_eq!(entry.detail_text(),"git status --short");
-        assert!(matches!(entry.blocks[0],tedr_protocol::timeline::ContentBlock::ToolCall{exit_code:Some(3),..}));
-        Ok(())
-    }
-    #[test]
-    fn codex_record_keeps_tools_and_skips_own_turns_and_added_context() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("rollout.jsonl");
-        let raw = |role: &str, body: &str| {
-            format!(
-                "{}\n",
-                json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"text":body}]}})
-            )
-        };
-        let user = |id: &str, body: &str| item(json!({"type":"UserMessage","id":"u","client_id":id,"content":[{"text":body}]}));
-        fs::write(
-            &path,
-            [
-                raw("user", "<environment_context>x</environment_context>"),
-                raw("user", "外部提问"),
-                user("ext", "外部提问"),
-                item(json!({"type":"CommandExecution","id":"c1","command":["pwsh","-Command","rg foo"],"aggregated_output":"hit","status":"failed"})),
-                item(json!({"type":"FileChange","id":"f1","status":"completed","changes":{"a.rs":{"type":"update","unified_diff":"@@ -1 +1 @@\n-a\n+b"}}})),
-                raw("assistant", "好了"),
-                item(json!({"type":"AgentMessage","id":"m","content":[{"text":"好了"}]})),
-            ]
-            .concat(),
-        )?;
-        let first = read(&path, "codex", None)?;
-        assert!(first.replace);
-        assert_eq!(
-            show(&first.rows),
-            [
-                "user:外部提问",
-                "tool:rg foo",
-                "result:hit",
-                "tool:fileChange",
-                "diff:@@ -1 +1 @@\n-a\n+b",
-                "assistant:好了"
-            ]
-        );
-        assert_eq!(first.rows[1]["status"], "failed");
-
-        let mut mark = first.mark;
-        mark.sent("mine", Some("native-turn"), "同样的话");
-        let mut f = fs::File::options().append(true).open(&path)?;
-        let answer = |t: &str| item(json!({"type":"AgentMessage","id":"m","content":[{"text":t}]}));
-        write!(f, "{}{}", user("mine", "同样的话"), answer("tedr 已显示"))?;
-        let own = read(&path, "codex", Some(mark))?;
-        assert!(own.rows.is_empty() && !own.replace);
-        // The rest of our turn may be flushed later, then another client continues.
-        write!(f, "{}{}{}{{\"half", answer("迟到的一条"), user("other", "同样的话"), answer("外部回答"))?;
-        let next = read(&path, "codex", Some(own.mark))?;
-        assert_eq!(show(&next.rows), ["user:同样的话", "assistant:外部回答"]);
-        let last = read(&path, "codex", Some(next.mark))?;
-        assert!(last.rows.is_empty());
-        // Codex packs idle records: the same content, still found and not read twice.
-        let zst = dir.path().join("rollout.jsonl.zst");
-        fs::write(&zst, zstd::encode_all(fs::File::open(&path)?, 0)?)?;
-        drop(f);
-        fs::remove_file(&path)?;
-        assert!(signature(&path).is_some());
-        assert_eq!(read(&path, "codex", None)?.rows.len(), 11);
-        let idle = read(&path, "codex", Some(last.mark))?;
-        assert!(idle.rows.is_empty() && !idle.replace);
-        // A rewritten record is read again from the start.
-        fs::write(&path, user("ext", "新文件"))?;
-        let mark = Mark {
-            offset: 1 << 20,
-            ..Default::default()
-        };
-        assert!(read(&path, "codex", Some(mark))?.replace);
-        Ok(())
-    }
-    #[test]
-    fn old_codex_records_fall_back_to_messages() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("old.jsonl");
-        let line = |role: &str, body: &str| {
-            format!(
-                "{}\n",
-                json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"text":body}]}})
-            )
-        };
-        fs::write(
-            &path,
-            line("user", "# AGENTS.md instructions for x") + &line("user", "问") + &line("assistant", "答"),
-        )?;
-        assert_eq!(show(&read(&path, "codex", None)?.rows), ["user:问", "assistant:答"]);
-        Ok(())
-    }
-    #[test]
-    fn pi_record_keeps_order_thinking_and_failed_tools() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("pi.jsonl");
-        let line = |m: V| format!("{}\n", json!({"type":"message","message":m}));
-        fs::write(
-            &path,
-            line(json!({"role":"user","content":[{"type":"text","text":"问"}]}))
-                + &line(json!({"role":"assistant","content":[{"type":"thinking","thinking":"想"},{"type":"text","text":"先看"},{"type":"toolCall","id":"t","name":"bash","arguments":{"command":"ls"}}]}))
-                + &line(json!({"role":"toolResult","toolCallId":"t","isError":true,"content":[{"type":"text","text":"无"}]})),
-        )?;
-        let news = read(&path, "pi", None)?;
-        assert_eq!(
-            show(&news.rows),
-            ["user:问", "thinking:想", "assistant:先看", "tool:ls", "result:无"]
-        );
-        assert_eq!(news.rows[3]["status"], "failed");
-        Ok(())
-    }
-    #[test]
-    fn equal_length_replacement_invalidates_cursor() -> Result<()> {
-        let root=tempfile::tempdir()?;
-        for agent in ["codex","pi"] {
-            let path=root.path().join(format!("{agent}.jsonl"));
-            let line=|body:&str|{
-                let record=if agent=="pi" {json!({"type":"message","message":{"role":"user","content":body}})} else {json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":body}]}})};
-                format!("{record}\n")
-            };
-            let pad=line(&"x".repeat(5000));
-            let record=|body|format!("{pad}{}{pad}",line(body));
-            fs::write(&path,record("one"))?;
-            let old=read(&path,agent,None)?;
-            fs::write(&path,record("two"))?;
-            let changed=read(&path,agent,Some(old.mark))?;
-            assert!(changed.replace,"{agent}");
-            assert_eq!(changed.rows[1]["text"],"two");
-            fs::write(&path,record("two")+&line("three"))?;
-            let next=read(&path,agent,Some(changed.mark))?;
-            assert!(!next.replace);
-            assert_eq!(next.rows.len(),1);
-            assert_eq!(next.rows[0]["text"],"three");
-        }
-        Ok(())
-    }
-    #[test]
-    fn partial_line_waits_and_corrupt_line_rejects_the_batch()->Result<()> {
-        let root=tempfile::tempdir()?;
-        for agent in ["codex","pi"] {
-            let path=root.path().join(format!("{agent}.jsonl"));
-            let record=if agent=="pi" {json!({"type":"message","message":{"role":"user","content":"ok"}})} else {json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"ok"}]}})};
-            let prefix=format!("{record}\n");
-            fs::write(&path,format!("{prefix}{{"))?;
-            let first=read(&path,agent,None)?;
-            assert_eq!(first.mark.offset,prefix.len() as u64);
-            fs::write(&path,format!("{prefix}{{broken\n{record}\n"))?;
-            assert!(read(&path,agent,Some(first.mark)).is_err(),"{agent}");
-        }
-        Ok(())
-    }
-    #[test]
-    fn cursor_index_tracks_store_and_wal_not_just_metadata() -> Result<()> {
-        use std::time::Duration;
-        let root=tempfile::tempdir()?;
-        let base=root.path().join(".cursor");
-        let acp=base.join("acp-sessions/active");
-        for dir in [&acp,&base.join("chats/terminal"),&base.join("acp-sessions/empty")] {
-            fs::create_dir_all(dir)?;
-            fs::write(dir.join("meta.json"),json!({"cwd":root.path(),"title":"same","updatedAtMs":1,"hasConversation":!dir.ends_with("empty")}).to_string())?;
-            fs::write(dir.join("store.db"),[])?;
-        }
-        let mut seen=HashMap::new();
-        let mut scan=||discover(root.path(),&mut seen).into_iter().filter(|r|r["agent"]=="cursor").collect::<Vec<_>>();
-        let first=scan();
-        assert_eq!(first.len(),1);
-        assert_eq!(first[0]["native"],"active");
-        assert!(scan().is_empty());
-        for (file,t) in [("store.db",2_000_000_000),("store.db-wal",2_000_000_001)] {
-            let f=fs::File::create(acp.join(file))?;
-            f.set_modified(UNIX_EPOCH+Duration::from_secs(t))?;
-            drop(f);
-            let changed=scan();
-            assert_eq!(changed.len(),1,"{file}");
-            assert_eq!(changed[0]["updatedAt"],t*1000);
-            assert!(scan().is_empty());
-        }
-        Ok(())
-    }
-    #[test]
-    fn cursor_record_reads_only_new_rows() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("store.db");
-        let db = rusqlite::Connection::open(&path)?;
-        db.execute_batch("CREATE TABLE blobs(id TEXT PRIMARY KEY,data BLOB)")?;
-        let add = |v: V| {
-            db.execute(
-                "INSERT INTO blobs VALUES(?,?)",
-                rusqlite::params![v.to_string(), v.to_string().into_bytes()],
-            )
-        };
-        add(json!({"role":"user","content":[{"type":"text","text":"<user_info>x</user_info>"}]}))?;
-        add(json!({"role":"user","content":"<transcript_location>internal transcript path</transcript_location>"}))?;
-        add(json!({"role":"user","content":"<summary><user_query>old</user_query></summary>\n<transcript_location>internal</transcript_location>"}))?;
-        add(json!({"role":"user","content":[{"type":"text","text":"<user_query>\n问\n</user_query>"}]}))?;
-        add(json!({"role":"assistant","content":[{"type":"tool-call","toolCallId":"t","toolName":"Shell","args":{"command":"ls"}}]}))?;
-        add(json!({"role":"tool","content":[{"type":"tool-result","toolCallId":"t","result":"a.txt"}]}))?;
-        let news = read(&path, "cursor", None)?;
-        assert_eq!(show(&news.rows), ["user:问", "tool:ls", "result:a.txt"]);
-        let mut mark = news.mark;
-        mark.sent("r", None, "继续");
-        add(json!({"role":"user","content":"<user_query>继续\nC:/a.png</user_query>"}))?;
-        add(json!({"role":"assistant","content":[{"type":"text","text":"自己的"}]}))?;
-        assert!(read(&path, "cursor", Some(mark))?.rows.is_empty());
-        Ok(())
-    }
-}
+mod tests;

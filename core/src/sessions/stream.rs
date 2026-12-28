@@ -8,11 +8,21 @@ const FLUSH: Duration = Duration::from_millis(30);
 /// A Core that is killed loses at most this much of a reply.
 const SAVE: Duration = Duration::from_secs(1);
 
+#[derive(Default)]
 pub(super) struct Part {
     closed: bool,
     entry: Entry,
     sent: usize,
     saved: usize,
+}
+impl Part {
+    fn replace(&mut self, body: String, closed: bool) -> V {
+        self.saved = body.len();
+        self.sent = self.saved;
+        self.closed = closed;
+        self.entry.text = body;
+        json!(self.entry)
+    }
 }
 /// Readable without the session lock, which a starting Agent may hold for seconds.
 pub(super) type Tail = Arc<std::sync::Mutex<Vec<Part>>>;
@@ -94,6 +104,39 @@ impl Live {
         self.stream.phases.clear();
         Ok(())
     }
+    pub(super) async fn complete_text(
+        &mut self, core: &Core, kind: &'static str, item: String, body: String,
+        phase: tedr_protocol::timeline::MessagePhase,
+    ) -> Result<()> {
+        if self.turn.is_empty() || item.is_empty() { return Ok(()); }
+        if phase != tedr_protocol::timeline::MessagePhase::Unknown {
+            self.stream.phases.insert(item.clone(), phase);
+        }
+        if body.is_empty() && kind != "plan" { return Ok(()); }
+        self.stream.open = None;
+        let row = {
+            let mut tail = self.stream.tail.lock().unwrap();
+            let part = self.part(&mut tail, kind, item);
+            if part.entry.removed() { return Ok(()); }
+            if kind == "plan" && body.is_empty() { part.entry.status = Some("removed".into()); }
+            part.replace(body, true)
+        };
+        self.record(core, row, None).await
+    }
+    fn part<'a>(&self, tail: &'a mut Vec<Part>, kind: &str, item: String) -> &'a mut Part {
+        let phase = self.stream.phases.get(&item).cloned().unwrap_or_default();
+        if let Some(index) = tail.iter().position(|p| p.entry.kind == kind && p.entry.turn.item_id.as_ref() == Some(&item)) {
+            let part = &mut tail[index];
+            part.entry.turn.phase = phase;
+            return part;
+        }
+        let mut entry = Entry { id: format!("{}:{kind}:{item}", self.turn), kind: kind.into(), ..Default::default() };
+        entry.turn.id.clone_from(&self.stream.turn_id);
+        entry.turn.item_id = Some(item);
+        entry.turn.phase = phase;
+        tail.push(Part { entry, ..Default::default() });
+        tail.last_mut().unwrap()
+    }
     pub(super) async fn replace_draft(&mut self, core: &Core, old: &str, item: String,
         body: String, closed: bool, phase: tedr_protocol::timeline::MessagePhase) -> Result<()> {
         if self.turn.is_empty() { return Ok(()); }
@@ -103,127 +146,30 @@ impl Live {
                 && p.entry.turn.item_id.as_deref() == Some(old)) else { return Ok(()); };
             part.entry.turn.phase = self.stream.phases.get(&item).cloned().unwrap_or(phase);
             part.entry.turn.item_id = Some(item);
-            part.entry.text = body;
-            part.sent = part.entry.text.len();
-            part.saved = part.sent;
-            part.closed = closed;
-            json!(part.entry)
-        };
-        self.record(core, row, None).await
-    }
-    pub(super) async fn complete_text(
-        &mut self,
-        core: &Core,
-        kind: &'static str,
-        item: String,
-        body: String,
-        phase: tedr_protocol::timeline::MessagePhase,
-    ) -> Result<()> {
-        if self.turn.is_empty() || item.is_empty() {
-            return Ok(());
-        }
-        use tedr_protocol::timeline::MessagePhase;
-        if phase != MessagePhase::Unknown {
-            self.stream.phases.insert(item.clone(), phase);
-        }
-        if body.is_empty() && kind != "plan" {
-            return Ok(());
-        }
-        self.stream.open = None;
-        let id = format!("{}:{kind}:{item}", self.turn);
-        let row = {
-            let mut tail = self.stream.tail.lock().unwrap();
-            let removed = kind == "plan" && body.is_empty();
-            let entry = Entry {
-                blocks: vec![],
-                id: id.clone(),
-                kind: kind.into(),
-                text: body,
-                offset: None,
-                status: removed.then(|| "removed".into()),
-                time: None,
-                name: None,
-                call_id: None,
-                image: None,
-                turn: tedr_protocol::timeline::TurnMeta {
-                    id: self.stream.turn_id.clone(),
-                    phase: self.stream.phases.get(&item).cloned().unwrap_or_default(),
-                    item_id: Some(item),
-                    ..Default::default()
-                },
-            };
-            let mut part = Part {
-                closed: true,
-                saved: entry.text.len(),
-                sent: entry.text.len(),
-                entry,
-            };
-            let slot = tail.iter().position(|p| p.entry.kind == kind && p.entry.turn.item_id == part.entry.turn.item_id);
-            if let Some(index) = slot {
-                let old = &mut tail[index];
-                part.entry.id.clone_from(&old.entry.id);
-                *old = part;
-            } else {
-                tail.push(part);
-            }
-            json!(tail[slot.unwrap_or(tail.len()-1)].entry)
+            part.replace(body, closed)
         };
         self.record(core, row, None).await
     }
     pub(super) async fn delta(
-        &mut self,
-        core: &Core,
-        kind: &'static str,
-        item: String,
-        text: &str,
+        &mut self, core: &Core, kind: &'static str, mut item: String, text: &str,
     ) -> Result<()> {
-        let item = if item.is_empty() {
+        if item.is_empty() {
             if self.stream.open != Some(kind) {
                 self.stream.open = Some(kind);
                 self.stream.block += 1;
             }
-            self.stream.block.to_string()
-        } else {
-            item
-        };
-        let id = format!("{}:{kind}:{item}", self.turn);
+            item = self.stream.block.to_string();
+        }
         let new = {
             let mut tail = self.stream.tail.lock().unwrap();
-            let found = tail.iter_mut().find(|p| p.entry.kind == kind && p.entry.turn.item_id.as_ref() == Some(&item));
-            let new = found.is_none();
-            match found {
-                Some(part) if part.closed => return Ok(()),
-                Some(part) => part.entry.text.push_str(text),
-                None => tail.push(Part {
-                    closed: false,
-                    entry: Entry {
-                        blocks: vec![],
-                        turn: tedr_protocol::timeline::TurnMeta {
-                            id: self.stream.turn_id.clone(),
-                            item_id: Some(item.clone()),
-                            phase: self.stream.phases.get(&item).cloned().unwrap_or_default(),
-                            ..Default::default()
-                        },
-                        id,
-                        kind: kind.into(),
-                        text: text.into(),
-                        name: None,
-                        status: None,
-                        time: None,
-                        call_id: None,
-                        image: None,
-                        offset: None,
-                    },
-                    sent: 0,
-                    saved: 0,
-                }),
-            }
-            new
+            let len = tail.len();
+            let part = self.part(&mut tail, kind, item);
+            if part.closed { return Ok(()); }
+            part.entry.text.push_str(text);
+            tail.len() > len
         };
-        if new {
-            // Storing it now fixes its place before any tool that follows.
-            self.store(core).await?;
-        }
+        // Store a new block before a subsequent tool can claim its position.
+        if new { self.store(core).await?; }
         self.tick(core).await
     }
     pub(super) async fn tick(&mut self, core: &Core) -> Result<()> {
@@ -276,10 +222,11 @@ impl Live {
             return Ok(());
         }
         for row in &mut rows {
-            row.turn.id.clone_from(&self.stream.turn_id);
-            row.id = tedr_protocol::timeline::tool_row_id(&self.stream.turn_id, &row.id);
+            if row.turn.id.is_empty() { row.turn.id.clone_from(&self.stream.turn_id); }
+            row.id = tedr_protocol::timeline::tool_row_id(&row.turn.id, &row.id);
         }
-        for row in rows.iter_mut().filter(|r| r.kind == "tool") {
+        rows.retain(|row| !self.stream.tools.get(&row.id).is_some_and(Entry::removed));
+        for row in rows.iter_mut().filter(|r| r.kind == "tool" || r.removed()) {
             let id = row.id.clone();
             // Later updates may leave out what the first one said.
             if let Some(first) = self.stream.tools.get(&id) {
@@ -323,18 +270,15 @@ impl Live {
     }
 
     /// Picks up what other clients wrote to the session's own record.
-    fn can_sync(&self) -> bool {
-        self.turn.is_empty()
-            && !matches!(
-                self.row.view.status,
-                SessionStatus::Working | SessionStatus::Blocked
-            )
+    fn history_owner(&self) -> Option<(u64,u64)> {
+        (self.turn.is_empty() && !matches!(self.row.view.status, SessionStatus::Working | SessionStatus::Blocked))
+            .then_some((self.generation,self.stream.revision))
     }
     pub(crate) async fn refresh(core: &Core, id:&str) -> Result<()> {
         let slot=core.slot(id)?;
         let _importing=slot.importing.lock().await;
         let s=slot.lock().await;
-        if !s.can_sync() {return Ok(());}
+        let Some(owner) = s.history_owner() else {return Ok(())};
         let Some(path) = s.row.path.clone() else {
             return Ok(());
         };
@@ -345,15 +289,16 @@ impl Live {
             return Ok(());
         }
         let agent = s.kind().to_owned();
-        let generation=s.generation;
         drop(s);
         let mark = serde_json::from_value(core.db.get("native", id).await?)?;
         let (path,news) = tokio::task::spawn_blocking(move || history::read(&path, &agent, mark).map(|news|(path,news))).await??;
         let mut s=slot.lock().await;
-        if !s.can_sync() || s.generation!=generation || s.row.path.as_ref()!=Some(&path) {return Ok(());}
+        if s.history_owner() != Some(owner) || s.row.path.as_ref() != Some(&path) {
+            return Ok(());
+        }
         let reload=news.replace || news.rows.len()>100;
-        let changes=if reload {vec![]} else {news.rows.clone()};
-        core.db
+        let unmatched = news.mark.unmatched;
+        let changes = core.db
             .import(id, news.rows, json!(news.mark), news.replace)
             .await?;
         s.seen = Some(signature);
@@ -362,6 +307,7 @@ impl Live {
         } else if !changes.is_empty() {
             s.timeline(core, changes, None);
         }
+        if unmatched { s.history_unmatched(core); }
         Ok(())
     }
     /// Remembers that the next matching turn in the record is already on screen.
@@ -374,7 +320,21 @@ impl Live {
         let mut mark: history::Mark =
             serde_json::from_value::<Option<_>>(stored)?.unwrap_or_default();
         let turn = (self.kind() == "codex").then_some(self.stream.turn_id.as_str());
-        mark.sent(&r.id, turn, &r.text);
+        mark.sent(&r.id, turn);
         core.db.put("native", self.id(), &json!(mark)).await
     }
+}
+
+#[test]
+fn history_read_cannot_commit_after_an_intervening_turn() {
+    let mut live=Live::new(Record::from_history(&json!({"agent":"pi","native":"file"})));
+    let owner=live.history_owner().unwrap();
+    live.turn="new".into();
+    assert!(live.history_owner().is_none());
+    live.stream.revision+=1;
+    live.turn.clear();
+    assert_ne!(live.history_owner(),Some(owner));
+    let next=live.history_owner().unwrap();
+    live.generation+=1;
+    assert_ne!(live.history_owner(),Some(next));
 }

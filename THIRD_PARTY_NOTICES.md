@@ -1,5 +1,7 @@
 # Third-party notices
 
+Existing Rust dependencies used for protocol types and codecs: [agent-client-protocol 5.10.0](https://docs.rs/agent-client-protocol/5.10.0/), [agent-client-protocol-schema 1.26.1](https://docs.rs/agent-client-protocol-schema/1.26.1/) and [pi-rpc 0.5.0](https://docs.rs/pi-rpc/0.5.0/), Apache-2.0. No vendored SDK source. See [usage boundaries](core/UPSTREAM.md).
+
 Orca turn folding, Codex history, Pi RPC, ACP replay and adapted tests, Copyright (c) 2026 Lovecast Inc. [MIT license](core/vendor/orca/LICENSE), [adaptation notes](core/UPSTREAM.md).
 
 Herdr Core `b7a5ad18`, Apache-2.0. Framing and process management: [license](core/vendor/herdr/LICENSE), [sources and modifications](core/UPSTREAM.md).

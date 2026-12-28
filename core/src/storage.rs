@@ -5,6 +5,29 @@ use std::{path::Path,sync::Arc};
 use tokio::sync::Mutex;
 mod navigation;
 
+fn protected(old: &V, new: &V) -> bool {
+    let terminal = |s:&V| matches!(s.as_str(),Some("completed"|"failed"|"interrupted"));
+    old["kind"] == new["kind"] && old["turn"]["id"] == new["turn"]["id"] && (
+        old["status"] == "removed" || (new["status"] != "removed" && (
+            (terminal(&old["status"]) && new["status"] == "running") ||
+            (terminal(&old["turn"]["status"]) && matches!(new["turn"]["status"].as_str(),Some("running"|"waiting")))
+        )))
+}
+
+fn save_rows(tx: &Connection, key: &str, rows: Vec<V>, importing: bool) -> Result<Vec<V>> {
+    let mut changes = Vec::new();
+    let mut lookup = tx.prepare_cached("SELECT body FROM messages WHERE session=? AND id=?")?;
+    let mut stmt = tx.prepare_cached("INSERT INTO messages(session,id,body) VALUES(?,?,?) ON CONFLICT(session,id) DO UPDATE SET body=excluded.body")?;
+    for e in rows {
+        let id=e["id"].as_str().ok_or_else(||anyhow::anyhow!("missing id"))?;
+        if importing && let Some(old) = lookup.query_row(params![key,id], |r| r.get::<_,String>(0)).optional()?
+            && protected(&serde_json::from_str(&old)?, &e) {continue;}
+        stmt.execute(params![key,id,e.to_string()])?;
+        if importing { changes.push(e); }
+    }
+    Ok(changes)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ReplayResult { Changed, Unchanged, Unmatched, Partial }
 
@@ -58,9 +81,7 @@ impl Store {
         let key=key.to_owned();
         self.query(move|c|{
             let tx=c.transaction()?;
-            {let mut stmt=tx.prepare_cached("INSERT INTO messages(session,id,body) VALUES(?,?,?) ON CONFLICT(session,id) DO UPDATE SET body=excluded.body")?;
-            for e in entries {let id=e["id"].as_str().ok_or_else(||anyhow::anyhow!("missing id"))?;
-                stmt.execute(params![key,id,e.to_string()])?;}}
+            save_rows(&tx,&key,entries,false)?;
             tx.commit()?;Ok(())
         }).await
     }
@@ -69,11 +90,14 @@ impl Store {
         Self::run(&self.pages,move|c|Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE session=?)",[key],|r|r.get(0))?)).await
     }
     /// Stores rows read from an Agent's own record together with how far it was read.
-    pub async fn import(&self,key:&str,mut entries:Vec<V>,mark:V,replace:bool)->Result<()>{
+    pub async fn import(&self,key:&str,mut entries:Vec<V>,mark:V,replace:bool)->Result<Vec<V>>{
         let key=key.to_owned();
         self.query(move|c|{
             let tx=c.transaction()?;
-            if replace&&!entries.is_empty(){
+            if replace && entries.is_empty() {
+                let cached: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE session=?)", [&key], |r| r.get(0))?;
+                ensure!(!cached, "原生历史重建为空，已保留本地记录");
+            } else if replace {
                 // Old tool IDs need their new sequence too. Keep local-only rows by
                 // anchoring each to its preceding surviving item, in original order.
                 let mut positions=std::collections::HashMap::new();
@@ -96,15 +120,20 @@ impl Store {
                     let mut rows=stmt.query([&key])?;let mut after=None;
                     while let Some(old)=rows.next()?{
                         let id:String=old.get(0)?;
-                        if let Some(i)=positions.get(&id){after=Some(*i);continue;}
                         let value:V=serde_json::from_str(&old.get::<_,String>(1)?)?;
+                        if let Some(&i)=positions.get(&id) {
+                            if protected(&value, &entries[i]) { entries[i] = value; }
+                            after=Some(i);
+                            continue;
+                        }
                         if (value["origin"]!="native" || value["linked"]==true) && let Some(i)=identity(&value).and_then(|key|native_items.remove(&key)).flatten() {
                             entries[i]["id"]=json!(id);
+                            if protected(&value, &entries[i]) { entries[i] = value; }
                             entries[i]["linked"]=json!(true);
                             after=Some(i);
                             continue;
                         }
-                        if value["origin"]!="native"&&!id.starts_with("native:")&&!id.starts_with("cursor:"){local.push((after,value));}
+                        if value["linked"]==true || (value["origin"]!="native"&&!id.starts_with("native:")&&!id.starts_with("cursor:")){local.push((after,value));}
                     }
                 }
                 if !local.is_empty(){
@@ -116,10 +145,9 @@ impl Store {
                 }
                 tx.execute("DELETE FROM messages WHERE session=?",[&key])?;
             }
-            {let mut stmt=tx.prepare_cached("INSERT INTO messages(session,id,body) VALUES(?,?,?) ON CONFLICT(session,id) DO UPDATE SET body=excluded.body")?;
-            for e in entries {let id=e["id"].as_str().ok_or_else(||anyhow::anyhow!("missing id"))?;stmt.execute(params![key,id,e.to_string()])?;}}
+            let changes = save_rows(&tx,&key,entries,true)?;
             tx.execute("INSERT INTO kv VALUES ('native',?,?) ON CONFLICT(bucket,k) DO UPDATE SET v=excluded.v",params![key,mark.to_string()])?;
-            tx.commit()?;Ok(())
+            tx.commit()?;Ok(changes)
         }).await
     }
     pub(crate) async fn catch_up(&self,key:&str,entries:Vec<tedr_protocol::timeline::Entry>)->Result<ReplayResult>{
@@ -131,67 +159,57 @@ impl Store {
             let mut boundary=latest.is_none().then_some(0);
             let mut gaps=std::collections::BTreeMap::new();
             let mut previous=None;
+            let mut changed=false;
             {
-                let mut lookup=tx.prepare_cached("SELECT seq,body->>'origin'='native' AND body->>'kind'=?3 AND body->>'$.turn.id'=?4 AND body->>'$.turn.itemId' IS ?5 FROM messages WHERE session=?1 AND id=?2")?;
+                let mut lookup=tx.prepare_cached("SELECT seq,body FROM messages WHERE session=? AND id=?")?;
+                let mut update=tx.prepare_cached("UPDATE messages SET body=? WHERE seq=?")?;
                 let mut seen=std::collections::HashSet::new();
                 for (i,row) in entries.iter().enumerate() {
                     if !seen.insert(&row.id) {return Ok(ReplayResult::Unmatched);}
-                    let Some((seq,matched))=lookup.query_row(params![key,row.id,row.kind,row.turn.id,row.turn.item_id],|r| {
-                        Ok((r.get::<_,i64>(0)?,r.get::<_,Option<bool>>(1)?))
+                    let Some((seq,body))=lookup.query_row(params![key,row.id],|r| {
+                        Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))
                     }).optional()? else {continue};
-                    if matched!=Some(true) || row.turn.id.is_empty() {
-                        return Ok(ReplayResult::Unmatched);
-                    }
+                    let mut saved:V=serde_json::from_str(&body)?;
+                    if saved["origin"]!="native" || row.turn.id.is_empty() || saved["kind"]!=row.kind
+                        || saved["turn"]["id"]!=row.turn.id || saved["turn"]["itemId"]!=json!(row.turn.item_id)
+                        || saved["callId"]!=json!(row.call_id) { return Ok(ReplayResult::Unmatched); }
                     if let Some((left,from))=previous {
                         if seq<=left {return Ok(ReplayResult::Unmatched);}
                         if from<i {gaps.insert(seq,from..i);}
                     }
                     previous=Some((seq,i+1));
                     if Some(seq)==latest {boundary=Some(i+1);}
-                }
-            }
-            let start=boundary.unwrap_or(entries.len());
-            let mut changed=0;
-            {
-                let mut find=tx.prepare_cached("SELECT body FROM messages WHERE session=? AND id=? AND body->>'origin'='native'")?;
-                let mut update=tx.prepare_cached("UPDATE messages SET body=? WHERE session=? AND id=?")?;
-                for row in &entries[..start] {
-                    if row.turn.id.is_empty() {continue;}
-                    let Some(body)=find.query_row(params![key,row.id],|r|r.get::<_,String>(0)).optional()? else {continue};
-                    let mut saved:V=serde_json::from_str(&body)?;
-                    let previous:tedr_protocol::timeline::Entry=serde_json::from_value(saved.clone())?;
-                    if let Some(next)=row.reconcile_replay(&previous) {
+                    if let Some(next)=row.reconcile_replay(&serde_json::from_value(saved.clone())?) {
+                        let next=json!(next);
+                        if protected(&saved,&next) { continue; }
                         saved.as_object_mut().unwrap().remove("blocks");
-                        saved.as_object_mut().unwrap().extend(json!(next).as_object().unwrap().clone());
-                        changed+=update.execute(params![saved.to_string(),key,row.id])?;
+                        saved.as_object_mut().unwrap().extend(next.as_object().unwrap().clone());
+                        update.execute(params![saved.to_string(),seq])?;
+                        changed=true;
                     }
-                }
-                // Reposition only the affected suffix; never reserialize local bodies.
-                if let Some((&first,_))=gaps.first_key_value() {
-                    let mut suffix=tx.prepare("SELECT seq FROM messages WHERE session=? AND seq>=? ORDER BY seq")?;
-                    let seqs=suffix.query_map(params![key,first],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-                    let mut next:i64=tx.query_row("SELECT max(seq) FROM messages",[],|r|r.get(0))?;
-                    let mut shift=tx.prepare("UPDATE messages SET seq=? WHERE seq=? AND session=?")?;
-                    for seq in seqs {
-                        if let Some(range)=gaps.remove(&seq) {
-                            for row in &entries[range] {
-                                let mut v=json!(row);v["origin"]=json!("native");
-                                next+=1;
-                                changed+=tx.execute("INSERT INTO messages(seq,session,id,body) VALUES(?,?,?,?)",params![next,key,row.id,v.to_string()])?;
-                            }
-                        }
-                        next+=1;
-                        shift.execute(params![next,seq,key])?;
-                    }
-                }
-                let mut stmt=tx.prepare_cached("INSERT INTO messages(session,id,body) VALUES(?,?,?) ON CONFLICT(session,id) DO NOTHING")?;
-                for batch in entries[start..].chunks(256){
-                    for row in batch {let mut v=json!(row);v["origin"]=json!("native");changed+=stmt.execute(params![key,row.id,v.to_string()])?;}
                 }
             }
+            let insert = |slice:&[tedr_protocol::timeline::Entry]| -> Result<bool> {
+                for batch in slice.chunks(256) {
+                    let rows=batch.iter().map(|row| {let mut v=json!(row);v["origin"]=json!("native");v}).collect();
+                    save_rows(&tx,&key,rows,false)?;
+                }
+                Ok(!slice.is_empty())
+            };
+            // Only shift the suffix when replay proves both sides of a gap.
+            if let Some((&first,_))=gaps.first_key_value() {
+                let mut suffix=tx.prepare("SELECT seq FROM messages WHERE session=? AND seq>=? ORDER BY seq")?;
+                let seqs=suffix.query_map(params![key,first],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                let mut shift=tx.prepare("UPDATE messages SET seq=(SELECT max(seq)+1 FROM messages) WHERE seq=?")?;
+                for seq in seqs {
+                    if let Some(range)=gaps.remove(&seq) {changed |= insert(&entries[range])?;}
+                    shift.execute([seq])?;
+                }
+            }
+            if let Some(start)=boundary {changed |= insert(&entries[start..])?;}
             tx.commit()?;
             let skipped_tail=boundary.is_none() && previous.is_some_and(|(_,end)|end<entries.len());
-            Ok(match (changed>0,boundary) {
+            Ok(match (changed,boundary) {
                 (true,_) if skipped_tail=>ReplayResult::Partial,
                 (true,_)=>ReplayResult::Changed,
                 (false,None)=>ReplayResult::Unmatched,
@@ -254,6 +272,32 @@ impl Store {
         assert_eq!(rows,complete);
         Ok(())
     }
+    #[tokio::test]
+    async fn rebuild_does_not_revive_a_removed_plan() -> Result<()> {
+        let dir=tempfile::tempdir()?;
+        let db=Store::open(dir.path())?;
+        let mut row=json!({"id":"p","kind":"plan","origin":"native","status":"removed","turn":{"id":"t","itemId":"p"}});
+        db.upsert("s",vec![row.clone()]).await?;
+        row["status"]=json!("running");
+        db.import("s",vec![row.clone()],json!({}),true).await?;
+        drop(db);
+        let db=Store::open(dir.path())?;
+        assert!(db.import("s",vec![row],json!({}),false).await?.is_empty());
+        assert_eq!(db.page("s",i64::MAX).await?.0[0]["status"],"removed");
+        Ok(())
+    }
+    #[tokio::test]
+    async fn empty_rebuild_keeps_the_previous_cursor() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(dir.path())?;
+        let old = json!({"offset":100});
+        db.import("s", vec![json!({"id":"a","origin":"native"})], old.clone(), false).await?;
+        assert!(db.import("s", vec![], json!({"offset":0}), true).await.is_err());
+        assert_eq!(db.get("native", "s").await?, old);
+        assert!(db.any("s").await?);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn replay_fills_gaps_without_a_matching_tail_and_rejects_reordering()->Result<()> {
         use tedr_protocol::timeline::Entry;

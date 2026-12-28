@@ -23,6 +23,17 @@ impl Activity {
         let decoded = event(v, native, turn);
         if matches!(decoded, Event::Ignore) { return decoded; }
         let item = &v["params"]["item"];
+        let id = item["id"].as_str().or(v["params"]["itemId"].as_str());
+        if let Some(id) = id.filter(|id| !id.is_empty()) {
+            if v["method"] == "item/completed" {
+                // A corrected snapshot can update its row, never retire a newer draft.
+                if !self.closed.insert(id.to_owned()) && matches!(decoded, Event::TextItem { .. }) {
+                    return if self.retired.contains(id) { Event::Ignore } else { decoded };
+                }
+            } else if self.closed.contains(id) && (v["method"] == "item/started" || matches!(decoded, Event::Delta { .. })) {
+                return Event::Ignore;
+            }
+        }
         if matches!(decoded, Event::Boundary) && item["type"] == "userMessage" {
             let body = item["text"].as_str().map(str::to_owned).unwrap_or_else(||crate::history::content(&item["content"]));
             if let Some(rows) = self.helpers.notification(&body) {
@@ -31,7 +42,7 @@ impl Activity {
         }
         if item["type"] == "collabAgentToolCall" && matches!(decoded, Event::Tool(_)) {
             self.draft = None;
-            let rows = self.helpers.call(item, v["method"] == "item/started");
+            let rows = self.helpers.call(item, v["method"] == "item/started", turn);
             return if rows.is_empty() { Event::Ignore } else { Event::Tool(rows) };
         }
         if item["type"] == "agentMessage" && item["delivery"] == "async" {
@@ -46,10 +57,6 @@ impl Activity {
         };
         if let Some((id, body, closed)) = output {
             if self.retired.contains(id) { return Event::Ignore; }
-            if self.closed.contains(id) {
-                return if closed { decoded } else { Event::Ignore };
-            }
-            if closed && !body.is_empty() { self.closed.insert(id.clone()); }
             if !id.is_empty() && !body.is_empty() && !self.asynchronous.contains(id) {
                 let previous = self.draft.take();
                 if !closed { self.draft = Some(id.clone()); }
@@ -110,6 +117,21 @@ fn continues(relay: &str, id: &str) -> bool {
 }
 
 #[test]
+fn terminal_frames_cannot_reopen_items_or_claim_success() {
+    let mut activity = Activity::default();
+    for kind in ["plan", "agentMessage", "commandExecution"] {
+        let mut frame = json!({"method":"item/completed","params":{"turnId":"t","item":{"type":kind,"id":kind,"text":"done"}}});
+        activity.decode(&frame, "s", "t");
+        frame["method"] = json!("item/started");
+        assert!(matches!(activity.decode(&frame, "s", "t"), Event::Ignore), "{kind}");
+    }
+    for status in ["inProgress", "unknown", ""] {
+        let frame = json!({"method":"turn/completed","params":{"threadId":"s","turn":{"id":"t","status":status,"items":[]}}});
+        assert!(matches!(activity.decode(&frame, "s", "t"), Event::Completed {error,..} if !error.is_empty()));
+    }
+}
+
+#[test]
 fn closed_snapshot_does_not_supersede_new_draft() {
     let mut activity = Activity::default();
     let frame = json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"done","text":"prior"}}});
@@ -159,14 +181,21 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
         "item/started" | "item/completed" if p["item"]["type"] == "imageGeneration" => {
             orca_codex_image::generation(&p["item"]).map_or(Event::Ignore, Event::Media)
         }
-        "turn/completed" => Event::Completed {
-            interrupted: p["turn"]["status"] == "interrupted",
-            error: match text(&p["turn"]["error"]["message"]) {
-                message if !message.trim().is_empty() => message.into(),
-                _ if p["turn"]["status"] == "failed" => "Codex 请求失败".into(),
-                _ => String::new(),
-            },
-        },
+        "turn/completed" => {
+            // App Server v2 TurnStatus: inProgress is not a terminal acknowledgement.
+            use tedr_protocol::timeline::TurnStatus::*;
+            let status = serde::Deserialize::deserialize(&p["turn"]["status"]);
+            let message = text(&p["turn"]["error"]["message"]);
+            Event::Completed {
+                interrupted: matches!(status, Ok(Interrupted)),
+                error: match status {
+                    _ if !message.trim().is_empty() => message.into(),
+                    Ok(Completed | Interrupted) => String::new(),
+                    Ok(Failed) => "Codex 请求失败".into(),
+                    _ => "Codex 未确认结束状态".into(),
+                },
+            }
+        }
         "thread/tokenUsage/updated" => {
             let u = &p["tokenUsage"];
             Event::Usage(tedr_protocol::Usage {
@@ -286,8 +315,12 @@ impl Agent {
                 json!({"threadId":self.native,"clientUserMessageId":id,"input":input}),
             )
             .await?;
-        self.turn = text(&v["turn"]["id"]).into();
-        self.codex_activity = Activity { usage: self.codex_activity.usage, ..Default::default() };
+        self.turn = v["turn"]["id"].as_str().filter(|s| !s.trim().is_empty())
+            .ok_or(AgentError::Unconfirmed)?.into();
+        self.codex_activity = Activity {
+            helpers: std::mem::take(&mut self.codex_activity.helpers),
+            usage: self.codex_activity.usage, ..Default::default()
+        };
         Ok(())
     }
     pub(super) async fn interrupt_codex(&self) -> Result<()> {

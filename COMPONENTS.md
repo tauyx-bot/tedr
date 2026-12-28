@@ -23,7 +23,7 @@
 
 共享回复选择在 `protocol/src/timeline/fold.rs`。GPUI 负责显示、附件位置及交互；原生消息来源筛选在 Core。模块差异以 [协议覆盖清单](docs/PROTOCOL-COVERAGE.md) 为准。
 
-轮次阅读：Codex App Server、Cursor ACP、Pi RPC 共用 Entry、TurnMeta 和 SQLite 消息表。Cursor 仅支持 ACP，不读取终端历史。`orca_turns.rs`、`orca_codex.rs`、`pi_branch.rs` 局部移植 Orca 轮次、历史及分支规则（MIT），GPUI 使用 Zeron ListState 锚点和二级工具摘要。详见 [来源](core/UPSTREAM.md) 和 [覆盖清单](docs/PROTOCOL-COVERAGE.md)。
+轮次阅读：三条原生协议共用 Entry、TurnMeta 和 SQLite 消息表。`protocol/src/timeline/fold.rs` 提供轮次边界、可见回复、过程、状态提示和复制范围；`orca_turns.rs` 组装 GPUI 行，沿用 Zeron ListState 锚点、二级工具摘要和 Sheprd 正文。命名计划复用已有计划正文及步骤展示。详见 [来源](core/UPSTREAM.md) 和 [覆盖清单](docs/PROTOCOL-COVERAGE.md)。
 
 Core 内部使用共享 Rust 类型、Tokio mpsc/oneshot 和 SQLite。`providers` 负责各 Agent 的原生事件和交互编码，`runtime/models.rs` 负责模型目录和偏好。桌面 `desk.rs` 同步状态，`sidebar/` 与 `controls/` 按功能持有 GPUI 视图。未新增运行时或 crate。
 
@@ -39,7 +39,7 @@ DSH Web `e018ed8b99` 的 InputBar、ModelSelect、ApprovalPanel、QuestionCompos
 | [app/vendor/chat-list/src](app/vendor/chat-list/UPSTREAM.md) 下的 `sheprd_*.rs` | Sheprd `crates/sheprd-gpui/src/chat`，富文本、代码框、补丁、选字、图片 | 接入本地行模型和主题。`sheprd_terminal_painter.rs` 只提取图片处理。 |
 | `app/tedr/src/timeline/sheprd_{view,interaction,pictures}.rs` | 同一 Sheprd 提交的 `chat/view.rs`、`chat/view/selection.rs`、`chat/view/viewer.rs` 等 | 接入单窗口、选择、预览和只读提问。 |
 | [app/vendor/multiline-input/src](app/vendor/multiline-input/UPSTREAM.md) 下的 `sheprd_*.rs` | Sheprd `multiline_input`、`caret`、`words`、`text_editing` | 输入法、撤销、选择、滚动；`sheprd_lib.rs` 是本地入口。 |
-| `protocol`、`core` | Herdr 分帧及进程管理、Tokio、rusqlite、pi-rpc、ACP | 进程内本机 Runtime、原生 IPC 与跨机 TCP。Orca 仅作行为参考。 |
+| `protocol`、`core` | Herdr 分帧及进程管理、Tokio、rusqlite、pi-rpc、ACP | 进程内本机 Runtime、原生 IPC 与跨机 TCP。Orca 的局部移植与行为参考见 [Core 来源](core/UPSTREAM.md)。 |
 
 ## 固定版本与许可
 
@@ -87,6 +87,41 @@ DSH Web `e018ed8b99` 的 InputBar、ModelSelect、ApprovalPanel、QuestionCompos
 ### Agent 图标
 Agent 品牌资源：`app/tedr/sheprd_codex.svg`、`app/tedr/sheprd_pi.svg` 原样取自 Sheprd `c0c291e3be4d9d6949743f0d832c0537f51be43d` 的 `assets/icons/providers/{codex,pi}.svg`（Apache-2.0，沿用 Sheprd 许可声明）。组件库只有通用符号，故通过 GPUI AssetSource 注册品牌图形，供侧栏和输入区共用。
 
-### 性能记录
+## 上游查找路径（不表示已移植）
 
-[历史实验及完整 Runtime 测量](docs/REGRESSION.md)。
+[Ghostex](https://github.com/maddada/Ghostex) `2d3a052e`，MIT；子仓库只取 `.dependencies/gpui-component`（Apache-2.0）。Sheprd 提交见上方固定版本表。
+
+### Sheprd：按能力查找
+
+路径省略了前缀 `sheprd/crates/`。
+
+| 要做什么 | 看哪里 |
+|---|---|
+| 输入框、中文输入法 | `sheprd-gpui/src/multiline_input.rs` 和同名目录 |
+| 输入区、撤销与提问 | `sheprd-gpui/src/chat/view/composer.rs`、`chat/view/entries/questions.rs`，对应测试见 `chat/tests/` |
+| 列表增量更新、平滑跟随 | `sheprd-gpui/src/chat/list.rs`、`chat/glide.rs` |
+| Markdown 解析 / 绘制 | `sheprd-gpui/src/chat/rich.rs`、`chat/view/rich.rs` 和同名目录 |
+| 代码块、公式和图片 | `sheprd-gpui/src/chat/code_block.rs`、`chat/visual.rs` |
+| 跨消息选字 | `sheprd-gpui/src/chat/selection.rs`、`chat/view/selection.rs` |
+| 渲染前的数据准备 | `sheprd-gpui/src/chat/prepared.rs` |
+| 消息、工具、气泡布局 | `sheprd-gpui/src/chat/view/entries.rs`、`view/tool_pane.rs`、`view/layout/bubbles.rs` |
+| 组件用到的聊天类型（按需移入） | `sheprd-chat-protocol/src/` |
+| 聊天协议和桥接程序（仅参考） | `sheprd-chat-protocol/README.md`、`sheprd-acp/README.md` |
+| herdr-core 客户端对照 | `sheprd-core-client/src/connection.rs`、`stream.rs` |
+
+规范和背景：`sheprd/docs/engineering-guide.md`（GPUI、界面反馈、协议安全）、`docs/crate-map.md`、`docs/rich-chat.md`、`docs/windows-qa.md`。
+
+### Ghostex：补充组件与渲染优化
+
+路径省略了前缀 `Ghostex/apps/desktop/src/app/native_chat/`。
+
+| 问题 | 看哪里 |
+|---|---|
+| Markdown 解析结果的有上限缓存、只追加新文字 | `rich_markdown.rs` 里的 `TextViewCache` |
+| 展开折叠时位置不跳 | `disclosure_anchor.rs` |
+| 新回答的滚动定位 | `answer_anchor.rs`、`scroll_bottom.rs` |
+| 已发送但还没出现在记录里的消息 | `send_watch.rs` |
+| 上下文用量、模式、权限、计划、排队 | `context_meter.rs`、`mode_section.rs`、`permission_card.rs`、`plan_card.rs`、`queue.rs` |
+| 发送问题怎么排查 | `Ghostex/ai/chat-send-debugging.md` |
+
+Ghostex 使用 Zed GPUI 和自己的组件库；移植前核对本仓库锁定的接口，不匹配时仅参考行为。

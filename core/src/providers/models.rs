@@ -45,14 +45,12 @@ impl Agent {
                         if id.is_empty() || m["hidden"] == true || !seen.insert(id.to_string()) {
                             continue;
                         }
-                        let efforts = items(&m["supportedReasoningEfforts"])
-                            .iter()
-                            .filter_map(|e| e["reasoningEffort"].as_str().or(e.as_str()))
-                            .collect::<Vec<_>>();
                         rows.push(tedr_protocol::Model {
                             id: id.into(),
                             name: m["displayName"].as_str().unwrap_or(id).into(),
-                            reasoning: efforts.into_iter().map(str::to_owned).collect(),
+                            reasoning: items(&m["supportedReasoningEfforts"]).iter()
+                                .filter_map(|e| e["reasoningEffort"].as_str().or(e.as_str()).map(str::to_owned))
+                                .collect(),
                         });
                     }
                     cursor = page["nextCursor"].clone();

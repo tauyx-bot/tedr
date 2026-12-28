@@ -129,6 +129,27 @@ fn visible_commentary_is_copyable(){
     assert_eq!(transcript.answer(transcript.rows.last().unwrap().answer.unwrap()),"用户追加前的答复");
 }
 #[test]
+fn late_activity_keeps_one_disclosure_and_its_own_prompt() {
+    let mut b = batch("");
+    b.entries = [("a", "user"), ("a", "tool"), ("b", "user"), ("b", "assistant"),
+        ("a", "tool"), ("a", "assistant")].iter().enumerate().map(|(i,&(turn,kind))| {
+        let mut row = Entry { id:format!("r{i}"), kind:kind.into(), text:format!("words{i}"), ..Default::default() };
+        row.turn.id = turn.into();
+        row
+    }).collect();
+    let mut t=Transcript::default();
+    t.apply(b);
+    assert_eq!(t.rows.iter().filter(|r| r.kind.as_ref()=="process").count(),1);
+    let last=t.rows.last().unwrap();
+    assert_eq!(last.prompt,Some(0));
+    assert_eq!(t.prompt(last.prompt.unwrap()),t.text(&t.rows[0]));
+    assert_eq!(t.text(last),last.body.as_ref());
+    assert_eq!(t.answer(last.answer.unwrap()),"words5");
+    t.process("turn:a");
+    assert_eq!(t.rows.iter().filter(|r| r.kind.as_ref()=="tools").count(),2);
+    assert_eq!(t.rows.iter().filter(|r| r.kind.as_ref()=="assistant").map(|r|r.message).collect::<Vec<_>>(),[3,5]);
+}
+#[test]
 fn steer_keeps_previous_and_first_split_reply() {
     let mut b=batch("");
     let seed=b.entries.pop().unwrap();

@@ -17,6 +17,7 @@ impl Live {
         answer: Option<(&str, &std::collections::BTreeMap<String, Vec<String>>)>,
         selected: Option<&str>,
     ) -> Result<()> {
+        ensure!(!self.stopped, "请求已结束");
         let ask = self.ask.as_ref().ok_or_else(|| anyhow!("请求已结束"))?;
         let agent = self.agent.as_ref().ok_or_else(|| anyhow!("连接不可用"))?;
         ask.respond(agent, answer, selected).await?;
@@ -45,15 +46,8 @@ impl Live {
     }
     /// Tells the Agent that nobody will answer, so it does not wait forever.
     async fn refuse(&mut self, core: &Core, v: &V, why: &str) -> Result<()> {
-        let reply = if v["type"] == "extension_ui_request" {
-            json!({"type":"extension_ui_response","id":v["id"],"cancelled":true})
-        } else {
-            json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"not supported by tedr"}})
-        };
         let agent = self.agent.as_ref().ok_or(AgentError::Disconnected)?;
-        agent.pipe.write(reply).await?;
-        let name = v["method"].as_str().unwrap_or_default();
-        let text = format!("未处理 Agent 的请求 {name}：{why}");
+        let text = Interaction::refuse(agent, v, why).await?;
         self.record(
             core,
             json!({"id":Uuid::new_v4().to_string(),"kind":"error","text":text}),
@@ -150,33 +144,18 @@ impl Live {
             self.flush(core);
         }
         match event {
-            Event::Steps { item, blocks } => {
+            Event::Receipt(receipt) => {
                 if !self.turn.is_empty() {
-                    let removed = blocks.is_empty();
-                    let row = tedr_protocol::timeline::Entry {
-                        id: format!("{}:plan:{item}", self.turn),
-                        kind: "plan".into(),
-                        blocks,
-                        text: if removed {
-                            String::new()
-                        } else {
-                            "计划步骤".into()
-                        },
-                        status: removed.then(|| "removed".into()),
-                        turn: tedr_protocol::timeline::TurnMeta {
-                            id: self.stream.turn_id.clone(),
-                            item_id: Some(item),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    };
-                    self.stream.open = None;
-                    self.record(core, json!(row), None).await?;
+                    let stored = core.db.get("native", self.id()).await?;
+                    if let Some(mut mark) = serde_json::from_value::<Option<crate::history::Mark>>(stored)? {
+                        mark.confirm(&self.turn, receipt);
+                        core.db.put("native", self.id(), &json!(mark)).await?;
+                    }
                 }
             }
             Event::Media(mut row) => {
                 if !self.turn.is_empty() {
-                    row.id=format!("{}:media:{}",self.turn,row.id);
+                    row.id = format!("{}:media:{}",self.turn,row.id);
                     row.turn.id.clone_from(&self.stream.turn_id);
                     self.stream.open = None;
                     self.record(core, json!(row), None).await?;
@@ -248,8 +227,12 @@ impl Live {
             Event::MessageEnd(blocks) => {
                 for (index, kind, body) in blocks {
                     let item = self.stream.messages.key(self.generation, index, kind);
-                    self.complete_text(core, kind, item, body, Default::default())
-                        .await?;
+                    if kind == "image" && !self.turn.is_empty() {
+                        let row=json!({"id":format!("{}:media:{item}",self.turn),"kind":kind,"image":body,
+                            "text":"","blocks":[tedr_protocol::timeline::ContentBlock::OutputImage],
+                            "turn":{"id":self.stream.turn_id,"itemId":item}});
+                        self.record(core,row,None).await?;
+                    } else { self.complete_text(core, kind, item, body, Default::default()).await?; }
                 }
                 self.stream.messages.end();
                 self.stream.open = None;
