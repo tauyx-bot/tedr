@@ -136,6 +136,19 @@ pub fn run() -> Result<()> {
                     emit(json!({"type":"agent_settled"}));
                     continue;
                 }
+                if codex && msg == "helper-results" {
+                    event("item/started",json!({"item":{"type":"collabAgentToolCall","id":"spawn","tool":"spawnAgent","prompt":"检查导入"}}));
+                    event("item/completed",json!({"item":{"type":"collabAgentToolCall","id":"spawn","tool":"spawnAgent","receiverThreadIds":["first"]}}));
+                    event("item/started",json!({"item":{"type":"collabAgentToolCall","id":"wait","tool":"wait","receiverThreadIds":["first","second"]}}));
+                    event("item/completed",json!({"item":{"type":"collabAgentToolCall","id":"wait","tool":"wait","receiverThreadIds":[],"agentsStates":{"first":{"status":"completed","message":"导入正常"}}}}));
+                    let body = r#"<subagent_notification>{"agent_id":"second","agent_nickname":"检查配置","status":{"completed":"配置正常"}}</subagent_notification>"#;
+                    for method in ["item/started","item/completed"] {
+                        event(method,json!({"item":{"type":"userMessage","id":"notification","content":[{"type":"text","text":body}]}}));
+                    }
+                    event("item/completed",json!({"item":{"type":"agentMessage","id":"answer","text":"检查完成","phase":"final_answer"}}));
+                    event("turn/completed",json!({"turn":{"status":"completed"}}));
+                    continue;
+                }
                 if codex && msg.starts_with("retry-write-") {
                     let delta = |id:&str, body:&str| event("item/agentMessage/delta",json!({"itemId":id,"delta":body}));
                     let complete = |id:&str, body:&str| event("item/completed",json!({"item":{"type":"agentMessage","id":id,"text":body}}));

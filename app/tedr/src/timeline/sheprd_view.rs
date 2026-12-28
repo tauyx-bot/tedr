@@ -253,7 +253,7 @@ impl Desk {
                 visible = row.title.clone();
             }
         }
-        if !disclosure || row.expanded {
+        if (!disclosure || row.expanded) && !(k == "tool" && row.body.is_empty()) {
             use tedr_protocol::timeline::ContentBlock;
             let blocks=chat.data.content(row);
             // Sheprd chat/view/entries/previews.rs: one action per original, not per display chunk.

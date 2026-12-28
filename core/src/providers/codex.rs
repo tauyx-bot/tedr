@@ -5,6 +5,7 @@ use crate::error::AgentError;
 // thread, and the transport filters notifications for older turns.
 #[derive(Default)]
 pub(super) struct Activity {
+    helpers: orca_codex_helpers::Helpers,
     draft: Option<String>,
     retired: std::collections::HashSet<String>,
     closed: std::collections::HashSet<String>,
@@ -22,6 +23,17 @@ impl Activity {
         let decoded = event(v, native, turn);
         if matches!(decoded, Event::Ignore) { return decoded; }
         let item = &v["params"]["item"];
+        if matches!(decoded, Event::Boundary) && item["type"] == "userMessage" {
+            let body = item["text"].as_str().map(str::to_owned).unwrap_or_else(||crate::history::content(&item["content"]));
+            if let Some(rows) = self.helpers.notification(&body) {
+                return if turn.is_empty() || rows.is_empty() { Event::Ignore } else { Event::Tool(rows) };
+            }
+        }
+        if item["type"] == "collabAgentToolCall" && matches!(decoded, Event::Tool(_)) {
+            self.draft = None;
+            let rows = self.helpers.call(item, v["method"] == "item/started");
+            return if rows.is_empty() { Event::Ignore } else { Event::Tool(rows) };
+        }
         if item["type"] == "agentMessage" && item["delivery"] == "async" {
             self.asynchronous.insert(text(&item["id"]).into());
         }

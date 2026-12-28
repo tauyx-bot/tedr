@@ -1,5 +1,7 @@
 # Rust Core 来源与验证
 
+`providers/orca_codex_helpers.rs` 局部移植 Orca `bab3c9a4` 的 `src/main/codex/structured/items/codex-collab-agent-tool-call.ts`（Lovecast Inc., MIT）：开始和完成事件接收者并集、notFound 过滤及 80 UTF-16 单元标题。tedr 将父线程快照与结构化通知投影到既有工具及结果行，尚未覆盖独立子线程的全部状态回填。
+
 工具详情：Orca `bab3c9a4` 的 `src/shared/native-chat/tools/native-chat-tool-input-text.ts`（Lovecast Inc., MIT）为 `providers/events.rs` 的 command、cmd 和纯字符串 argv 行为参考。保留额外参数对象供展开及复制；未移植完整 POSIX shell 语法分析。
 
 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/acp/timeline/acp-tool-companion-events.ts`、`src/shared/native-chat/tools/native-chat-companion-diff.ts`、`src/main/acp/acp-dialects/cursor-dialect.ts`：`providers/events.rs` 局部适配调用 ID 与路径组成的 Diff 身份、空旧内容表示新文件。图片与链接沿用 tedr 的结构化媒体解码和 Zeron 分组。终端帧未完整移植。

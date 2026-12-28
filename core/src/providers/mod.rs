@@ -10,6 +10,7 @@ pub(crate) mod interactions;
 mod models;
 pub(crate) mod orca_acp_replay;
 pub(crate) mod orca_codex_image;
+pub(crate) mod orca_codex_helpers;
 mod orca_pi_failure;
 pub(crate) mod pi;
 use base64::Engine;

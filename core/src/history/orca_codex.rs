@@ -5,6 +5,7 @@ use super::*;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Journal {
+    helpers: crate::providers::orca_codex_helpers::Helpers,
     opener: Option<V>,
     compacted: bool,
     completed: std::collections::HashSet<String>,
@@ -65,17 +66,6 @@ impl Journal {
         }
         matched
     }
-}
-
-fn notification(source: &str) -> Option<V> {
-    let payload = source
-        .trim()
-        .strip_prefix("<subagent_notification>")?
-        .strip_suffix("</subagent_notification>")?;
-    let event = serde_json::from_str::<V>(payload).ok()?;
-    ((event["agent_path"].is_string() || event["agent_id"].is_string())
-        && !event["status"].is_null())
-    .then_some(event)
 }
 
 fn request(source: &str) -> Option<(String, Vec<String>)> {
@@ -147,6 +137,20 @@ fn millis(value: &V) -> Option<u64> {
         })
 }
 impl Reader {
+    fn helper_rows(&mut self, rows: Vec<tedr_protocol::timeline::Entry>) {
+        if !self.mark.native_turn || self.mark.own { return; }
+        for mut row in rows {
+            row.turn.id.clone_from(&self.mark.turn);
+            row.id = tedr_protocol::timeline::tool_row_id(&self.mark.turn,&row.id);
+            let mut value = json!(row);
+            value["origin"] = json!("native");
+            if let Some(saved) = self.rows.iter_mut().rev().find(|e|e["id"] == row.id) {
+                *saved = value;
+            } else {
+                self.rows.push(value);
+            }
+        }
+    }
     pub(super) fn codex(&mut self, id: String, v: &V) {
         let p = &v["payload"];
         let source = text(&v["type"]);
@@ -276,6 +280,11 @@ impl Reader {
                 self.mark.turn
             );
         }
+        if typed && matches!(text(&it["type"]), "CollabAgentToolCall" | "collabAgentToolCall") {
+            let rows = self.mark.journal.helpers.call(it, started);
+            self.helper_rows(rows);
+            return;
+        }
         if (typed && matches!(text(&it["type"]), "ImageGeneration" | "imageGeneration"))
             || (source == "response_item" && kind == "image_generation_call")
         {
@@ -313,26 +322,8 @@ impl Reader {
                 .map(str::to_owned)
                 .unwrap_or_else(|| content(&it["content"]));
             let (body, names) = if role == "user" {
-                if let Some(event) = notification(&raw) {
-                    if self.mark.native_turn {
-                        let agent = event["agent_path"]
-                            .as_str()
-                            .unwrap_or(text(&event["agent_id"]));
-                        let key = format!("helper:{agent}");
-                        let state = &event["status"];
-                        let (status, result) = if let Some(output) = state["completed"].as_str() {
-                            ("completed", output)
-                        } else if let Some(error) =
-                            state["failed"].as_str().or(state["errored"].as_str())
-                        {
-                            ("failed", error)
-                        } else {
-                            ("running", text(state))
-                        };
-                        let label = event["agent_nickname"].as_str().unwrap_or(agent);
-                        self.tool(&key, "subagent", label.into(), status);
-                        self.result(&key, result.into());
-                    }
+                if let Some(rows) = self.mark.journal.helpers.notification(&raw) {
+                    self.helper_rows(rows);
                     return;
                 }
                 let Some(pair) = request(&raw) else { return };
@@ -663,6 +654,38 @@ fn incremental_replay_preserves_distinct_prompts() -> Result<()> {
     );
     Ok(())
 }
+#[test]
+fn helper_snapshots_and_notifications_have_one_identity() -> Result<()> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("rollout.jsonl");
+    let mut file = fs::File::create(&path)?;
+    let notify = r#"<subagent_notification>{"agent_id":"child","status":{"completed":"verified"}}</subagent_notification>"#;
+    let mut incremental = std::collections::BTreeMap::new();
+    let mut mark = None;
+    for event in [
+        json!({"type":"item_started","item":{"type":"CollabAgentToolCall","id":"wait","receiver_thread_ids":["child"],"prompt":"review files"}}),
+        json!({"type":"item_completed","item":{"type":"CollabAgentToolCall","id":"wait","agents_states":{"child":{"status":"completed","message":"verified"}}}}),
+        json!({"type":"user_message","message":notify}),
+        json!({"type":"item_started","item":{"type":"CollabAgentToolCall","id":"late","receiverThreadIds":["child"]}}),
+    ] {
+        let mut payload=event;
+        payload["turn_id"]=json!("parent");
+        writeln!(file,"{}",json!({"type":"event_msg","payload":payload}))?;
+        let news = read(&path,"codex",mark)?;
+        for row in news.rows { incremental.insert(text(&row["id"]).to_owned(),row); }
+        mark = serde_json::from_value(json!(news.mark))?;
+    }
+    let full = read(&path,"codex",None)?.rows;
+    assert_eq!(full.len(),2);
+    assert_eq!(full[0]["text"],"review files");
+    assert_eq!(full[0]["status"],"completed");
+    assert_eq!(full[1]["text"],"verified");
+    for row in full { assert_eq!(incremental.remove(text(&row["id"])), Some(row)); }
+    assert!(incremental.is_empty());
+    Ok(())
+}
+
 #[test]
 fn helper_notifications_and_replayed_items_do_not_open_turns() -> Result<()> {
     let dir = tempfile::tempdir()?;

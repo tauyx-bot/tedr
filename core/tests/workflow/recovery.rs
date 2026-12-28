@@ -2,6 +2,32 @@
 use super::*;
 
 #[tokio::test]
+async fn helper_results_stay_in_parent_turn_after_restart() -> Result<()> {
+    let dir=tempfile::tempdir()?;
+    let root=dir.path();
+    let mut b=Backend::launch(root).await?;
+    ready(&mut b,root,"codex").await?;
+    let id=create(&mut b,root,"codex",1).await?;
+    say(&mut b,&id,"helper-results").await?;
+    idle(&mut b,&id).await?;
+    let page=b.watch(&id,100).await?;
+    let saved=entries(&page);
+    let start=saved.iter().position(|v|v["text"]=="helper-results").unwrap();
+    let rows=&saved[start..];
+    assert_eq!(rows.iter().map(|r|&r["text"]).collect::<Vec<_>>(),["helper-results","检查导入","检查配置","导入正常","配置正常","检查完成"]);
+    assert!(rows.iter().all(|v|v["turn"]["id"]==rows[0]["turn"]["id"]));
+    for i in [1,2] {
+        assert_eq!(rows[i]["name"],"subagent");
+        assert_eq!(rows[i]["status"],"completed");
+        assert_eq!(rows[i]["callId"],rows[i+2]["callId"]);
+    }
+    drop(b);
+    let mut reopened=Backend::launch(root).await?;
+    assert_eq!(entries(&reopened.watch(&id,101).await?),saved);
+    Ok(())
+}
+
+#[tokio::test]
 async fn retry_reuses_draft_position_except_after_steer_or_async() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

@@ -137,6 +137,15 @@ fn seed(root: &Path) -> Result<()> {
         db.put("sessions",typed_id,&typed).await?;
         let mut activities=vec![row(1,"user","检查项目并整理结果"),row(2,"plan","计划步骤"),row(3,"resource","项目文档"),row(4,"error","远端连接中断，已保留现有结果。\n连接超时：等待远端响应 30 秒。"),row(5,"unknown-test","DO_NOT_RENDER_RAW_FRAME")];
         activities.push(row(6,"compaction","已保留最近两轮对话与文件变更。"));
+        for (i,name,result) in [(7,"检查导入","导入正常"),(8,"检查配置","配置正常")] {
+            let mut task=row(i,"tool",name);
+            task["name"]=json!("subagent");
+            task["callId"]=json!(format!("helper:{i}"));
+            task["status"]=json!("completed");
+            let mut output=row(i+2,"result",result);
+            output["callId"]=task["callId"].clone();
+            activities.extend([task,output]);
+        }
         for r in &mut activities { r["turn"]=json!({"id":"typed","status":"failed"}); }
         activities[1]["blocks"]=json!([{"type":"plan_step","state":"completed","title":"读取项目配置"},{"type":"plan_step","state":"in_progress","title":"检查依赖"},{"type":"plan_step","state":"pending","title":"整理结果"}]);
         activities[2]["blocks"]=json!([{"type":"resource","uri":"https://example.org/","name":"项目文档"}]);
@@ -415,6 +424,17 @@ fn structured_activity_rows()->Result<()>{run(|w,_|{
     w.shot("compaction-summary")?;
     w.click("toggle:row-6")?;
     w.wait(|t|find_text(t,"已保留最近两轮").is_none())?;
+    w.click("toggle:row-2")?;
+    let tree=w.wait(|t|node(t,"tools:row-7").is_some())?;
+    ensure!(node(&tree,"tools:row-7").unwrap()["text"]=="已完成 2 个子任务");
+    w.click("tools:row-7")?;
+    w.click("toggle:row-7")?;
+    let tree=w.wait(|t|find_text(t,"导入正常").is_some())?;
+    ensure!(node(&tree,"copy-tool:row-7").is_none());
+    ensure!(node(&tree,"copy-tool:row-9").is_some());
+    ensure!(find_text(&tree,"配置正常").is_none());
+    pause(250);
+    w.shot("helper-results")?;
     Ok(())
 })}
 #[test]

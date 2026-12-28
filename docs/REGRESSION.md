@@ -1,5 +1,7 @@
 # Rust 回归入口
 
+`structured_activity_rows` 的 `helper-results.png`：检查两项子任务共用一组，第一项展开后仅结果显示复制按钮，第二项结果保持隐藏。1920×1182 已实际查看。
+
 `pi_extension_before_idle_reply`：模拟 `get_state` 返回前插入可见扩展通知，分别验证仅通知时当前轮结束、扩展启动新执行时旧响应无效且后续回答保留。对应 Orca `rpc-turns.test.ts` 的两个竞争场景。
 
 消息协调：`replay_scopes_named_channels_and_marked_followups` 验证同文、跨轮同 ID、迟到文本及隐藏帧；`late_replay_extends_native_stream_without_replacing_local_tail` 验证本地尾部保护和幂等；`rebuild_joins_exact_native_item_without_crossing_turns` 连续重建两次。`three_protocols_preserve_turns_across_restart` 包含 Codex 与 Pi 完整快照后迟到增量；`commentary_is_not_part_of_the_final_answer` 验证连续最终回答与单段降级。均为隔离测试，不代表真实模型验证。

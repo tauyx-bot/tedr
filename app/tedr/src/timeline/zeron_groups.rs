@@ -96,7 +96,8 @@ pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>, done:bool
         }
     }
     let mut segments = Vec::new();
-    if visible.iter().all(|&i| entry(i).tool_class() == ToolClass::SubAgent) {
+    let helpers = visible.iter().all(|&i| entry(i).tool_class() == ToolClass::SubAgent);
+    if helpers {
         let label = if running.is_some() { "正在执行" } else if failed > 0 { "已结束" } else { "已完成" };
         segments.push(format!("{label} {} 个子任务", visible.len()));
         other = 0;
@@ -131,7 +132,7 @@ pub(super) fn rows_for_entry(messages: &[Message], turn: Range<usize>, done:bool
     if failed > 0 {
         segments.push(format!("{failed} 项失败"));
     }
-    if running.is_some() {
+    if running.is_some() && !helpers {
         segments.insert(0, if commands>0{"正在执行命令"}else{"正在处理"}.into());
     }
     Some(Group {

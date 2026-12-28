@@ -257,11 +257,21 @@ impl Transcript {
             return;
         }
         for i in group.visible {
-            let id = &self.messages[i].entry.id;
+            let entry = &self.messages[i].entry;
+            let id = &entry.id;
+            let first = rows.len();
             self.push(rows, i, true, done, None, None);
             if self.expanded.contains(id)
                 && let Some(children) = group.linked.get(&i)
             {
+                if entry.tool_class() == tedr_protocol::timeline::ToolClass::SubAgent
+                    && entry.detail_text() == entry.text
+                {
+                    rows.truncate(first + 1);
+                    if let Some(header) = rows.get_mut(first) {
+                        header.body = SharedString::default();
+                    }
+                }
                 for &child in children {
                     let from = rows.len();
                     self.push_inner(rows, child, true, true, None, None, true);
