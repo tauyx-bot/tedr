@@ -15,7 +15,7 @@ try {
     if($LASTEXITCODE){throw 'Release build failed'}
     if($running){
         New-Item -ItemType File -Path 'target/next/release/ready' -Force | Out-Null
-        Write-Host '更新已就绪。请在托盘右键菜单选择「重启应用」。'
+        Write-Host '更新已就绪。请在「设置 → 关于」选择「重启并应用更新」。'
     }else{Start-Process -FilePath "$release/tedr.exe" -WorkingDirectory $root}
 } finally {
     $env:TEDR_BUILD_TIME = $previousTime

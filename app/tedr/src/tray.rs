@@ -435,7 +435,7 @@ pub fn install(window: &mut Window, cx: &mut App, desk: &Entity<Desk>) {
                                 }
                             }
                             5 => d.open_settings(0, cx),
-                            9 => d.restart_app(false, cx),
+                            9 => d.restart_app(cx),
                             6 => {
                                 if let Some(t) = TRAY.take() {
                                     unsafe {

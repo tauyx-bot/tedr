@@ -482,15 +482,11 @@ impl Desk {
             ),
         )
     }
-    pub(crate) fn restart_app(&mut self, apply: bool, cx: &mut Context<Self>) {
+    pub(crate) fn restart_app(&mut self, cx: &mut Context<Self>) {
         if self.settings.restarting {
             return;
         }
-        if apply && !crate::update::ready() {
-            self.settings.message = "没有可用更新".into();
-            cx.notify();
-            return;
-        }
+        let apply = crate::update::ready();
         self.save_preferences();
         self.settings.restarting = true;
         let rx = submit(
@@ -506,19 +502,16 @@ impl Desk {
                 d.settings.restarting = false;
                 if !accepted {
                     d.settings.message = "本机 Core 未确认重启，请检查版本".into();
+                } else if let Err(e) = tedr_protocol::endpoint::request_remote_restart(
+                    &tedr_protocol::endpoint::root(),
+                ) {
+                    d.settings.message = format!("无法登记远程重启：{e}");
                 } else if apply {
                     match crate::update::schedule() {
                         Ok(()) => cx.quit(),
                         Err(e) => d.settings.message = e.to_string(),
                     }
                 } else {
-                    if let Err(e) = tedr_protocol::endpoint::request_remote_restart(
-                        &tedr_protocol::endpoint::root(),
-                    ) {
-                        d.settings.message = format!("无法登记远程重启：{e}");
-                        cx.notify();
-                        return;
-                    }
                     match std::env::current_exe().and_then(|exe| {
                         std::process::Command::new(exe.with_file_name("tedr.exe"))
                             .arg("--restart-desktop")
@@ -565,7 +558,7 @@ impl Desk {
                         })
                         .count();
                     if count == 0 && d.state.link == Link::Live {
-                        d.restart_app(true, cx);
+                        d.restart_app(cx);
                         return;
                     }
                     Self::confirm_risk(
@@ -574,7 +567,7 @@ impl Desk {
                         label,
                         w,
                         cx,
-                        move |d, _, cx| d.restart_app(true, cx),
+                        move |d, _, cx| d.restart_app(cx),
                     );
                 })),
         )
