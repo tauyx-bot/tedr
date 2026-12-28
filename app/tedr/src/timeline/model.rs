@@ -29,6 +29,7 @@ pub(super) struct Message {
 pub(super) struct Row {
     pub revision: u64,
     message: usize,
+    media: Option<usize>,
     pub key: EntryId,
     pub id: SharedString,
     pub kind: SharedString,
@@ -162,6 +163,7 @@ fn bytes(e: &Entry) -> usize {
             .iter()
             .map(|b| match b {
                 ContentBlock::OutputImage => 0,
+                ContentBlock::InlineImage { data } => data.len(),
                 ContentBlock::PlanStep { title, .. } => title.len(),
                 ContentBlock::ToolCall { name, input, .. } => {
                     name.len() + input.as_ref().map_or(0, String::len)
@@ -190,12 +192,20 @@ impl Transcript {
         tedr_protocol::timeline::reply_text(parts.iter().map(|&i| &self.messages[i].entry))
     }
     pub fn source(&self, row: &Row) -> Option<&str> {
+        if let [tedr_protocol::timeline::ContentBlock::InlineImage { data }] = self.content(row) {
+            return Some(data);
+        }
         self.messages.get(row.message)?.entry.image.as_deref()
     }
     pub fn content(&self, row: &Row) -> &[tedr_protocol::timeline::ContentBlock] {
-        self.messages
-            .get(row.message)
-            .map_or(&[], |m| m.entry.blocks.as_slice())
+        let Some(message) = self.messages.get(row.message) else {
+            return &[];
+        };
+        let blocks = &message.entry.blocks;
+        match row.media {
+            Some(index) => blocks.get(index..=index).unwrap_or_default(),
+            None => blocks,
+        }
     }
     pub fn edge_id(&self, dir: i8) -> Option<String> {
         Some(
@@ -546,13 +556,12 @@ impl Transcript {
                 .and_then(|s| s.trim().strip_prefix("# "))
                 .map_or("计划", |heading| heading),
             "thinking" => "思考过程",
-            "compaction" => {
-                if name.is_empty() {
-                    "上下文压缩"
-                } else {
-                    name
-                }
-            }
+            "compaction" if !name.is_empty() => name,
+            "compaction" => match e.status.as_deref() {
+                Some("failed") => "上下文压缩失败",
+                Some("interrupted") => "上下文压缩已中断",
+                _ => "上下文压缩",
+            },
             "tool" | "diff" | "approval_diff" if !name.is_empty() => name,
             "tool" => "工具",
             "diff" => "文件变更",
@@ -588,6 +597,7 @@ impl Transcript {
                     &e.image,
                 )),
                 message,
+                media: None,
                 key: EntryId((m.base << 20) + i as u64),
                 id: e.id.clone().into(),
                 kind: e.kind.clone().into(),
@@ -602,6 +612,34 @@ impl Transcript {
                 prompt,
                 expanded,
             });
+        }
+        if expanded && e.kind == "compaction" {
+            use tedr_protocol::timeline::ContentBlock;
+            for (index, block) in e.blocks.iter().enumerate() {
+                let (kind, body) = match block {
+                    ContentBlock::InlineImage { .. } => ("image", ""),
+                    ContentBlock::Resource { name, .. } => ("resource", name.as_str()),
+                    _ => continue,
+                };
+                rows.push(Row {
+                    revision: fingerprint(block),
+                    message,
+                    media: Some(index),
+                    key: EntryId((m.base << 20) + (length + index) as u64),
+                    id: format!("{}:media:{index}", e.id).into(),
+                    kind: kind.into(),
+                    body: body.to_owned().into(),
+                    title: "".into(),
+                    first: true,
+                    nested: true,
+                    divider: false,
+                    failed: false,
+                    time: "".into(),
+                    answer: None,
+                    prompt: None,
+                    expanded: false,
+                });
+            }
         }
     }
 }

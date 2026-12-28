@@ -42,6 +42,8 @@ pub(super) struct Stream {
     pub messages: crate::providers::pi::Messages,
     pub turn_id: String,
     pub opener: Option<V>,
+    pub receipts: VecDeque<String>,
+    pub wake: Option<(String, Option<String>)>,
     pub started: Instant,
     pub phases: BTreeMap<String, tedr_protocol::timeline::MessagePhase>,
     pub tail: Tail,
@@ -63,6 +65,8 @@ impl Default for Stream {
             settling: None,
             turn_id: String::new(),
             opener: None,
+            receipts: VecDeque::new(),
+            wake: None,
             started: now,
             phases: Default::default(),
             tail: Default::default(),
@@ -241,7 +245,7 @@ impl Live {
             self.timeline(core, rows, None);
         }
     }
-    async fn store(&mut self, core: &Core) -> Result<()> {
+    pub(super) async fn store(&mut self, core: &Core) -> Result<()> {
         let rows = self
             .stream
             .tail
@@ -261,9 +265,15 @@ impl Live {
         Ok(())
     }
     pub(super) async fn tools(&mut self, core: &Core, mut rows: Vec<Entry>) -> Result<()> {
-        self.stream.open = None;
-        if self.turn.is_empty() {
+        if self.turn.is_empty() && rows.iter().any(|row| row.turn.id.is_empty()) {
             return Ok(());
+        }
+        let current = !self.turn.is_empty()
+            && rows
+                .iter()
+                .any(|row| row.turn.id.is_empty() || row.turn.id == self.stream.turn_id);
+        if current {
+            self.stream.open = None;
         }
         for row in &mut rows {
             if row.turn.id.is_empty() {
@@ -271,11 +281,28 @@ impl Live {
             }
             row.id = tedr_protocol::timeline::tool_row_id(&row.turn.id, &row.id);
         }
+        if !current && rows.first().is_some_and(|r| r.kind == "tool") {
+            let mut rows = rows.into_iter();
+            let tool = rows.next();
+            let saved = core
+                .db
+                .write_batch(self.id(), rows.map(|r| json!(r)).collect(), tool)
+                .await?;
+            if !saved.is_empty() {
+                self.timeline(core, saved, None);
+            }
+            return Ok(());
+        }
         rows.retain(|row| !self.stream.tools.get(&row.id).is_some_and(Entry::removed));
-        for row in rows.iter_mut().filter(|r| r.kind == "tool" || r.removed()) {
+        for row in rows.iter_mut().filter(|r| {
+            r.turn.id == self.stream.turn_id
+                && (matches!(r.kind.as_str(), "tool" | "compaction") || r.removed())
+        }) {
             let id = row.id.clone();
             // Later updates may leave out what the first one said.
-            if let Some(first) = self.stream.tools.get(&id) {
+            if row.kind == "tool"
+                && let Some(first) = self.stream.tools.get(&id)
+            {
                 row.inherit_tool(first);
             }
             self.stream.tools.insert(id, row.clone());
@@ -296,6 +323,8 @@ impl Live {
         self.stream.open = None;
         self.stream.block = 0;
         self.stream.messages = Default::default();
+        self.stream.receipts.clear();
+        self.stream.wake = None;
         self.stream.revision += 1;
         self.stream.settling = None;
         let left = std::mem::take(&mut self.stream.tools)
@@ -375,6 +404,23 @@ impl Live {
             .then_some(tedr_protocol::timeline::HistoryIssue::HistoryUnmatched)
             .or(replay))
     }
+    pub(super) async fn confirm_receipt(
+        &self,
+        core: &Core,
+        id: &str,
+        wake_parent: Option<&str>,
+        receipt: String,
+    ) -> Result<()> {
+        let stored = core.db.get("native", self.id()).await?;
+        let Some(mut mark) = serde_json::from_value::<Option<history::Mark>>(stored)? else {
+            return Ok(());
+        };
+        if wake_parent.is_some() {
+            mark.sent(id, wake_parent);
+        }
+        mark.confirm(id, receipt);
+        core.db.put("native", self.id(), &json!(mark)).await
+    }
     /// Remembers that the next matching turn in the record is already on screen.
     pub(super) async fn claim(&self, core: &Core, r: &Submission) -> Result<()> {
         let stored = core.db.get("native", self.id()).await?;
@@ -384,7 +430,8 @@ impl Live {
         }
         let mut mark: history::Mark =
             serde_json::from_value::<Option<_>>(stored)?.unwrap_or_default();
-        let turn = (self.kind() == "codex").then_some(self.stream.turn_id.as_str());
+        let turn =
+            (self.kind() == "codex" || self.turn != r.id).then_some(self.stream.turn_id.as_str());
         mark.sent(&r.id, turn);
         core.db.put("native", self.id(), &json!(mark)).await
     }

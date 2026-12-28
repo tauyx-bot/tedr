@@ -6,6 +6,19 @@ use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 use tedr_protocol::timeline::Entry;
 use tokio::sync::oneshot;
+mod compaction;
+
+pub(super) fn previous<'a>(
+    u: &V,
+    lookup: impl FnOnce(&str) -> Option<&'a Entry>,
+) -> Option<&'a Entry> {
+    match text(&u["sessionUpdate"]) {
+        "compaction_update" | "compaction_summary_chunk" => {
+            lookup(&format!("compaction:{}", u["compactionId"].as_str()?))
+        }
+        _ => u["toolCallId"].as_str().and_then(lookup),
+    }
+}
 
 pub(crate) fn media(content: &V) -> Option<tedr_protocol::timeline::Entry> {
     if !matches!(
@@ -28,16 +41,13 @@ fn media_entry(content: acp::ContentBlock) -> Option<tedr_protocol::timeline::En
     let (name, uri) = match content {
         acp::ContentBlock::Image(image) => {
             let mime = image.mime_type.as_str();
-            if !matches!(mime, "image/png" | "image/jpeg" | "image/webp")
-                || image.data.is_empty()
-                || image.data.len() > 8 * 1024 * 1024
-            {
+            if mime == "image/gif" {
                 return None;
             }
             return Some(Entry {
                 kind: "image".into(),
                 blocks: vec![ContentBlock::OutputImage],
-                image: Some(format!("data:{mime};base64,{}", image.data)),
+                image: Some(inline_image(mime, &image.data, 8 * 1024 * 1024)?),
                 ..Default::default()
             });
         }
@@ -61,10 +71,121 @@ fn media_entry(content: acp::ContentBlock) -> Option<tedr_protocol::timeline::En
     })
 }
 
+pub(super) fn prompt_id(p: &V) -> Option<&str> {
+    p["update"]["prompt_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .or_else(|| p["_meta"]["promptId"].as_str().filter(|id| !id.is_empty()))
+}
+
+type Owners = Arc<std::collections::HashMap<String, Owner>>;
+
+#[derive(Default)]
+pub(super) struct Activity {
+    prompt: Option<String>,
+    notice: ReplyNotice,
+    owners: Owners,
+}
+
+#[derive(Clone)]
+struct Owner {
+    turn: String,
+    expires: std::time::Instant,
+    calls: std::collections::HashSet<String>,
+}
+
+impl Activity {
+    fn begin(&mut self) -> Owners {
+        let now = std::time::Instant::now();
+        Arc::make_mut(&mut self.owners).retain(|_, task| task.expires > now);
+        self.notice = ReplyNotice::default();
+        self.prompt = None;
+        self.owners.clone()
+    }
+
+    fn remember(&mut self, owner: &str, request: &str) -> &mut Owner {
+        // Retain identities, not message bodies, for Orca's background hold interval.
+        let expires = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+        let task = Arc::make_mut(&mut self.owners)
+            .entry(owner.into())
+            .or_insert_with(|| Owner {
+                turn: request.into(),
+                expires,
+                calls: Default::default(),
+            });
+        task.expires = expires;
+        task
+    }
+
+    pub(super) fn decode(
+        &mut self,
+        raw: &V,
+        native: &str,
+        request: &str,
+        previous: Option<&Entry>,
+    ) -> Event {
+        let p = &raw["params"];
+        let u = &p["update"];
+        if raw["method"] == "session/update"
+            && p["sessionId"] == native
+            && let Some(owner) = prompt_id(p)
+        {
+            let call = text(&u["toolCallId"]);
+            if let Some(task) = self.owners.get(owner)
+                && task.turn != request
+            {
+                if u["sessionUpdate"] != "tool_call_update"
+                    || task.expires <= std::time::Instant::now()
+                {
+                    return Event::Ignore;
+                }
+                if !task.calls.contains(call)
+                    || matches!(text(&u["status"]), "pending" | "in_progress")
+                {
+                    return Event::Ignore;
+                }
+                let Event::Tool(mut rows) = tool(u, None) else {
+                    return Event::Ignore;
+                };
+                for row in &mut rows {
+                    row.turn.id.clone_from(&task.turn);
+                }
+                return Event::Tool(rows);
+            }
+            if self.prompt.as_deref().is_some_and(|id| id != owner) {
+                return Event::Ignore;
+            }
+            if !request.is_empty() && u["sessionUpdate"] == "user_message_chunk" {
+                self.remember(owner, request);
+                self.prompt = Some(owner.into());
+            }
+        }
+        let event = event(raw, native, request, previous);
+        if u["rawOutput"]["isBackground"] == true
+            && u["status"] == "completed"
+            && !request.is_empty()
+            && let Some(owner) = prompt_id(p)
+                .map(str::to_owned)
+                .or_else(|| self.prompt.clone())
+            && let Event::Tool(rows) = &event
+            && let Some(first) = rows.first()
+        {
+            self.remember(&owner, request)
+                .calls
+                .insert(first.id.clone());
+        }
+        self.notice.observe(u, event)
+    }
+}
+
 // Orca cursor-dialect.ts + acp-reply-notice-failure.ts: only an entire notice chunk counts.
 #[derive(Default)]
 pub(crate) struct ReplyNotice(Option<String>);
 impl ReplyNotice {
+    pub(super) fn into_error(self) -> Option<String> {
+        self.0
+    }
+
     pub fn observe(&mut self, update: &V, event: Event) -> Event {
         match event {
             Event::Delta {
@@ -125,9 +246,24 @@ fn transport_notice_after_work_or_recovery() {
     }
 }
 
+// Orca cursor-dialect.ts: these Cursor extensions can omit the ACP session ID.
+fn belongs_to(v: &V, native: &str) -> bool {
+    match v["params"].get("sessionId") {
+        Some(id) => id == native,
+        None => matches!(
+            text(&v["method"]),
+            "cursor/ask_question"
+                | "cursor/create_plan"
+                | "cursor/update_todos"
+                | "cursor/task"
+                | "cursor/generate_image"
+        ),
+    }
+}
+
 pub(super) fn event(v: &V, native: &str, request: &str, previous: Option<&Entry>) -> Event {
     let p = &v["params"];
-    if p["sessionId"].as_str().is_some_and(|id| id != native) {
+    if v.get("method").is_some() && !belongs_to(v, native) {
         return Event::Ignore;
     }
     let method = text(&v["method"]);
@@ -168,11 +304,7 @@ pub(super) fn update(p: &V, previous: Option<&Entry>) -> Event {
     let u = &p["update"];
     match text(&u["sessionUpdate"]) {
         "user_message_chunk" => {
-            return u["prompt_id"]
-                .as_str()
-                .or(p["_meta"]["promptId"].as_str())
-                .filter(|s| !s.is_empty())
-                .map_or(Event::Ignore, |id| Event::Receipt(id.into()));
+            return prompt_id(p).map_or(Event::Boundary, |id| Event::Receipt(id.into()));
         }
         "config_option_update" => return Event::Config(u["configOptions"].clone()),
         "tool_call" | "tool_call_update" => return tool(u, previous),
@@ -199,6 +331,9 @@ pub(super) fn update(p: &V, previous: Option<&Entry>) -> Event {
         },
         Ok(AgentThoughtChunk(c)) => chunk(c, true, p),
         Ok(AgentMessageChunk(c)) => chunk(c, false, p),
+        Ok(change @ (CompactionUpdate(_) | CompactionSummaryChunk(_))) => {
+            compaction::apply(change, previous)
+        }
         _ => Event::Ignore,
     }
 }
@@ -308,7 +443,7 @@ pub(super) fn tool_output(raw: &V) -> String {
         (Some(s), None) | (None, Some(s)) => s.into(),
         _ if raw
             .as_object()
-            .is_some_and(|obj| obj.keys().all(|k| k == "exitCode")) =>
+            .is_some_and(|obj| obj.keys().all(|k| k == "exitCode" || k == "isBackground")) =>
         {
             String::new()
         }
@@ -443,17 +578,19 @@ pub(crate) fn visible_input(raw: &str) -> Option<&str> {
 }
 
 pub(crate) fn user_text(block: &V) -> Option<&str> {
-    block["_meta"]["displayText"]
-        .as_str()
-        .or_else(|| block["text"].as_str())
+    match block["type"].as_str() {
+        Some("resource") => block["resource"]["text"].as_str(),
+        Some("text") | None => block["_meta"]["displayText"]
+            .as_str()
+            .or_else(|| block["text"].as_str()),
+        _ => None,
+    }
 }
 
 pub(super) fn replay_chunk(p: &V) -> Event {
     let u = &p["update"];
     if u["sessionUpdate"] == "user_message_chunk" {
-        if u["content"]["type"] == "text"
-            && let Some(display) = user_text(&u["content"])
-        {
+        if let Some(display) = user_text(&u["content"]) {
             return Event::delta(false, display, text(&u["messageId"]));
         }
         return acp::ContentChunk::deserialize(u).map_or(Event::Ignore, |c| chunk(c, false, p));
@@ -538,6 +675,7 @@ fn named_plan_replaces_and_clears_same_item() {
 struct Awaiting {
     native: String,
     request: String,
+    previous: Owners,
     done: oneshot::Sender<Result<()>>,
 }
 
@@ -545,11 +683,12 @@ struct Awaiting {
 pub(crate) struct Acceptance(Arc<Mutex<Option<Awaiting>>>);
 
 impl Acceptance {
-    pub async fn prompt(
+    async fn prompt(
         &self,
         pipe: &Pipe,
         native: &str,
         id: &str,
+        activity: &mut Activity,
         input: Vec<acp::ContentBlock>,
         stop: &tokio::sync::Notify,
     ) -> Result<()> {
@@ -561,6 +700,7 @@ impl Acceptance {
             *pending = Some(Awaiting {
                 native: native.into(),
                 request: id.into(),
+                previous: activity.begin(),
                 done,
             });
         }
@@ -583,6 +723,11 @@ impl Acceptance {
         let mut slot = self.0.lock().unwrap();
         let Some(pending) = slot.as_ref() else { return };
         let p = &event["params"];
+        if event.get("method").is_some()
+            && prompt_id(p).is_some_and(|id| pending.previous.contains_key(id))
+        {
+            return;
+        }
         let accepted =
             match event["method"].as_str() {
                 None if event["id"] == pending.request && event.get("error").is_some() => {
@@ -603,13 +748,46 @@ impl Acceptance {
                 }
                 Some(
                     "session/request_permission" | "cursor/ask_question" | "cursor/create_plan",
-                ) if p["sessionId"] == pending.native && event.get("id").is_some() => Ok(()),
+                ) if belongs_to(event, &pending.native) && event.get("id").is_some() => Ok(()),
                 _ => return,
             };
         if let Some(pending) = slot.take() {
             let _ = pending.done.send(accepted);
         }
     }
+}
+
+#[test]
+fn foreign_questions_cannot_accept_or_block_the_current_prompt() {
+    let acceptance = Acceptance::default();
+    let (done, mut wait) = oneshot::channel();
+    *acceptance.0.lock().unwrap() = Some(Awaiting {
+        native: "here".into(),
+        request: "prompt".into(),
+        previous: Default::default(),
+        done,
+    });
+    for method in [
+        "cursor/ask_question",
+        "cursor/create_plan",
+        "session/request_permission",
+    ] {
+        let frame = json!({"id":4,"method":method,"params":{"sessionId":"elsewhere"}});
+        acceptance.observe(&frame);
+        assert!(matches!(
+            event(&frame, "here", "prompt", None),
+            Event::Ignore
+        ));
+    }
+    let mut frame = json!({"id":5,"method":"session/request_permission","params":{}});
+    acceptance.observe(&frame);
+    assert!(matches!(
+        wait.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    frame["method"] = json!("cursor/ask_question");
+    acceptance.observe(&frame);
+    wait.try_recv().unwrap().unwrap();
 }
 
 async fn request(
@@ -621,6 +799,9 @@ async fn request(
 
 pub(super) async fn initialize(pipe: &Pipe, info: V) -> Result<&'static str> {
     let caps = acp::ClientCapabilities::new()
+        .session(
+            acp::ClientSessionCapabilities::new().compaction(acp::CompactionCapabilities::new()),
+        )
         .plan(acp::PlanCapabilities::new())
         .meta(serde_json::Map::from_iter([(
             "parameterizedModelPicker".into(),
@@ -772,7 +953,14 @@ impl Agent {
     ) -> Result<()> {
         self.pipe
             .acceptance
-            .prompt(&self.pipe, &self.native, id, input, stop)
+            .prompt(
+                &self.pipe,
+                &self.native,
+                id,
+                &mut self.cursor_activity,
+                input,
+                stop,
+            )
             .await
     }
     pub(super) async fn interrupt_cursor(&self) -> Result<()> {

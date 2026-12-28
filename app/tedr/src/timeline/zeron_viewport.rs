@@ -301,13 +301,21 @@ impl Viewport {
                     window.request_animation_frame();
                 }
                 m.distance = distance;
+                // GPUI skips every row when padding fills the resized viewport.
+                // Drop stale runway so the next layout can measure the prompt again.
+                let viewport = list.viewport_bounds();
+                if runway.get() > 0. && px(runway.get()) >= viewport.size.height {
+                    runway.set(0.);
+                    motion.set(m);
+                    window.request_animation_frame();
+                    return;
+                }
                 // Zeron step_own_turn: glide to the submitted question, then let reply
                 // growth consume the remaining viewport before following the tail.
                 if !held
                     && own.get().is_some()
                     && let Some(ix) = anchor
                 {
-                    let viewport = list.viewport_bounds();
                     if let (Some(prompt), Some(last)) = (
                         list.bounds_for_item(ix),
                         list.bounds_for_item(list.item_count().saturating_sub(1)),

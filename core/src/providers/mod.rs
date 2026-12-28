@@ -15,6 +15,22 @@ mod orca_pi_failure;
 pub(crate) mod pi;
 use base64::Engine;
 
+fn inline_image(mime: &str, data: &str, limit: usize) -> Option<String> {
+    if data.is_empty()
+        || data.len() > limit
+        || !matches!(
+            mime,
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        )
+    {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    Some(format!("data:{mime};base64,{data}"))
+}
+
 pub fn text(v: &V) -> &str {
     v.as_str().unwrap_or("")
 }
@@ -24,7 +40,7 @@ pub fn items(v: &V) -> &[V] {
 pub struct Agent {
     codex_activity: codex::Activity,
     pi_failure: orca_pi_failure::Failure,
-    pub(crate) notice: cursor::ReplyNotice,
+    cursor_activity: cursor::Activity,
     pub init_us: u128,
     pub pipe: std::sync::Arc<Pipe>,
     pub kind: Provider,
@@ -59,7 +75,7 @@ impl Agent {
             Self {
                 pi_failure: Default::default(),
                 codex_activity: Default::default(),
-                notice: Default::default(),
+                cursor_activity: Default::default(),
                 pipe: pipe.into(),
                 init_us,
                 kind,
@@ -111,6 +127,9 @@ impl Agent {
         };
         Ok(())
     }
+    pub fn can_steer(&self) -> bool {
+        matches!(self.kind, Provider::Codex | Provider::Pi) && !self.turn.is_empty()
+    }
     /// `stop` ends the wait for a slow first answer; the message itself stays sent.
     pub async fn prompt(
         &mut self,
@@ -118,7 +137,8 @@ impl Agent {
         files: &[String],
         id: &str,
         stop: &tokio::sync::Notify,
-    ) -> Result<Vec<String>> {
+        steer: bool,
+    ) -> Result<(Vec<String>, bool)> {
         use agent_client_protocol::v1::schema::{ContentBlock, ImageContent};
         use base64::engine::general_purpose::STANDARD;
         ensure!(files.len() <= 10, "附件过多");
@@ -192,15 +212,18 @@ impl Agent {
             }
             saved.push(image);
         }
-        self.turn = id.into();
-        self.pi_failure = Default::default();
-        self.notice = Default::default();
+        if !steer {
+            self.turn = id.into();
+            self.pi_failure = Default::default();
+        }
         match self.kind {
+            Provider::Codex if steer => self.steer_codex(id, input).await?,
             Provider::Codex => self.send_codex(id, input).await?,
-            Provider::Pi => self.send_pi(message, input).await?,
+            Provider::Pi => return Ok((saved, self.send_pi(message, input, steer).await?)),
+            Provider::Cursor if steer => bail!("当前会话不支持追加"),
             Provider::Cursor => self.send_cursor(id, acp, stop).await?,
         }
-        Ok(saved)
+        Ok((saved, false))
     }
     pub async fn interrupt(&self) -> Result<()> {
         match self.kind {

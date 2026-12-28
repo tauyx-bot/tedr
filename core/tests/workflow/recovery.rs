@@ -5,9 +5,7 @@ use super::*;
 async fn helper_results_stay_in_parent_turn_after_restart() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut b = Backend::launch(root).await?;
-    ready(&mut b, root, "codex").await?;
-    let id = create(&mut b, root, "codex", 1).await?;
+    let (mut b, id) = fresh(root, "codex").await?;
     say(&mut b, &id, "helper-results").await?;
     idle(&mut b, &id).await?;
     let page = b.watch(&id, 100).await?;
@@ -47,9 +45,7 @@ async fn helper_results_stay_in_parent_turn_after_restart() -> Result<()> {
 async fn retry_reuses_draft_position_except_after_steer_or_async() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut b = Backend::launch(root).await?;
-    ready(&mut b, root, "codex").await?;
-    let id = create(&mut b, root, "codex", 1).await?;
+    let (mut b, id) = fresh(root, "codex").await?;
     for (i, case) in ["explicit", "silent", "steer", "async"].iter().enumerate() {
         let prompt = format!("retry-write-{case}");
         say(&mut b, &id, &prompt).await?;
@@ -80,9 +76,7 @@ async fn retry_reuses_draft_position_except_after_steer_or_async() -> Result<()>
 async fn interrupted_retry_keeps_partial_reply() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut b = Backend::launch(root).await?;
-    ready(&mut b, root, "codex").await?;
-    let id = create(&mut b, root, "codex", 1).await?;
+    let (mut b, id) = fresh(root, "codex").await?;
     for (i, case) in [
         "announced-empty",
         "announced-reasoning",
@@ -176,21 +170,36 @@ async fn resend_uses_saved_user_images_on_all_three_protocols() -> Result<()> {
         idle(&mut b, &id).await?;
         std::fs::remove_file(path)?;
         drop(b);
+        let db = Store::open(root)?;
+        let stored = db.page(&id, i64::MAX).await?.0;
+        let source = stored.iter().position(|r| r["text"] == caption).unwrap();
+        let image = &stored[source + 1]["image"];
+        assert_eq!(image, &format!("data:image/png;base64,{PNG}"), "{agent}");
+        // The source prompt is the final row of the previous page.
+        let padding = (stored.len() - source - 1..100)
+            .map(|n| json!({"id":format!("later-{n}"),"kind":"notice","text":"later","turn":{"id":"other"}}))
+            .collect();
+        db.upsert(&id, padding).await?;
+        let (latest, before, more) = db.page(&id, i64::MAX).await?;
+        assert!(more);
+        assert_eq!(latest[0]["image"], *image);
+        let earlier = db.page(&id, before).await?.0;
+        assert_eq!(earlier.last(), Some(&stored[source]));
+        drop(db);
         b = Backend::launch(root).await?;
         let first = b.watch(&id, 100 + i as u64).await?;
         state(&mut b, &id, |s| s["writeState"] == "writable").await?;
-        let rows = entries(&first);
-        let user = rows.iter().position(|r| r["text"] == caption).unwrap();
-        assert_eq!(
-            rows[user + 1]["image"],
-            format!("data:image/png;base64,{PNG}"),
-            "{agent}"
-        );
-        b.call(json!({"type":"resend","sessionId":id,"source":rows[user]["id"]}))
+        assert_eq!(entries(&first), latest);
+        b.call(json!({"type":"resend","sessionId":id,"source":stored[source]["id"]}))
             .await?;
         idle(&mut b, &id).await?;
         let page = b.watch(&id, 200 + i as u64).await?;
-        let pairs = entries(&page)
+        let db = Store::open(root)?;
+        let (latest, before, _) = db.page(&id, i64::MAX).await?;
+        assert_eq!(entries(&page), latest);
+        let mut all = db.page(&id, before).await?.0;
+        all.extend(latest);
+        let pairs = all
             .windows(2)
             .filter(|pair| pair[0]["text"] == caption)
             .collect::<Vec<_>>();
@@ -221,8 +230,8 @@ async fn three_protocols_preserve_turns_across_restart() -> Result<()> {
             .position(|v| v["text"] == "turn-contract")
             .unwrap();
         let turns = &entries[at..];
-        let size = if agent == "cursor" { 6 } else { 9 };
-        assert_eq!(turns.len(), 2 * size, "{agent}: {turns:?}");
+        let size = turns.len() / 2;
+        assert!(size > 0 && turns.len() == 2 * size, "{agent}: {turns:?}");
         assert_ne!(turns[0]["turn"]["id"], turns[size]["turn"]["id"]);
         for turn in turns.chunks_exact(size) {
             if agent != "pi" {
@@ -246,55 +255,57 @@ async fn three_protocols_preserve_turns_across_restart() -> Result<()> {
                     assert_eq!(row["text"], text);
                 }
             }
-            let rows = turn
-                .iter()
-                .filter(|r| r["kind"] != "plan" && r["kind"] != "notice" && r["kind"] != "thinking")
-                .collect::<Vec<_>>();
-            assert_eq!(
-                rows.iter()
-                    .map(|e| e["kind"].as_str().unwrap())
-                    .collect::<Vec<_>>(),
-                if agent == "pi" {
-                    &[
-                        "user",
-                        "assistant",
-                        "tool",
-                        "result",
-                        "tool",
-                        "diff",
-                        "tool",
-                        "diff",
-                        "assistant",
-                    ][..]
-                } else {
-                    &["user", "assistant", "tool", "result", "assistant"][..]
-                },
-                "{agent}: {rows:?}"
-            );
-            assert_eq!(rows[1]["text"], "开始检查");
-            assert_eq!(rows[2]["status"], "failed");
-            assert_eq!(rows[3]["text"], "未通过");
-            assert_eq!(rows[3]["callId"], rows[2]["callId"]);
+            let mut expected = vec!["user"];
+            match agent {
+                "codex" => expected.extend(["plan", "notice", "thinking", "thinking"]),
+                "cursor" => expected.push("plan"),
+                _ => {}
+            }
+            let rows = &turn[expected.len()..];
+            expected.extend(["assistant", "tool", "result", "tool"]);
             if agent == "pi" {
-                assert_eq!(rows[5]["name"], "a.rs");
-                assert_eq!(rows[5]["text"], "-old\n+new");
-                assert_eq!(rows[5]["callId"], "fix");
-                assert_eq!(rows[7]["callId"], "add");
-                assert_eq!(rows[7]["name"], "b.rs");
+                expected.extend(["diff", "tool", "diff", "image"]);
+            } else {
+                expected.push("result");
+            }
+            expected.push("assistant");
+            assert!(
+                turn.iter()
+                    .map(|e| e["kind"].as_str().unwrap())
+                    .eq(expected),
+                "{agent}: {turn:?}"
+            );
+            assert_eq!(rows[0]["text"], "开始检查");
+            assert_eq!(rows[1]["status"], "failed");
+            assert_eq!(rows[2]["text"], "未通过");
+            assert_eq!(rows[2]["callId"], rows[1]["callId"]);
+            if agent == "pi" {
+                assert_eq!(rows[4]["name"], "a.rs");
+                assert_eq!(rows[4]["text"], "-old\n+new");
+                assert_eq!(rows[4]["callId"], "fix");
+                assert_eq!(rows[6]["callId"], "add");
+                assert_eq!(rows[6]["name"], "b.rs");
                 assert_eq!(
-                    rows[7]["text"],
+                    rows[6]["text"],
                     "--- b.rs\n+++ b.rs\n@@ -0,0 +1,2 @@\n+one\n+two\n\\ No newline at end of file\n"
                 );
+            } else {
+                assert_eq!(rows[3]["callId"], "verify");
+                assert_eq!(rows[3]["status"], "completed");
+                assert_eq!(rows[4]["callId"], "verify");
+                assert_eq!(rows[4]["text"], "已通过");
             }
             assert_eq!(rows.last().unwrap()["text"], "校验完成");
-            assert_eq!(rows[0]["turn"]["status"], "completed");
+            assert_eq!(turn[0]["turn"]["status"], "completed");
             assert!(
-                rows.iter()
-                    .all(|e| e["turn"]["id"] == rows[0]["turn"]["id"])
+                turn.iter()
+                    .all(|e| e["turn"]["id"] == turn[0]["turn"]["id"])
             );
             if agent == "codex" {
-                assert_eq!(rows[1]["turn"]["phase"], "commentary");
-                assert_eq!(rows[4]["turn"]["phase"], "final_answer");
+                assert_eq!(rows[1]["blocks"][0]["exit_code"], 1);
+                assert_eq!(rows[3]["blocks"][0]["exit_code"], 0);
+                assert_eq!(rows[0]["turn"]["phase"], "commentary");
+                assert_eq!(rows[5]["turn"]["phase"], "final_answer");
             }
         }
         compare_native_turns(agent, turns).await?;
@@ -329,6 +340,7 @@ async fn compare_native_turns(agent: &str, live: &[V]) -> Result<()> {
                     } else {
                         json!({"type":"commandExecution","id":"inspect","command":"检查","exitCode":1,"aggregatedOutput":"未通过"})
                     },
+                    json!({"type":"CommandExecution","id":"verify","command":["复查"],"exit_code":0,"aggregated_output":"已通过"}),
                     json!({"type":"AgentMessage","id":"last","phase":"final_answer","text":"校验完成"}),
                 ] { records.push(event(json!({"type":"item_completed","turn_id":turn,"item":item}))); }
                 records.push(event(json!({"type":"task_complete","turn_id":turn})));
@@ -341,7 +353,7 @@ async fn compare_native_turns(agent: &str, live: &[V]) -> Result<()> {
                     json!({"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"fix","name":"edit","arguments":{"path":"a.rs"}}]}),
                     json!({"role":"toolResult","toolName":"edit","toolCallId":"fix","details":{"patch":"-old\n+new"},"content":[]}),
                     json!({"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"add","name":"write","arguments":{"path":"b.rs","content":"one\ntwo"}}]}),
-                    json!({"role":"toolResult","toolName":"write","toolCallId":"add","content":[]}),
+                    json!({"role":"toolResult","toolName":"write","toolCallId":"add","content":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}),
                     json!({"role":"assistant","stopReason":"stop","content":"校验完成"}),
                 ] {
                     let id = format!("p{}",records.len());
@@ -353,6 +365,8 @@ async fn compare_native_turns(agent: &str, live: &[V]) -> Result<()> {
                 json!({"role":"user","promptId":turn,"messageId":"q","content":"turn-contract"}),
                 json!({"role":"assistant","promptId":turn,"messageId":"first","content":[{"type":"text","text":"开始检查"},{"type":"tool-call","toolCallId":"inspect","toolName":"execute","args":{"command":"检查"}}]}),
                 json!({"role":"tool","promptId":turn,"content":[{"type":"tool-result","toolCallId":"inspect","isError":true,"result":"未通过"}]}),
+                json!({"role":"assistant","promptId":turn,"messageId":"retry","content":[{"type":"tool-call","toolCallId":"verify","toolName":"execute","args":{"command":"复查"}}]}),
+                json!({"role":"tool","promptId":turn,"content":[{"type":"tool-result","toolCallId":"verify","isError":false,"result":"已通过"}]}),
                 json!({"role":"assistant","promptId":turn,"messageId":"last","content":"校验完成"}),
             ]),
         }
@@ -376,8 +390,8 @@ async fn compare_native_turns(agent: &str, live: &[V]) -> Result<()> {
                 } else if r["kind"] == "notice" {
                     assert!(r["text"].as_str().unwrap().contains("压缩"));
                     json!(["notice", "compaction"])
-                } else if r["kind"] == "diff" || r["kind"] == "result" {
-                    json!([r["kind"], r["callId"], r["name"], r["text"]])
+                } else if matches!(r["kind"].as_str(), Some("diff" | "result" | "image")) {
+                    history::companion_fields(r)
                 } else if agent == "codex" && r["kind"] != "user" {
                     let row: tedr_protocol::timeline::Entry =
                         serde_json::from_value(r.clone()).unwrap();
@@ -390,7 +404,7 @@ async fn compare_native_turns(agent: &str, live: &[V]) -> Result<()> {
     };
     assert_eq!(common(&full), common(live), "{agent} live");
     for source in [live, full.as_slice()] {
-        use tedr_protocol::timeline::{Entry, project_turns, reply_text};
+        use tedr_protocol::timeline::{Entry, append_quote, project_turns, reply_text};
         let mut rows = source
             .iter()
             .cloned()
@@ -411,72 +425,21 @@ async fn compare_native_turns(agent: &str, live: &[V]) -> Result<()> {
             assert!(fold.process.is_some() && !fold.running && fold.notice.is_none());
             let parts = fold.answer.as_deref().unwrap();
             assert!(parts.iter().all(|&i| !fold.folds(i, &rows[i])));
-            assert_eq!(
-                reply_text(parts.iter().map(|&i| &rows[i])),
-                "校验完成",
-                "{agent}"
-            );
+            let answer = reply_text(parts.iter().map(|&i| &rows[i]));
+            assert_eq!(answer, "校验完成", "{agent}");
+            assert_eq!(append_quote("草稿", &answer), "草稿\n\n> 校验完成\n\n");
         }
     }
     Ok(())
 }
 
-async fn native_roundtrip(agent: &str, mut records: Vec<V>) -> Result<Vec<V>> {
-    use std::io::Write;
-    use tedr_core::history::read;
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join(if agent == "cursor" {
-        "store.db"
-    } else {
-        "session.jsonl"
-    });
-    let db = if agent == "cursor" {
-        let db = rusqlite::Connection::open(&path)?;
-        db.execute_batch("CREATE TABLE blobs(data BLOB)")?;
-        Some(db)
-    } else {
-        records.insert(
-            0,
-            if agent == "pi" {
-                json!({"type":"session","version":3})
-            } else {
-                json!({"type":"session_meta","payload":{"history_mode":"paginated","id":"s"}})
-            },
-        );
-        None
-    };
-    let store = Store::open(dir.path())?;
-    for record in records {
-        if let Some(db) = &db {
-            db.execute("INSERT INTO blobs VALUES(?)", [record.to_string()])?;
-        } else {
-            writeln!(
-                std::fs::OpenOptions::new()
-                    .append(true)
-                    .create(true)
-                    .open(&path)?,
-                "{record}"
-            )?;
-        }
-        let mark = serde_json::from_value(store.get("native", agent).await?)?;
-        let news = read(&path, agent, mark)?;
-        store
-            .import(agent, news.rows, json!(news.mark), news.replace)
-            .await?;
-    }
-    let full = read(&path, agent, None)?.rows;
-    assert_eq!(
-        store.page(agent, i64::MAX).await?.0,
-        full,
-        "{agent} incremental"
-    );
-    drop(store);
-    assert_eq!(
-        Store::open(dir.path())?.page(agent, i64::MAX).await?.0,
-        full,
-        "{agent} restart"
-    );
-    Ok(full)
+use history::native_roundtrip;
+
+async fn fresh(root: &Path, agent: &str) -> Result<(Backend, String)> {
+    let mut b = Backend::launch(root).await?;
+    ready(&mut b, root, agent).await?;
+    let id = create(&mut b, root, agent, 1).await?;
+    Ok((b, id))
 }
 
 async fn ready(b: &mut Backend, root: &Path, agent: &str) -> Result<()> {
@@ -553,28 +516,42 @@ fn indexed(root: &Path, agent: &str, native: &str) -> V {
 
 #[tokio::test]
 async fn anonymous_history_does_not_disable_cursor() -> Result<()> {
+    cached_cursor_history("anonymous-history", "history_unmatched").await
+}
+
+#[tokio::test]
+async fn limited_replay_preserves_cached_cursor_history() -> Result<()> {
+    cached_cursor_history("overflow-history", "replay_limit").await
+}
+
+async fn cached_cursor_history(native: &str, reason: &str) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let id = "local:cursor:anonymous-history";
+    let id = &format!("local:cursor:{native}");
     let db = Store::open(root)?;
-    db.put(
-        "sessions",
-        id,
-        &indexed(root, "cursor", "anonymous-history"),
-    )
-    .await?;
+    db.put("sessions", id, &indexed(root, "cursor", native))
+        .await?;
     db.upsert(
         id,
         vec![json!({"id":"cached","kind":"user","text":"original"})],
     )
     .await?;
-    for _ in 0..2 {
+    for attempt in 0..2 {
         let mut b = Backend::launch(root).await?;
         b.call(json!({"type":"check","sessionId":id})).await?;
         state(&mut b, id, |s| s["writeState"] == "writable").await?;
         let page = b.watch(id, 9).await?;
         assert_eq!(entries(&page).len(), 1);
         assert_eq!(entries(&page)[0]["id"], "cached");
+        if page["data"]["reason"] != reason {
+            b.wait(|v| v["sub"] == 9 && v["data"]["reason"] == reason)
+                .await?;
+        }
+        if attempt == 1 {
+            say(&mut b, id, "继续").await?;
+            idle(&mut b, id).await?;
+            assert!(has(&b.watch(id, 10).await?, 10, "模拟回复 42：继续"));
+        }
     }
     Ok(())
 }
@@ -614,47 +591,49 @@ async fn acp_load_drains_before_response_and_reopens_once() -> Result<()> {
 }
 #[tokio::test]
 async fn order_and_partial_replies_survive_crash_and_restart() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    let mut b = Backend::launch(root).await?;
-    ready(&mut b, root, "codex").await?;
-    let id = create(&mut b, root, "codex", 1).await?;
-    say(&mut b, &id, "mixed").await?;
-    idle(&mut b, &id).await?;
-    let shown = texts(&b.watch(&id, 2).await?);
-    assert_eq!(
-        shown[2..],
-        [
-            "user:mixed",
-            "assistant:先看一下代码",
-            "tool:rg foo",
-            "result:hit",
-            "assistant:最终答案"
-        ]
-    );
-    say(&mut b, &id, "crash").await?;
-    let s = state(&mut b, &id, |s| s["status"] == "error").await?;
-    assert_eq!(s["writeState"], "unavailable");
-    drop(b);
-    let mut b = Backend::launch(root).await?;
-    let shown = texts(&b.watch(&id, 3).await?);
-    assert_eq!(
-        shown.last().map(String::as_str),
-        Some("assistant:崩溃前已经输出的内容")
-    );
-    // The lost turn must not leak into the next one.
-    b.call(json!({"type":"check","sessionId":id})).await?;
-    say(&mut b, &id, "之后").await?;
-    b.wait(|v| has(v, 3, "模拟回复 42：之后")).await?;
+    for agent in ["codex", "pi", "cursor"] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (mut b, id) = fresh(root, agent).await?;
+        if agent == "codex" {
+            say(&mut b, &id, "mixed").await?;
+            idle(&mut b, &id).await?;
+            let shown = texts(&b.watch(&id, 2).await?);
+            assert_eq!(
+                shown[2..],
+                [
+                    "user:mixed",
+                    "assistant:先看一下代码",
+                    "tool:rg foo",
+                    "result:hit",
+                    "assistant:最终答案"
+                ]
+            );
+        }
+        say(&mut b, &id, "crash").await?;
+        let s = state(&mut b, &id, |s| s["status"] == "error").await?;
+        assert_eq!(s["writeState"], "unavailable");
+        drop(b);
+        let mut b = Backend::launch(root).await?;
+        let page = b.watch(&id, 3).await?;
+        let saved = entries(&page);
+        let rows = &saved[saved.iter().rposition(|r| r["text"] == "crash").unwrap()..];
+        let prompt = &rows[0];
+        let partial = rows.last().unwrap();
+        history::check_crash_rows(agent, rows);
+        assert_eq!(prompt["turn"]["status"], "failed", "{agent}");
+        assert_eq!(partial["turn"]["id"], prompt["turn"]["id"]);
+        assert_eq!(partial["kind"], "assistant");
+        assert_eq!(partial["text"], "崩溃前已经输出的内容");
+        history::check_next_turn(&mut b, &id, &page).await?;
+    }
     Ok(())
 }
 #[tokio::test]
 async fn unnamed_text_blocks_stay_around_their_tools() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut b = Backend::launch(root).await?;
-    ready(&mut b, root, "pi").await?;
-    let id = create(&mut b, root, "pi", 1).await?;
+    let (mut b, id) = fresh(root, "pi").await?;
     say(&mut b, &id, "blocks").await?;
     idle(&mut b, &id).await?;
     let page = b.watch(&id, 2).await?;
@@ -675,9 +654,7 @@ async fn unnamed_text_blocks_stay_around_their_tools() -> Result<()> {
 async fn streaming_sends_each_byte_once() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut b = Backend::launch(root).await?;
-    ready(&mut b, root, "codex").await?;
-    let id = create(&mut b, root, "codex", 1).await?;
+    let (mut b, id) = fresh(root, "codex").await?;
     b.events.clear();
     say(&mut b, &id, "flood 300").await?;
     let end = b.wait(|v| has(v, 1, "FLOOD-END")).await?;
@@ -705,9 +682,7 @@ async fn streaming_sends_each_byte_once() -> Result<()> {
 async fn failed_queued_message_returns_its_text() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut b = Backend::launch(root).await?;
-    ready(&mut b, root, "codex").await?;
-    let id = create(&mut b, root, "codex", 1).await?;
+    let (mut b, id) = fresh(root, "codex").await?;
     for text in ["hold", "reject", "后面的消息"] {
         say(&mut b, &id, text).await?;
     }
@@ -731,9 +706,7 @@ async fn failed_queued_message_returns_its_text() -> Result<()> {
 async fn simultaneous_and_unsupported_requests_keep_the_turn() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut b = Backend::launch(root).await?;
-    ready(&mut b, root, "codex").await?;
-    let id = create(&mut b, root, "codex", 1).await?;
+    let (mut b, id) = fresh(root, "codex").await?;
     say(&mut b, &id, "parallel").await?;
     for command in ["one", "two"] {
         let s = state(&mut b, &id, |s| s["approval"]["command"] == command).await?;
@@ -792,9 +765,7 @@ async fn slow_agents_block_neither_the_connection_nor_stop() -> Result<()> {
 #[tokio::test]
 async fn cursor_setting_requires_actual_readback() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let mut b = Backend::launch(dir.path()).await?;
-    ready(&mut b, dir.path(), "cursor").await?;
-    let id = create(&mut b, dir.path(), "cursor", 1).await?;
+    let (mut b, id) = fresh(dir.path(), "cursor").await?;
     let set = |v: &str| json!({"type":"setting","op":"set_model","value":v,"sessionId":id});
     b.call(set("reasoner")).await?;
     b.call(json!({"type":"setting","op":"set_thinking","value":"high","sessionId":id}))
@@ -807,21 +778,65 @@ async fn cursor_setting_requires_actual_readback() -> Result<()> {
     assert_eq!(actual["settings"]["model"], "fixture");
     assert!(actual["settings"]["thinking"].is_null());
     assert_eq!(actual["settings"]["reasoning"], json!([]));
+    b.call(set("reasoner")).await?;
+    let reopened =
+        history::reconnect_settings(b, dir.path(), &id, set("disconnect"), "reasoner").await?;
+    assert_eq!(reopened["model"], "fixture");
+    assert!(reopened["thinking"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cursor_previous_prompt_cannot_write_into_the_next_turn() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut b, id) = fresh(dir.path(), "cursor").await?;
+    for msg in ["background-a", "background-b", "background-c"] {
+        say(&mut b, &id, msg).await?;
+        idle(&mut b, &id).await?;
+    }
+    let refused = b.request("control",json!({"type":"send","machineId":"local","sessionId":id,"requestId":"late-reject","text":"background-reject"})).await?;
+    assert_eq!(refused["error"], "rejected", "{refused}");
+    idle(&mut b, &id).await?;
+    let page = b.watch(&id, 2).await?;
+    let rows = entries(&page);
+    let owner = |msg: &str| rows.iter().find(|r| r["text"] == msg).unwrap()["turn"]["id"].clone();
+    let a = owner("background-a");
+    for prompt in ["background-b", "background-c"] {
+        let second = owner(prompt);
+        assert_ne!(a, second);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r["turn"]["id"] == second && r["kind"] != "tool")
+                .map(|r| &r["text"])
+                .collect::<Vec<_>>(),
+            [prompt, "current"]
+        );
+    }
+    assert_eq!(owner("old result"), a);
+    assert_eq!(owner("other result"), a);
+    assert_eq!(owner("New task"), owner("background-b"));
+    assert!(rows.iter().all(|r| {
+        r["text"] != "late"
+            && !r["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("isBackground")
+    }));
+    assert!(rows.iter().any(|r| r["turn"]["id"] == a
+        && r["callId"] == "task"
+        && r["name"] == "Task"
+        && r["blocks"][0]["input"] == "revised"
+        && r["status"] == "completed"));
     drop(b);
-    let mut b = Backend::launch(dir.path()).await?;
-    b.call(json!({"type":"check","sessionId":id})).await?;
-    let reopened = state(&mut b, &id, |s| s["status"] == "idle").await?;
-    assert_eq!(reopened["settings"]["model"], "fixture");
-    assert!(reopened["settings"]["thinking"].is_null());
+    let mut reopened = Backend::launch(dir.path()).await?;
+    assert_eq!(entries(&reopened.watch(&id, 1).await?), rows);
     Ok(())
 }
 
 #[tokio::test]
 async fn cursor_permission_selection_and_interrupt() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let mut b = Backend::launch(dir.path()).await?;
-    ready(&mut b, dir.path(), "cursor").await?;
-    let id = create(&mut b, dir.path(), "cursor", 1).await?;
+    let (mut b, id) = fresh(dir.path(), "cursor").await?;
     let mut saved = Vec::new();
     for interrupt in [false, true] {
         say(&mut b, &id, "ask-permission").await?;
@@ -854,12 +869,31 @@ async fn cursor_permission_selection_and_interrupt() -> Result<()> {
 }
 
 #[tokio::test]
+async fn pi_confirm_survives_pending_idle_reply() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut b, id) = fresh(dir.path(), "pi").await?;
+    say(&mut b, &id, "pi-confirm").await?;
+    let ask = state(&mut b, &id, |s| {
+        matches!(s["status"].as_str(), Some("blocked" | "idle"))
+    })
+    .await?;
+    assert_eq!(ask["status"], "blocked");
+    assert_eq!(ask["actions"][1][1], "拒绝");
+    b.call(json!({"type":"choose","sessionId":id,"choice":ask["actions"][1][0]}))
+        .await?;
+    idle(&mut b, &id).await?;
+    let page = b.watch(&id, 2).await?;
+    let rows = entries(&page);
+    assert_eq!(rows[0]["turn"]["status"], "completed");
+    assert_eq!(rows.iter().filter(|r| r["text"] == "declined").count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn pi_extension_before_idle_reply() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut b = Backend::launch(root).await?;
-    ready(&mut b, root, "pi").await?;
-    let id = create(&mut b, root, "pi", 1).await?;
+    let (mut b, id) = fresh(root, "pi").await?;
     say(&mut b, &id, "pi-handled").await?;
     idle(&mut b, &id).await?;
     for (n, prompt) in ["pi-note", "pi-resume"].into_iter().enumerate() {
@@ -898,9 +932,7 @@ async fn pi_extension_before_idle_reply() -> Result<()> {
 async fn pi_turn_failure_survives_until_settlement() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    let mut b = Backend::launch(root).await?;
-    ready(&mut b, root, "pi").await?;
-    let id = create(&mut b, root, "pi", 1).await?;
+    let (mut b, id) = fresh(root, "pi").await?;
     for (n, (prompt, expected, reason)) in [
         ("pi-error", "failed", "initial failure"),
         ("pi-recovered", "completed", ""),

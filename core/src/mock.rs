@@ -1,3 +1,4 @@
+mod steer;
 use anyhow::Result;
 use serde_json::{Value as V, json};
 use std::io::{self, BufRead, Write};
@@ -30,8 +31,12 @@ pub fn run() -> Result<()> {
         };
         let event = |name: &str, data: V| emit(json!({"method":name,"params":data}));
         match method {
+            "turn/steer" | "steer" => steer::finish(&r, &native, reply, event),
             "initialized" => {}
             "initialize" => {
+                if p["protocolVersion"] == 1 {
+                    assert_eq!(p["clientCapabilities"]["session"]["compaction"], json!({}));
+                }
                 reply(json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}}))
             }
             "thread/list" => reply(json!({"data":[]})),
@@ -59,6 +64,7 @@ pub fn run() -> Result<()> {
             "cursor/list_available_models" => reply(
                 json!({"models":[{"value":"fixture","name":"Fixture Cursor"},{"value":"reasoner","name":"Cursor Reasoner","configOptions":[{"category":"thought_level","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}]}),
             ),
+            "session/set_config_option" if p["value"] == "disconnect" => return Ok(()),
             "session/set_config_option" => {
                 if p["configId"] == "effort" || p["value"] == "reasoner" {
                     let level = if p["configId"] == "effort" {
@@ -77,6 +83,11 @@ pub fn run() -> Result<()> {
                     );
                 }
             }
+            "thread/settings/update" if p["model"] == "rejected" => {
+                emit(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"rejected"}}));
+            }
+            "thread/settings/update" if p["model"] == "disconnect" => return Ok(()),
+            "set_model" if r["modelId"] == "disconnect" => return Ok(()),
             "set_thinking_level" => {
                 effort = text(&r["level"]).into();
                 reply(json!({}));
@@ -85,27 +96,65 @@ pub fn run() -> Result<()> {
                 native = text(&r["sessionPath"]).into();
                 reply(json!({}));
             }
+            "abort" => reply(json!({})),
+            "extension_ui_response" if r["cancelled"] == true => {
+                assert_eq!(id, "confirm-idle");
+                assert!(r.get("confirmed").is_none());
+                emit(json!({"type":"agent_settled"}));
+            }
+            "extension_ui_response" => {
+                assert_eq!(id, "confirm-idle");
+                assert_eq!(r["confirmed"], false);
+                emit(
+                    json!({"type":"message_end","message":{"role":"assistant","content":"declined"}}),
+                );
+                emit(json!({"type":"agent_settled"}));
+            }
             "get_state" => {
-                let resume = extension.take();
-                if resume == Some("pi-compact") {
+                // Delay this fixture until the client requests state again after idle.
+                let resume = match extension.take() {
+                    Some("pi-late-wake") => {
+                        extension = Some("pi-wake-ready");
+                        None
+                    }
+                    other => other,
+                };
+                let late = resume == Some("pi-wake-ready");
+                if resume == Some("pi-confirm") {
+                    emit(
+                        json!({"type":"extension_ui_request","id":"confirm-idle","method":"confirm","title":"Continue?"}),
+                    );
+                } else if resume == Some("pi-compact") {
                     emit(json!({"type":"auto_compaction_start"}));
                     emit(
                         json!({"type":"auto_compaction_end","willRetry":true,"result":{"summary":"short","tokensBefore":1200}}),
                     );
                 } else if let Some(restart) = resume {
+                    let wake = late || restart == "pi-wake";
                     if restart == "pi-resume" {
                         emit(json!({"type":"agent_start"}));
                     }
                     for kind in ["message_start", "message_end"] {
                         emit(
-                            json!({"type":kind,"message":{"role":"custom","customType":"note","content":"Indexed","display":true,"timestamp":7}}),
+                            json!({"type":kind,"message":{"role":"custom","customType":if wake {"subagent-notify"} else {"note"},"content":if wake {"Background review done"} else {"Indexed"},"display":true,"timestamp":7}}),
                         );
+                    }
+                    if wake {
+                        emit(json!({"type":"agent_start"}));
+                        emit(json!({"type":"turn_start"}));
+                        if late {
+                            for kind in ["message_start", "message_end"] {
+                                emit(
+                                    json!({"type":kind,"message":{"role":"user","content":"wake","timestamp":8}}),
+                                );
+                            }
+                        }
                     }
                 }
                 reply(
                     json!({"sessionFile":native,"model":{"provider":"fixture","id":"deepseek-test"},"thinkingLevel":effort,"isStreaming":false,"isCompacting":false}),
                 );
-                if resume == Some("pi-resume") {
+                if late || matches!(resume, Some("pi-resume" | "pi-wake")) {
                     std::thread::sleep(std::time::Duration::from_millis(80));
                     emit(
                         json!({"type":"message_end","message":{"role":"assistant","content":"resumed"}}),
@@ -122,6 +171,18 @@ pub fn run() -> Result<()> {
                         event(
                             "session/update",
                             json!({"sessionId":native,"update":{"sessionUpdate":"user_message_chunk","messageId":id,"content":{"type":"text","text":"untrusted"}}}),
+                        );
+                    }
+                }
+                if native == "overflow-history" {
+                    let chunk = "x".repeat(1 << 20);
+                    for i in 0..17 {
+                        event(
+                            "session/update",
+                            json!({"sessionId":native,"update":{
+                                "sessionUpdate":"user_message_chunk","messageId":i.to_string(),
+                                "content":{"type":"text","text":chunk}
+                            }}),
                         );
                     }
                 }
@@ -167,6 +228,67 @@ pub fn run() -> Result<()> {
                     .or(p["input"][0]["text"].as_str())
                     .unwrap_or(text(&p["prompt"][0]["text"]));
                 let codex = method == "turn/start";
+                if msg == "disconnect-before-ack" {
+                    return Ok(());
+                }
+                if method == "session/prompt" && msg == "你好" {
+                    event(
+                        "session/update",
+                        json!({"sessionId":native,"_meta":{"promptId":"mine"},"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":msg}}}),
+                    );
+                }
+                if method == "session/prompt" && matches!(msg, "cursor-failed" | "cursor-recovered")
+                {
+                    for text in [
+                        "partial",
+                        "\n\nError: RetriableError: Connection stalled repeatedly",
+                        " answer",
+                    ] {
+                        if text == " answer" && msg == "cursor-failed" {
+                            break;
+                        }
+                        event(
+                            "session/update",
+                            json!({"sessionId":native,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}),
+                        );
+                    }
+                    reply(json!({"stopReason":"end_turn"}));
+                    continue;
+                }
+                if method == "session/prompt" && msg == "cursor-compact" {
+                    for update in [
+                        json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"in_progress","error":"temporary"}),
+                        json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"summary"}}),
+                        json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"resource_link","name":"source","uri":"https://example.org/summary"}}),
+                        json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}}),
+                        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}),
+                        json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"completed","error":null}),
+                        json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"late"}}),
+                    ] {
+                        event(
+                            "session/update",
+                            json!({"sessionId":native,"update":update}),
+                        );
+                    }
+                    reply(json!({"stopReason":"end_turn"}));
+                    continue;
+                }
+                if method == "session/prompt" && msg == "prompt-boundary" {
+                    for (kind, body, prompt) in [
+                        ("agent_message_chunk", "before", None),
+                        ("user_message_chunk", "prompt-boundary", Some("next")),
+                        ("agent_message_chunk", "during", None),
+                        ("user_message_chunk", "wake", None),
+                        ("agent_message_chunk", "after", None),
+                    ] {
+                        event(
+                            "session/update",
+                            json!({"sessionId":native,"_meta":{"promptId":prompt},"update":{"sessionUpdate":kind,"content":{"type":"text","text":body}}}),
+                        );
+                    }
+                    reply(json!({"stopReason":"end_turn"}));
+                    continue;
+                }
                 if msg == "（图片）" {
                     let ok = if codex {
                         p["input"][1]["type"] == "localImage"
@@ -180,6 +302,94 @@ pub fn run() -> Result<()> {
                     };
                     assert!(ok, "missing prompt image");
                 }
+                if method == "session/prompt"
+                    && matches!(
+                        msg,
+                        "background-a" | "background-b" | "background-c" | "background-reject"
+                    )
+                {
+                    let update = |owner: &str, data: V| {
+                        event(
+                            "session/update",
+                            json!({
+                                "sessionId":native,"_meta":{"promptId":owner},"update":data
+                            }),
+                        )
+                    };
+                    if msg == "background-c" {
+                        update(
+                            "background-b",
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}),
+                        );
+                    }
+                    if msg == "background-reject" {
+                        update(
+                            "background-b",
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}),
+                        );
+                        update(
+                            "background-c",
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}),
+                        );
+                        update(
+                            "background-a",
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}),
+                        );
+                        emit(json!({"id":id,"error":{"message":"rejected"}}));
+                        continue;
+                    }
+                    update(
+                        msg,
+                        json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":msg}}),
+                    );
+                    if msg == "background-a" {
+                        for call in ["task", "other"] {
+                            update(
+                                msg,
+                                json!({"sessionUpdate":"tool_call","toolCallId":call,"title":"Task","rawInput":"initial","status":"completed","rawOutput":{"isBackground":true}}),
+                            );
+                        }
+                    } else if msg == "background-b" {
+                        update(
+                            msg,
+                            json!({"sessionUpdate":"tool_call","toolCallId":"task","title":"New task","status":"completed"}),
+                        );
+                        update(
+                            "background-a",
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"task","rawInput":"revised"}),
+                        );
+                        update(
+                            "background-a",
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}),
+                        );
+                        update(
+                            "background-a",
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"task","status":"completed","rawOutput":"old result"}),
+                        );
+                    }
+                    update(
+                        msg,
+                        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"current"}}),
+                    );
+                    reply(json!({"stopReason":"end_turn"}));
+                    if msg == "background-a" {
+                        update(
+                            msg,
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"other","rawOutput":"other result"}),
+                        );
+                    }
+                    continue;
+                }
+                if method == "session/prompt" && msg == "ask-multiple" {
+                    permission = Some(id.clone());
+                    emit(
+                        json!({"jsonrpc":"2.0","id":912,"method":"cursor/ask_question","params":{
+                            "questions":[{"id":"scope","prompt":"范围","allowMultiple":true,
+                            "options":[{"id":"one","label":"第一"},{"id":"two","label":"第二"}]}]
+                        }}),
+                    );
+                    continue;
+                }
                 if method == "session/prompt" && msg == "ask-permission" {
                     permission = Some(id.clone());
                     emit(
@@ -188,6 +398,10 @@ pub fn run() -> Result<()> {
                             "options":[{"optionId":"no","kind":"reject_once","name":"拒绝"}]
                         }}),
                     );
+                    continue;
+                }
+                if msg == "wait-steer" {
+                    steer::begin(pi, codex, &native, reply, event);
                     continue;
                 }
                 if msg == "hold-first-send" {
@@ -211,16 +425,23 @@ pub fn run() -> Result<()> {
                     reply(json!({"turn":{"id":uuid::Uuid::new_v4().to_string()}}));
                 } else if pi {
                     reply(json!({}));
-                    if msg == "桌面继续" {
+                    if matches!(msg, "桌面继续" | "pi-late-wake") {
                         emit(
                             json!({"type":"message_start","message":{"role":"user","timestamp":9001}}),
                         );
                     }
                 }
                 if pi
-                    && let Some(case) = ["pi-note", "pi-resume", "pi-compact"]
-                        .into_iter()
-                        .find(|s| *s == msg)
+                    && let Some(case) = [
+                        "pi-note",
+                        "pi-resume",
+                        "pi-compact",
+                        "pi-confirm",
+                        "pi-wake",
+                        "pi-late-wake",
+                    ]
+                    .into_iter()
+                    .find(|s| *s == msg)
                 {
                     extension = Some(case);
                     emit(json!({"type":"agent_start"}));
@@ -447,6 +668,10 @@ pub fn run() -> Result<()> {
                                     "item/completed",
                                     json!({"item":{"type":"commandExecution","id":"inspect","command":"检查","exitCode":1,"aggregatedOutput":"未通过"}}),
                                 );
+                                event(
+                                    "item/completed",
+                                    json!({"item":{"type":"commandExecution","id":"verify","command":"复查","exitCode":0,"aggregatedOutput":"已通过"}}),
+                                );
                             }
                         }
                         event("turn/completed", json!({"turn":{"status":"completed"}}));
@@ -484,7 +709,7 @@ pub fn run() -> Result<()> {
                                     json!({"type":"tool_execution_start","toolCallId":"add","toolName":"write","args":{"path":"b.rs","content":"one\ntwo"}}),
                                 );
                                 emit(
-                                    json!({"type":"tool_execution_end","toolCallId":"add","toolName":"write","result":{}}),
+                                    json!({"type":"tool_execution_end","toolCallId":"add","toolName":"write","result":{"content":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]}}),
                                 );
                             }
                             emit(json!({"type":"turn_end"}));
@@ -502,6 +727,8 @@ pub fn run() -> Result<()> {
                             json!({"sessionUpdate":"tool_call","toolCallId":"inspect","kind":"execute","title":"检查","rawInput":{"command":"检查"},"status":"in_progress"}),
                             json!({"sessionUpdate":"tool_call_update","toolCallId":"inspect","status":"failed","rawOutput":{"stderr":"未通过"}}),
                             json!({"sessionUpdate":"tool_call","toolCallId":"inspect","title":"old","status":"pending","rawInput":{"command":"old"},"rawOutput":{"stdout":"old"}}),
+                            json!({"sessionUpdate":"tool_call","toolCallId":"verify","kind":"execute","title":"复查","rawInput":{"command":"复查"},"status":"in_progress"}),
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"verify","status":"completed","rawOutput":{"stdout":"已通过"}}),
                             json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"校验完成"}}),
                         ] {
                             event("session/update", json!({"sessionId":native,"update":u}));
@@ -529,14 +756,6 @@ pub fn run() -> Result<()> {
                     );
                     event("turn/completed", json!({"turn":{"status":"completed"}}));
                     continue;
-                }
-                if msg == "crash" {
-                    event(
-                        "item/agentMessage/delta",
-                        json!({"itemId":"a","delta":"崩溃前已经输出的内容"}),
-                    );
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                    std::process::exit(3);
                 }
                 if msg == "unsupported" {
                     emit(json!({"id":920,"method":"item/tool/call","params":{"tool":"x"}}));
@@ -655,8 +874,27 @@ pub fn run() -> Result<()> {
                         json!({"item":{"type":"fileChange","id":"change","changes":[{"path":"src/main.rs","diff":"@@ -1 +1 @@\n-old\n+new"}]}}),
                     );
                 }
-                let parts = if msg == "stream" {
+                let parts = if msg == "crash" {
+                    if codex {
+                        for method in ["item/started", "item/completed"] {
+                            event(
+                                method,
+                                json!({"item":{"type":"contextCompaction","id":"cc"}}),
+                            );
+                        }
+                        event("thread/compacted", json!({}));
+                        event(
+                            "error",
+                            json!({"willRetry":true,"error":{"message":"temporary"}}),
+                        );
+                    }
+                    vec!["崩溃前已经输出的内容".to_owned()]
+                } else if msg == "stream" {
                     (0..12).map(|n| format!("part{n}\n")).collect()
+                } else if msg == "whitespace" {
+                    ["alpha", " ", "beta", "\n", "\n", "    ", "中文"]
+                        .map(String::from)
+                        .into()
                 } else if msg == "rich" {
                     vec!["## 示例\n\n```rust\nfn main() {}\n```\n\n".repeat(12) + "END-RICH"]
                 } else {
@@ -682,6 +920,10 @@ pub fn run() -> Result<()> {
                         );
                     }
                 }
+                if msg == "crash" {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    std::process::exit(3);
+                }
                 if codex {
                     event("turn/completed", json!({"turn":{"status":"completed"}}));
                 } else if pi {
@@ -695,6 +937,21 @@ pub fn run() -> Result<()> {
                 event("turn/completed", json!({"turn":{"status":"interrupted"}}));
             }
             "session/cancel" if permission.is_some() => {}
+            "" if id == 912 => {
+                let outcome = &r["result"]["outcome"];
+                let reason = if outcome == &json!({"outcome":"cancelled"}) {
+                    "cancelled"
+                } else {
+                    assert_eq!(
+                        outcome,
+                        &json!({"outcome":"answered","answers":[{"questionId":"scope","selectedOptionIds":["one","two"]}]})
+                    );
+                    "end_turn"
+                };
+                emit(
+                    json!({"jsonrpc":"2.0","id":permission.take().unwrap(),"result":{"stopReason":reason}}),
+                );
+            }
             "" if id == 911 => {
                 let outcome = &r["result"]["outcome"];
                 let reason = if outcome == &json!({"outcome":"cancelled"}) {

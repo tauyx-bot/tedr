@@ -4,7 +4,7 @@ Existing Rust dependencies used for protocol types and codecs: [agent-client-pro
 
 Core uses [similar 2.7.0](https://docs.rs/similar/2.7.0/) (Apache-2.0) for unified diffs, without vendored source.
 
-Orca turn folding, Codex history, Pi RPC, ACP replay and adapted tests, Copyright (c) 2026 Lovecast Inc. [MIT license](core/vendor/orca/LICENSE), [adaptation notes](core/UPSTREAM.md).
+Orca turn folding, quote formatting, Codex history, Pi RPC, ACP replay and adapted tests, Copyright (c) 2026 Lovecast Inc. [MIT license](core/vendor/orca/LICENSE), [adaptation notes](core/UPSTREAM.md).
 
 Herdr Core `b7a5ad18`, Apache-2.0. Framing and process management: [license](core/vendor/herdr/LICENSE), [sources and modifications](core/UPSTREAM.md).
 

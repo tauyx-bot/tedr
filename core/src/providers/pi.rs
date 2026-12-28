@@ -8,13 +8,7 @@ pub(crate) fn block(block: &V) -> Option<(&'static str, String)> {
         "image" => {
             let mime = text(&block["mimeType"]);
             let data = text(&block["data"]);
-            return (matches!(
-                mime,
-                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-            ) && !data.is_empty()
-                && !data.starts_with("blob:")
-                && data.len() <= 4 * 1024 * 1024)
-                .then(|| ("image", format!("data:{mime};base64,{data}")));
+            return inline_image(mime, data, 4 * 1024 * 1024).map(|uri| ("image", uri));
         }
         "thinking" if block["redacted"] == true => return None,
         "thinking" if block["thinking"].is_null() => {
@@ -174,12 +168,37 @@ fn cancelled_compaction_is_not_a_failure() {
     assert_eq!(result.text, "上下文压缩 · 1200 → 约 400 tokens");
 }
 
-// Orca rpc-messages.fileChange and provider-timeline-replacement-patch (empty old file).
-pub(crate) fn file_change(
-    event: &V,
+pub(crate) fn companions<'a>(
+    event: &'a V,
     args: &V,
-    details: &V,
-) -> Option<tedr_protocol::timeline::Entry> {
+    result: &'a V,
+) -> impl Iterator<Item = tedr_protocol::timeline::Entry> + 'a {
+    use tedr_protocol::timeline::{ContentBlock, Entry};
+    let call = text(&event["toolCallId"]);
+    let images = items(&result["content"])
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, b)| {
+            if call.is_empty() || b["type"] != "image" {
+                return None;
+            }
+            let (_, image) = block(b)?;
+            Some(Entry {
+                id: format!("{call}:image:{index}"),
+                kind: "image".into(),
+                call_id: Some(call.into()),
+                image: Some(image),
+                blocks: vec![ContentBlock::OutputImage],
+                ..Default::default()
+            })
+        });
+    file_change(event, args, &result["details"])
+        .into_iter()
+        .chain(images)
+}
+
+// Orca rpc-messages.fileChange and provider-timeline-replacement-patch (empty old file).
+fn file_change(event: &V, args: &V, details: &V) -> Option<tedr_protocol::timeline::Entry> {
     if event["isError"] == true {
         return None;
     }
@@ -252,7 +271,9 @@ pub(super) fn event<'a>(
         "agent_end" | "agent_settled" if v["willRetry"] != true => {
             Event::Settling(text(&v["error"]).into())
         }
-        "agent_start" | "turn_start" => Event::RunResumed,
+        "agent_start" | "turn_start" => Event::RunResumed {
+            starts_run: method == "agent_start",
+        },
         "auto_retry_start" | "auto_retry_end" => Event::Retry(method == "auto_retry_start"),
         "auto_compaction_start" | "compaction_start" => Event::CompactionStart,
         "auto_compaction_end" | "compaction_end" => Event::CompactionDone {
@@ -348,10 +369,10 @@ pub(super) fn event<'a>(
                     } else {
                         None
                     };
-                rows.extend(file_change(
+                rows.extend(companions(
                     v,
                     previous.as_ref().unwrap_or(&v["args"]),
-                    &v["result"]["details"],
+                    &v["result"],
                 ));
             }
             event
@@ -439,15 +460,13 @@ impl Agent {
         );
         Ok(())
     }
-    pub(super) async fn send_pi(&mut self, message: &str, images: Vec<V>) -> Result<()> {
+    pub(super) async fn send_pi(&self, message: &str, images: Vec<V>, steer: bool) -> Result<bool> {
+        let method = if steer { "pi:steer" } else { "pi:prompt" };
         let result = self
             .pipe
-            .call("pi:prompt", json!({"message":message,"images":images}))
+            .call(method, json!({"message":message,"images":images}))
             .await?;
-        if result["disposition"] == "handled" {
-            self.turn.clear();
-        }
-        Ok(())
+        Ok(result["disposition"] == "handled")
     }
     pub(super) async fn interrupt_pi(&self) -> Result<()> {
         self.pipe.call("pi:abort", json!({})).await?;

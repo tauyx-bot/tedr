@@ -1,5 +1,9 @@
 # tedr 组件来源表
 
+回答引用复用现有 gpui-component Popover、ListItem 与多行草稿输入框，正文和复制共用 `Transcript::answer`；[引用格式来源](core/UPSTREAM.md)。
+
+排队消息的同轮追加复用队列 Toolbar、Button 与 gpui-kit-assets Send 图标，按 Core 的 `steer` 能力显示。
+
 桌面诊断文本复用 gpui-component `Label::selectable`（GPUI `SelectableText`），由 `diagnostic` 统一启用选字。聊天正文继续使用 Sheprd 选区。
 
 ## 消息组件映射（Orca bab3c9a4）
@@ -12,7 +16,7 @@
 |---|---|---|
 | 正文、表格、代码、补丁、图片 | Message/Bubble、Sheprd 文档、代码框、Diff、图片预览 | 成熟库已覆盖：已有展示；生成图片导入另计 |
 | 计划步骤 | gpui-component 1.1.0 ListItem，沿用既有计划展开操作 | 成熟库已覆盖：只读状态列表 |
-| 资源 | Link 或不可执行的 ListItem | 成熟库已覆盖：HTTP(S) 和只读名称 |
+| 资源 | Link 或不可执行的 ListItem | 成熟库已覆盖：HTTP(S) 和只读名称；展开压缩摘要时同样复用，内嵌图片复用 Sheprd Picture 和预览器 |
 | 整轮失败、未知消息 | Alert::error、Alert::warning。沿用现有 disclosure、Sheprd 详情和复制按钮，未知帧不直接输出 | 成熟库已覆盖：简短原因、默认收起的多行诊断及完整原文复制，见 structured_activity_rows |
 | 思考、命令、读写、搜索、MCP、子任务 | Zeron 分组、Sheprd 详情 | 未完成：缺参数分类、可点击来源和后台任务独立状态 |
 | 子任务结果 | 复用 Zeron 工具组和 Sheprd 结果复制栏 | `structured_activity_rows` 验证两项独立开合，只有名称时不重复绘制详情 |

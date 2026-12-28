@@ -1,4 +1,4 @@
-//! Partial port of Orca bab3c9a4 codex/structured/items/codex-collab-agent-tool-call.ts.
+//! Partial port of Orca bab3c9a4 codex/structured/items/codex-collab-agent-{tool-call,item-translation}.ts.
 //! Copyright (c) 2026 Lovecast Inc., MIT. See core/UPSTREAM.md.
 use super::{V, items, text};
 use serde::{Deserialize, Serialize};
@@ -121,6 +121,33 @@ impl Helpers {
             self.pending
                 .insert(call.into(), (receivers.clone(), prompt.clone()));
         }
+        // A send reports delivery, not the previous child execution in agentsStates.
+        if matches!(text(&item["tool"]), "sendInput" | "send_input") {
+            let (status, output) = match text(&item["status"]) {
+                "completed" => ("completed", "Sent input"),
+                "failed" => ("failed", text(&item["error"]["message"])),
+                "interrupted" => ("interrupted", ""),
+                _ => ("running", ""),
+            };
+            let title = receivers
+                .iter()
+                .map(|id| self.labels.get(id).unwrap_or(id).as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let tool = super::events::tool_call(
+                call,
+                "send_input",
+                title,
+                status,
+                (!prompt.is_empty()).then_some(prompt),
+                None,
+            );
+            let mut rows = super::events::tool_entries(tool, output.into());
+            for row in &mut rows {
+                turn.clone_into(&mut row.turn.id);
+            }
+            return rows;
+        }
         let states = item.get("agentsStates").unwrap_or(&item["agents_states"]);
         let mut rows = Vec::new();
         for id in receivers {
@@ -139,6 +166,28 @@ impl Helpers {
         }
         rows
     }
+}
+
+#[test]
+fn sending_more_input_reports_the_action_not_the_previous_answer() {
+    use serde_json::json;
+    let mut helpers = Helpers::default();
+    let spawn =
+        json!({"tool":"spawnAgent","id":"spawn","receiverThreadIds":["child"],"prompt":"review"});
+    helpers.call(&spawn, false, "t1");
+    let wait = json!({"tool":"wait","id":"wait","receiverThreadIds":["child"],"agentsStates":{"child":{"status":"completed","message":"old"}}});
+    assert_eq!(helpers.call(&wait, false, "t1")[1].text, "old");
+    let mut send = json!({"tool":"sendInput","id":"send","receiverThreadIds":["child"],"prompt":"follow up","status":"completed","agentsStates":wait["agentsStates"]});
+    let rows = helpers.call(&send, false, "t2");
+    assert_eq!(rows[0].turn.id, "t2");
+    assert_eq!(rows[0].call_id.as_deref(), Some("send"));
+    assert_eq!(rows[0].name.as_deref(), Some("send_input"));
+    assert_eq!(rows[1].text, "Sent input");
+    send["id"] = json!("refused");
+    send["status"] = json!("failed");
+    let refused = helpers.call(&send, false, "t3");
+    assert_eq!(refused[0].status.as_deref(), Some("failed"));
+    assert!(refused.iter().all(|r| r.text != "Sent input"));
 }
 
 #[test]

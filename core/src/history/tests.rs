@@ -61,6 +61,24 @@ fn legacy_codex_cursor_does_not_claim_external_input_by_first_line() -> Result<(
     Ok(())
 }
 #[test]
+fn codex_steer_keeps_the_original_reply_namespace() {
+    let mut r = Reader::default();
+    r.mark.sent("first", Some("turn"));
+    r.mark.sent("follow", Some("turn"));
+    for _ in 0..2 {
+        r.mark.native_turn = true;
+        r.mark.turn = "turn".into();
+        for id in ["first", "follow"] {
+            r.input(id.into(), Some(id), "same", None);
+            assert!(r.mark.own);
+            assert_eq!(r.mark.linked["turn"], "first");
+        }
+        r.input("other".into(), Some("other"), "same", None);
+        assert!(!r.mark.own);
+        r.mark.rebuild();
+    }
+}
+#[test]
 fn codex_claims_survive_reopen_and_out_of_order_turns() -> Result<()> {
     let mut mark = Mark::default();
     for i in 0..257 {
@@ -597,6 +615,46 @@ fn late_helper_result_keeps_parent_after_reopen() -> Result<()> {
     assert_eq!(show(&next.rows), ["tool:review", "result:ok"]);
     assert!(next.rows.iter().all(|r| r["turn"]["id"] == "a"));
     assert_eq!(next.rows, read(&path, "codex", None)?.rows);
+    let start = json!({"type":"CollabAgentToolCall","tool":"sendInput","id":"send","receiverThreadIds":["child"],"prompt":"review again","status":"inProgress"});
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"event_msg","payload":{"turn_id":"b","type":"item_started","item":start}})
+    )?;
+    let pending = read(&path, "codex", serde_json::from_value(json!(next.mark))?)?;
+    assert_eq!(pending.rows[0]["status"], "running");
+    let sent = json!({"type":"CollabAgentToolCall","tool":"sendInput","id":"send","status":"completed","agentsStates":{"child":{"status":"completed","message":"obsolete"}}});
+    let failed = json!({"type":"CollabAgentToolCall","tool":"sendInput","id":"retry","receiverThreadIds":["child"],"status":"failed","error":{"message":"rejected"}});
+    write!(out, "{}{}", item(sent), item(failed))?;
+    let end = read(&path, "codex", serde_json::from_value(json!(pending.mark))?)?;
+    assert_eq!(end.rows[0]["id"], pending.rows[0]["id"]);
+    assert_eq!(end.rows[0]["blocks"][0]["input"], "review again");
+    assert_eq!(
+        show(&end.rows),
+        [
+            "tool:review",
+            "result:Sent input",
+            "tool:review",
+            "result:rejected"
+        ]
+    );
+    for (pair, (call, status)) in end
+        .rows
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip([("send", "completed"), ("retry", "failed")])
+    {
+        assert_eq!(pair[0]["status"], status);
+        assert!(
+            pair.iter()
+                .all(|r| r["callId"] == call && r["turn"]["id"] == "b")
+        );
+    }
+    assert_eq!(
+        [next.rows, end.rows].concat(),
+        read(&path, "codex", None)?.rows
+    );
     Ok(())
 }
 #[tokio::test]
@@ -646,6 +704,9 @@ async fn cursor_named_history_matches_acp_replay() -> Result<()> {
                 ]
             };
             if prompt == "two" && role == "user" {
+                blocks[2]["text"] = json!("private image metadata");
+                blocks[1] =
+                    json!({"type":"resource","resource":{"uri":"file:///private","text":"me"}});
                 blocks.rotate_right(2);
             }
             let split = role == "assistant" && prompt == "wrapped";
@@ -701,7 +762,7 @@ async fn cursor_named_history_matches_acp_replay() -> Result<()> {
     assert_eq!(rows.len(), 30);
     assert_ne!(rows[26].id, rows[28].id);
     assert_ne!(rows[27].id, rows[29].id);
-    for (i, turn) in rows.chunks_exact(7).enumerate() {
+    for (i, turn) in rows.as_chunks::<7>().0.iter().enumerate() {
         assert_eq!(turn[0].text, if i == 2 { "" } else { "same" });
         assert!(turn[1].image.is_some() && !turn[1].output_image());
         assert_ne!(turn[1].id, turn[2].id);
@@ -725,17 +786,26 @@ async fn cursor_named_history_matches_acp_replay() -> Result<()> {
     for row in &mut expected {
         row.turn.status = Some(tedr_protocol::timeline::TurnStatus::Completed);
     }
-    for first in [true, false] {
+    let mut draft = incremental.clone();
+    draft[3]["text"] = json!("outdated draft");
+    draft[4]["text"] = json!("partial thought");
+    for (first, snapshot) in [
+        (true, &incremental),
+        (false, &incremental),
+        (true, &draft),
+        (false, &draft),
+    ] {
         let root = tempfile::tempdir()?;
         let store = crate::storage::Store::open(root.path())?;
         if first {
             store
-                .import("s", incremental.clone(), json!(mark), true)
+                .import("s", snapshot.clone(), json!(mark), true)
                 .await?;
+            assert_eq!(store.page("s", i64::MAX).await?.0, *snapshot);
         }
         store.catch_up("s", expected.clone()).await?;
         store
-            .import("s", incremental.clone(), json!(mark), true)
+            .import("s", snapshot.clone(), json!(mark), true)
             .await?;
         drop(store);
         let reopened = crate::storage::Store::open(root.path())?;

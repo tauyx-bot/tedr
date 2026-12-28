@@ -178,6 +178,8 @@ pub struct Mark {
     started: Option<u64>,
     native_turn: bool,
     pi_leaf: Option<String>,
+    pi_owner: Option<String>,
+    pi_notify: Option<String>,
     pi_tree: bool,
     pi_index: usize,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
@@ -211,7 +213,10 @@ impl Mark {
             id: id.into(),
             turn: turn.map(str::to_owned),
             receipt: None,
-            pi_parent: self.pi_leaf.clone().filter(|_| self.pi_tree),
+            pi_parent: self
+                .pi_leaf
+                .clone()
+                .filter(|_| self.pi_tree && turn.is_none()),
         });
     }
     pub fn confirm(&mut self, id: &str, receipt: String) {
@@ -235,10 +240,15 @@ impl Mark {
         };
     }
     fn link_key(&self, client: Option<&str>, receipt: Option<&str>) -> String {
-        if self.native_turn || client.is_some() {
-            self.turn.clone()
-        } else {
-            format!("{}:{}", self.turn, receipt.unwrap_or_default())
+        match client {
+            Some(id)
+                if self.native_turn
+                    && self.linked.get(&self.turn).is_some_and(|first| first != id) =>
+            {
+                format!("steer:{}:{}:{id}", self.turn.len(), self.turn)
+            }
+            None if !self.native_turn => format!("{}:{}", self.turn, receipt.unwrap_or_default()),
+            _ => self.turn.clone(),
         }
     }
     fn user(&mut self, client: Option<&str>, receipt: Option<&str>) {
@@ -248,7 +258,7 @@ impl Mark {
             } else if self.native_turn {
                 s.turn.as_ref() == Some(&self.turn)
             } else {
-                receipt.is_some() && s.receipt.as_deref() == receipt
+                s.turn.is_none() && receipt.is_some() && s.receipt.as_deref() == receipt
             }
         });
         let found = matches
@@ -331,8 +341,9 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
         })
     };
     let version = match agent {
-        "codex" | "pi" => 19,
-        "cursor" => 15,
+        "codex" => 23,
+        "pi" => 22,
+        "cursor" => 17,
         _ => 3,
     };
     let mut input = None;
@@ -439,12 +450,12 @@ fn cursor_blocks(content: &V) -> &[V] {
     }
 }
 fn cursor_input(content: &V, named: bool) -> String {
-    if let Some(s) = content.as_str() {
-        return s.to_owned();
-    }
-    items(content)
+    cursor_blocks(content)
         .iter()
-        .filter_map(crate::providers::cursor::user_text)
+        .filter_map(|b| {
+            b.as_str()
+                .or_else(|| crate::providers::cursor::user_text(b))
+        })
         .collect::<Vec<_>>()
         .join(if named { "" } else { "\n" })
 }
@@ -517,7 +528,7 @@ impl Reader {
         let key = self.mark.link_key(client, receipt);
         if let Some(submission) = self.mark.linked.get(&key)
             && client.is_none_or(|c| c == submission)
-            && !self.mark.own
+            && (client.is_some() || !self.mark.own)
         {
             self.mark.own = true;
             return;
@@ -581,6 +592,12 @@ impl Reader {
                 };
                 if !body.trim().is_empty() {
                     self.push(json!({"id":id,"kind":kind,"text":body,"turn":{"itemId":it["id"].as_str()}}));
+                } else if kind == "plan"
+                    && status == "completed"
+                    && it["text"] == ""
+                    && it["id"].is_string()
+                {
+                    self.push(json!({"id":id,"kind":kind,"text":"","status":"removed","turn":{"itemId":it["id"]}}));
                 }
             }
             "CommandExecution" | "commandExecution" | "command_execution" => {
@@ -623,7 +640,7 @@ impl Reader {
         }
         self.push(row);
     }
-    fn pi(&mut self, id: String, v: &V, args: &V) {
+    fn pi(&mut self, id: String, v: &V, args: &V, receipt: Option<&str>) {
         if v["type"] == "custom_message" && v["display"] == true {
             self.say(id, "notice", content(&v["content"]));
             return;
@@ -643,13 +660,7 @@ impl Reader {
         let m = &v["message"];
         match text(&m["role"]) {
             "user" => {
-                let stamp = m["timestamp"]
-                    .as_u64()
-                    .map(|ts| match v["parentId"].as_str() {
-                        Some(parent) => format!("pi:{ts}:{parent}"),
-                        None => format!("pi:{ts}"),
-                    });
-                self.input(id.clone(), None, &content(&m["content"]), stamp.as_deref());
+                self.input(id.clone(), None, &content(&m["content"]), receipt);
                 for (n, block) in items(&m["content"]).iter().enumerate() {
                     if let Some(("image", image)) = crate::providers::pi::block(block) {
                         self.pi_image(format!("{id}:image:{n}"), image, false);
@@ -718,11 +729,11 @@ impl Reader {
                     self.failed(call);
                 }
                 self.result(call, content(&m["content"]));
-                if let Some(mut diff) = crate::providers::pi::file_change(m, args, &m["details"]) {
-                    if m["toolName"] != "write" {
-                        diff.text = cut(diff.text);
+                for mut row in crate::providers::pi::companions(m, args, m) {
+                    if row.kind == "diff" && m["toolName"] != "write" {
+                        row.text = cut(row.text);
                     }
-                    self.push(json!(diff));
+                    self.push(json!(row));
                 }
             }
             _ => {}

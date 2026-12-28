@@ -160,6 +160,7 @@ impl Transcript {
     ) -> Row {
         Row {
             message: i,
+            media: None,
             id: key.to_owned().into(),
             key: EntryId((fingerprint((key, kind)) << 20) + (1 << 19)),
             revision: fingerprint((&title, expanded, completed)),

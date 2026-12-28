@@ -20,10 +20,19 @@ impl Desk {
             .children(items.enumerate().map(|(index, d)| {
                 let mut actions = gpui_component::toolbar::Toolbar::new(("queue-actions", index));
                 for (op, icon, label, enabled) in [
+                    (
+                        "steer",
+                        Glyph::Send,
+                        "追加到当前轮",
+                        allowed(&self.state, key, "steer"),
+                    ),
                     ("up", Glyph::ArrowUp, "上移", index > 0),
                     ("down", Glyph::ArrowDown, "下移", index + 1 < count),
                     ("remove", Glyph::X, "撤回", true),
                 ] {
+                    if op == "steer" && !enabled {
+                        continue;
+                    }
                     let target = key.clone();
                     let id = d.request_id.clone();
                     let button = Button::new(SharedString::from(format!("{op}:{id}")))
@@ -72,7 +81,13 @@ impl Desk {
                                 cx,
                             )
                         }));
-                    actions = actions.content(button);
+                    actions = actions.content(self.composer_node(
+                        button,
+                        &format!("{op}:{}", d.request_id),
+                        "button",
+                        label,
+                        false,
+                    ));
                 }
                 let item = gpui_component::list::ListItem::new(SharedString::from(format!(
                     "queue:{}",

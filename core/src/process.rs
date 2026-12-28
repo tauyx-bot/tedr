@@ -19,7 +19,15 @@ use tokio::{
     time::timeout,
 };
 
-type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<V>>>>;
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<V>>>>;
+
+// Pipe issues positive sequence numbers. Pi echoes their decimal representation.
+pub(crate) fn response_id(id: &V) -> Option<u64> {
+    id.as_u64().or_else(|| {
+        let s = id.as_str()?;
+        matches!(s.as_bytes().first(), Some(b'1'..=b'9')).then(|| s.parse().ok())?
+    })
+}
 pub enum Incoming {
     Notification(V),
     Idle(u64, Result<bool>),
@@ -165,10 +173,10 @@ impl Pipe {
         let capture = replay.clone();
         tokio::spawn(async move {
             let mut records = pi_rpc::codec::JsonlReader::new(output, 16 << 20);
-            while let Ok(Some((v, _))) = records.next().await {
+            while let Ok(Some((mut v, size))) = records.next().await {
                 if capture
                     .as_ref()
-                    .is_some_and(|r| r.lock().unwrap().route(&v))
+                    .is_some_and(|r| r.lock().unwrap().capture(&mut v, size))
                 {
                     continue;
                 }
@@ -177,15 +185,11 @@ impl Pipe {
                     && (v.get("result").is_some()
                         || v.get("error").is_some()
                         || v["type"] == "response")
+                    && let Some(id) = response_id(&v["id"])
+                    && let Some(sender) = replies.lock().unwrap().remove(&id)
                 {
-                    let key = v["id"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| v["id"].to_string());
-                    if let Some(sender) = replies.lock().unwrap().remove(&key) {
-                        let _ = sender.send(v);
-                        continue;
-                    }
+                    let _ = sender.send(v);
+                    continue;
                 }
                 if tx.send(Incoming::Notification(v)).await.is_err() {
                     break;
@@ -249,8 +253,7 @@ impl Pipe {
             json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
         };
         let (tx, rx) = oneshot::channel();
-        let key = id.to_string();
-        self.pending.lock().unwrap().insert(key.clone(), tx);
+        self.pending.lock().unwrap().insert(id, tx);
         let result = timeout(Duration::from_secs(25), async {
             self.write(msg).await?;
             let mut v = rx.await.map_err(|_| AgentError::Disconnected)?;
@@ -265,7 +268,7 @@ impl Pipe {
             })
         })
         .await;
-        self.pending.lock().unwrap().remove(&key);
+        self.pending.lock().unwrap().remove(&id);
         result.map_err(|_| AgentError::Timeout)?
     }
 }

@@ -137,6 +137,7 @@ fn seed(root: &Path) -> Result<()> {
         db.put("sessions",typed_id,&typed).await?;
         let mut activities=vec![row(1,"user","检查项目并整理结果"),row(2,"plan","计划步骤"),row(3,"resource","项目文档"),row(4,"error","远端连接中断，已保留现有结果。\n连接超时：等待远端响应 30 秒。"),row(5,"unknown-test","DO_NOT_RENDER_RAW_FRAME")];
         activities.push(row(6,"compaction","已保留最近两轮对话与文件变更。"));
+        activities[5]["blocks"]=json!([{"type":"resource","uri":"https://example.org/summary","name":"摘要来源"},{"type":"inline_image","data":image}]);
         for (i,name,result) in [(7,"检查导入","导入正常"),(8,"检查配置","配置正常")] {
             let mut task=row(i,"tool",name);
             task["name"]=json!("subagent");
@@ -488,11 +489,7 @@ fn output_image_preview() -> Result<()> {
                 < t["width"].as_f64().unwrap() / 2.
         );
         w.shot("output-image")?;
-        w.click("image:row-2")?;
-        w.wait(|t| node(t, "image-viewer").is_some())?;
-        w.call("key", &["Escape"])?;
-        w.wait(|t| node(t, "image-viewer").is_none())?;
-        Ok(())
+        w.preview_image("image:row-2")
     })
 }
 #[test]
@@ -524,10 +521,13 @@ fn structured_activity_rows() -> Result<()> {
         w.wait(|t| find_text(t, "连接超时").is_none())?;
         w.click("toggle:row-6")?;
         w.wait(|t| find_text(t, "已保留最近两轮").is_some())?;
+        let image = "image:row-6:media:1";
+        w.wait(|t| node(t, image).is_some() && find_text(t, "摘要来源").is_some())?;
         pause(250);
         w.shot("compaction-summary")?;
+        w.preview_image(image)?;
         w.click("toggle:row-6")?;
-        w.wait(|t| find_text(t, "已保留最近两轮").is_none())?;
+        w.wait(|t| find_text(t, "已保留最近两轮").is_none() && node(t, image).is_none())?;
         w.click("toggle:row-2")?;
         let tree = w.wait(|t| node(t, "tools:row-7").is_some())?;
         ensure!(node(&tree, "tools:row-7").unwrap()["text"] == "已完成 2 个子任务");
@@ -568,6 +568,7 @@ fn paginated_steer_layout() -> Result<()> {
             pause(350);
             w.shot(&format!("steer-{width}"))?;
         }
+        w.quote_answer("已改为单字母快捷键。")?;
         Ok(())
     })
 }
@@ -664,7 +665,7 @@ fn settings_readonly() -> Result<()> {
         Ok(())
     })
 }
-fn run(test: fn(&mut Window, &Path) -> Result<()>) -> Result<()> {
+fn run(test: impl FnOnce(&mut Window, &Path) -> Result<()>) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     seed(root)?;
@@ -704,58 +705,92 @@ fn plan_and_helpers() -> Result<()> {
 }
 #[test]
 #[ignore = "hidden GPUI"]
+fn streaming_and_retry_outcomes() -> Result<()> {
+    for (width, height) in [(1800, 1170), (1920, 1182), (2560, 1334)] {
+        run(|w, root| {
+            w.call("restore-size", &[&width.to_string(), &height.to_string()])?;
+            open(w, "own", 45)?;
+            std::fs::write(root.join("prompt-sampled"), b"ready")?;
+            submit(w, "请整理本轮修改")?;
+            w.wait(|t| t["status"] == "working" && find_text(t, "短回复").is_some())?;
+            w.shot(&format!("stream-{width}"))?;
+            w.wait(|t| t["status"] == "idle")?;
+            submit(w, "retry-stop-announced-empty")?;
+            w.wait(|t| {
+                t["status"] == "idle"
+                    && find_text(t, "Partial reply").is_some()
+                    && find_text(t, "已中断").is_some()
+            })?;
+            pause(350);
+            w.shot(&format!("interrupted-{width}"))?;
+            submit(w, "retry-stop-announced-failed")?;
+            w.wait(|t| find_text(t, "retry exhausted").is_some())?;
+            pause(350);
+            w.shot(&format!("failed-{width}"))
+        })?;
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "hidden GPUI"]
 fn complete_turn_disclosure() -> Result<()> {
-    run(|w, _| {
-        open(w, "example", 12)?;
-        let t = w.wait(|t| find_text(t, "两端二进制").is_some())?;
-        let key = "process:turn:sample";
-        ensure!(node(&t, key).is_some_and(|n| n["text"] == "用时 1分钟26秒"));
-        ensure!(node(&t, "assistant:row-2").is_none() && find_text(&t, "失败").is_none());
-        let suffix = t["width"].as_f64().unwrap() * 1.5;
-        w.shot(&format!("collapsed-{suffix}"))?;
-        w.click(key)?;
-        pause(350);
-        let t = w.wait(|t| node(t, "tools:row-10").is_some())?;
-        for (id, n) in [(3, 3), (7, 2), (10, 2)] {
+    for (width, height) in [(1800, 1170), (1920, 1182), (2560, 1334)] {
+        run(|w, _| {
+            w.call("restore-size", &[&width.to_string(), &height.to_string()])?;
+            open(w, "example", 12)?;
+            let t = w.wait(|t| find_text(t, "两端二进制").is_some())?;
+            let key = "process:turn:sample";
+            ensure!(node(&t, key).is_some_and(|n| n["text"] == "用时 1分钟26秒"));
+            ensure!(node(&t, "assistant:row-2").is_none() && find_text(&t, "失败").is_none());
+            let suffix = width;
+            w.shot(&format!("collapsed-{suffix}"))?;
+            w.click(key)?;
+            pause(350);
+            let t = w.wait(|t| node(t, "tools:row-10").is_some())?;
+            for (id, n) in [(3, 3), (7, 2), (10, 2)] {
+                ensure!(
+                    node(&t, &format!("tools:row-{id}")).unwrap()["text"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with(&format!("已运行 {n} 条命令"))
+                );
+            }
+            ensure!(find_text(&t, "详细失败输出").is_none());
+            w.shot(&format!("expanded-{suffix}"))?;
+            w.click("tools:row-3")?;
+            w.wait(|t| node(t, "toggle:row-3").is_some())?;
+            ensure!(find_text(&w.call("tree", &[])?, "详细失败输出").is_none());
+            ensure!(node(&w.call("tree", &[])?, "copy-tool:row-33").is_none());
+            ensure!(find_text(&w.call("tree", &[])?, "systemctl status").is_none());
+            w.click("toggle:row-3")?;
+            w.wait(|t| find_text(t, "详细失败输出").is_some())?;
+            let t = w.call("tree", &[])?;
+            ensure!(node(&t, "copy-tool:row-3").is_some());
+            ensure!(find_text(&t, "systemctl status example.service").is_some());
             ensure!(
-                node(&t, &format!("tools:row-{id}")).unwrap()["text"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with(&format!("已运行 {n} 条命令"))
+                visible(&t)
+                    .filter(|n| n["id"] == "copy-tool:row-33")
+                    .count()
+                    == 1
             );
-        }
-        ensure!(find_text(&t, "详细失败输出").is_none());
-        w.shot(&format!("expanded-{suffix}"))?;
-        w.click("tools:row-3")?;
-        w.wait(|t| node(t, "toggle:row-3").is_some())?;
-        ensure!(find_text(&w.call("tree", &[])?, "详细失败输出").is_none());
-        ensure!(node(&w.call("tree", &[])?, "copy-tool:row-33").is_none());
-        ensure!(find_text(&w.call("tree", &[])?, "systemctl status").is_none());
-        w.click("toggle:row-3")?;
-        w.wait(|t| find_text(t, "详细失败输出").is_some())?;
-        let t = w.call("tree", &[])?;
-        ensure!(node(&t, "copy-tool:row-3").is_some());
-        ensure!(find_text(&t, "systemctl status example.service").is_some());
-        ensure!(
-            visible(&t)
-                .filter(|n| n["id"] == "copy-tool:row-33")
-                .count()
-                == 1
-        );
-        w.shot(&format!("log-{suffix}"))?;
-        w.click(key)?;
-        w.wait(|t| {
-            node(t, "assistant:row-12").is_some() && find_text(t, "详细失败输出").is_none()
+            w.shot(&format!("log-{suffix}"))?;
+            w.click(key)?;
+            w.wait(|t| {
+                node(t, "assistant:row-12").is_some() && find_text(t, "详细失败输出").is_none()
+            })?;
+            w.click("session:local:local:codex:attachments")?;
+            let t = w.wait(|t| {
+                node(t, "image:native:0:image:0").is_some()
+                    && find_text(t, "这是我刚进去的画面").is_some()
+            })?;
+            ensure!(
+                find_text(&t, "Files mentioned").is_none() && find_text(&t, "C:/Temp").is_none()
+            );
+            w.shot(&format!("attached-{suffix}"))?;
+            Ok(())
         })?;
-        w.click("session:local:local:codex:attachments")?;
-        let t = w.wait(|t| {
-            node(t, "image:native:0:image:0").is_some()
-                && find_text(t, "这是我刚进去的画面").is_some()
-        })?;
-        ensure!(find_text(&t, "Files mentioned").is_none() && find_text(&t, "C:/Temp").is_none());
-        w.shot(&format!("attached-{suffix}"))?;
-        Ok(())
-    })
+    }
+    Ok(())
 }
 #[test]
 #[ignore = "hidden GPUI"]

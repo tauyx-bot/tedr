@@ -1,6 +1,26 @@
 use super::*;
 use ReplayResult::*;
 #[tokio::test]
+async fn late_tool_keeps_history_identity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path())?;
+    let mut row = json!({"kind":"tool","id":"t:call","callId":"call","text":"run","name":"shell","time":"12:42",
+        "turn":{"id":"t","status":"completed"},"status":"completed","origin":"native","linked":true,"replayed":true});
+    db.upsert("s", vec![row.clone()]).await?;
+    let update = json!({"kind":"tool","id":"t:call","callId":"call","text":"","turn":{"id":"t"},"status":"failed"});
+    db.write_batch("s", vec![], Some(serde_json::from_value(update)?))
+        .await?;
+    row["status"] = json!("failed");
+    drop(db);
+    let saved = Store::open(dir.path())?.page("s", i64::MAX).await?.0;
+    assert_eq!(saved.len(), 1);
+    for key in ["origin", "linked", "replayed"] {
+        assert_eq!(saved[0][key], row[key], "{key}");
+    }
+    assert_eq!(Entry::deserialize(&saved[0])?, Entry::deserialize(&row)?);
+    Ok(())
+}
+#[tokio::test]
 async fn image_pages_keep_the_first_unread_row() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Store::open(dir.path())?;

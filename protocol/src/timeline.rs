@@ -1,6 +1,8 @@
 use super::*;
 mod fold;
+mod orca_quote;
 pub use fold::{project_turns, reply_text};
+pub use orca_quote::append_quote;
 
 /// The same native tool ID may be reused by the next prompt.
 pub fn tool_row_id(turn: &str, local: &str) -> String {
@@ -31,7 +33,7 @@ impl<'a> ToolClass<'a> {
             }
             "fetch" | "webfetch" | "web_fetch" => Self::Fetch,
             "todo" | "todowrite" | "update_plan" => Self::Tasks,
-            "subagent" => Self::SubAgent,
+            "subagent" | "send_input" => Self::SubAgent,
             _ => Self::Other(name),
         }
     }
@@ -78,6 +80,9 @@ impl TurnMeta {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
     OutputImage,
+    InlineImage {
+        data: String,
+    },
     PlanStep {
         title: String,
         state: StepState,
@@ -253,7 +258,7 @@ impl Entry {
                     .blocks
                     .iter()
                     .any(|b| matches!(b, ContentBlock::Resource { .. })) => {}
-            "plan" | "result" => {}
+            "plan" | "result" | "compaction" => {}
             _ => return None,
         }
         (next != *previous).then_some(next)

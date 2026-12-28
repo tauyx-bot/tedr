@@ -1,6 +1,8 @@
 //! Adapted from Orca bab3c9a4 journal-pi-active-branch.ts, MIT, Lovecast Inc.
 //! Index offsets rather than keeping tool outputs and images in memory.
 use super::*;
+#[cfg(test)]
+use std::io::Write;
 
 impl Reader {
     pub(super) fn pi_file(&mut self, file: &mut fs::File) -> Result<()> {
@@ -143,19 +145,52 @@ impl Reader {
                 file.seek(SeekFrom::Start(at))?;
                 line.clear();
                 file.read_until(b'\n', &mut line)?;
-                let mut v = serde_json::from_slice::<V>(&line)?;
+                let v = serde_json::from_slice::<V>(&line)?;
                 anyhow::ensure!(
                     id.starts_with('#') || v["id"] == id,
                     "读取期间 Pi 文件已更改"
                 );
                 // A tree receipt includes the submitted parent. Only bare timestamps collide.
-                if !v["parentId"].is_string() && stamp.is_some_and(|ts| stamps[&ts] > 1) {
-                    v["message"]["timestamp"] = V::Null;
-                }
+                let receipt = stamp.and_then(|ts| match v["parentId"].as_str() {
+                    Some(parent) => Some(format!("pi:{ts}:{parent}")),
+                    None if stamps[&ts] == 1 => Some(format!("pi:{ts}")),
+                    None => None,
+                });
                 let m = &v["message"];
                 let mut args = V::Null;
                 match text(&m["role"]) {
-                    "user" => self.mark.pi_files.clear(),
+                    "user" => {
+                        self.mark.pi_files.clear();
+                        // Pi creates the parent of a steer after submission. Bind its
+                        // receipt only on the active branch of the confirmed opener.
+                        if let Some(ts) = stamp.filter(|ts| stamps[ts] == 1)
+                            && let Some(owner) = &self.mark.pi_owner
+                        {
+                            let bare = format!("pi:{ts}");
+                            let wake = self
+                                .mark
+                                .pi_notify
+                                .as_deref()
+                                .is_some_and(|notify| v["parentId"] == notify);
+                            let mut claims = self.mark.sent.iter_mut().filter(|s| {
+                                s.turn.as_ref() == Some(owner)
+                                    && s.receipt.as_ref() == Some(&bare)
+                                    && (!s.id.starts_with("run:") || wake)
+                            });
+                            if let Some(claim) = claims.next()
+                                && claims.next().is_none()
+                            {
+                                if !claim.id.starts_with("run:") {
+                                    self.mark
+                                        .linked
+                                        .insert(format!("pi:steer:{}", claim.id), owner.clone());
+                                }
+                                claim.turn = None;
+                                claim.receipt.clone_from(&receipt);
+                            }
+                        }
+                        self.mark.own = false;
+                    }
                     "assistant" => {
                         for block in items(&m["content"]) {
                             if block["type"] == "toolCall"
@@ -192,10 +227,27 @@ impl Reader {
                     _ => {}
                 }
                 let before = self.rows.len();
-                self.pi(format!("native:pi:{id}"), &v, &args);
+                self.pi(format!("native:pi:{id}"), &v, &args, receipt.as_deref());
                 if m["role"] == "user" {
+                    let linked = self
+                        .mark
+                        .linked
+                        .get(&self.mark.link_key(None, receipt.as_deref()));
+                    self.mark.pi_owner = linked.map(|id| {
+                        self.mark
+                            .linked
+                            .get(&format!("pi:steer:{id}"))
+                            .unwrap_or(id)
+                            .clone()
+                    });
+                    self.mark.pi_notify = None;
                     opener = (self.rows.len() > before).then_some(before);
                     failure = None;
+                } else if v["type"] == "custom_message"
+                    && v["customType"] == "subagent-notify"
+                    && self.mark.own
+                {
+                    self.mark.pi_notify = Some(id);
                 } else if m["role"] == "assistant" && !self.mark.own {
                     let status = match text(&m["stopReason"]) {
                         "error" => "failed",
@@ -222,6 +274,121 @@ impl Reader {
             return Ok(());
         }
     }
+}
+
+#[test]
+fn pi_joined_receipts_keep_the_opener_across_batches() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("joined.jsonl");
+    let mut out = fs::File::create(&path)?;
+    writeln!(out, "{}", json!({"type":"session","version":3}))?;
+    let mut mark = Mark::default();
+    for (id, parent, ts) in [
+        ("q", None, 1),
+        ("first", Some("q"), 2),
+        ("second", Some("first"), 3),
+    ] {
+        mark.sent(id, parent.map(|_| "q"));
+        mark.confirm(id, format!("pi:{ts}"));
+        writeln!(
+            out,
+            "{}",
+            json!({"type":"message","id":id,"parentId":parent,"message":{"role":"user","content":"same","timestamp":ts}})
+        )?;
+    }
+    let news = read(&path, "pi", Some(mark))?;
+    assert!(news.rows.is_empty(), "{:?}", news.rows);
+    let mut mark = news.mark;
+    mark.sent("third", Some("q"));
+    mark.confirm("third", "pi:4".into());
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"message","id":"third","parentId":"second","message":{"role":"user","content":"same","timestamp":4}})
+    )?;
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"message","id":"reply","parentId":"third","message":{"role":"assistant","content":"ok","stopReason":"stop"}})
+    )?;
+    let news = read(&path, "pi", Some(mark))?;
+    assert!(news.rows.is_empty() && news.mark.sent.is_empty());
+    Ok(())
+}
+
+#[test]
+fn pi_unanchored_wake_does_not_claim_external_input() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("external.jsonl");
+    let mut out = fs::File::create(&path)?;
+    writeln!(out, "{}", json!({"type":"session","version":3}))?;
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"message","id":"u","parentId":null,"message":{"role":"user","timestamp":8,"content":"wake"}})
+    )?;
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":"resumed","stopReason":"stop"}})
+    )?;
+    let mut mark = Mark::default();
+    mark.sent("run:late", Some("missing"));
+    mark.confirm("run:late", "pi:8".into());
+    let news = read(&path, "pi", Some(mark))?;
+    assert!(news.mark.unmatched);
+    assert_eq!(news.rows.len(), 2);
+    assert_eq!(news.rows[0]["text"], "wake");
+    assert_eq!(news.rows[1]["text"], "resumed");
+    let again = read(&path, "pi", Some(news.mark))?;
+    assert!(again.mark.unmatched && again.rows.is_empty());
+    Ok(())
+}
+
+#[test]
+fn pi_wake_requires_the_confirmed_notification_parent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("wake.jsonl");
+    let mut out = fs::File::create(&path)?;
+    let mut mark = Mark::default();
+    mark.sent("local", None);
+    mark.confirm("local", "pi:1".into());
+    mark.sent("run:later", Some("local"));
+    mark.confirm("run:later", "pi:8".into());
+    writeln!(out, "{}", json!({"type":"session","version":3}))?;
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"message","id":"q","parentId":null,"message":{"role":"user","content":"request","timestamp":1}})
+    )?;
+    writeln!(
+        out,
+        "{}",
+        json!({"type":"custom_message","id":"n","parentId":"q","customType":"subagent-notify","display":true,"content":"done"})
+    )?;
+    let news = read(&path, "pi", Some(mark))?;
+    assert!(news.rows.is_empty());
+    let mut mark = news.mark;
+    for (id, parent, own) in [
+        ("wake", "n", true),
+        ("external", "q", false),
+        ("wake2", "n", false),
+    ] {
+        writeln!(
+            out,
+            "{}",
+            json!({"type":"message","id":id,"parentId":parent,"message":{"role":"user","content":"same","timestamp":8}})
+        )?;
+        writeln!(
+            out,
+            "{}",
+            json!({"type":"message","id":format!("answer{id}"),"parentId":id,"message":{"role":"assistant","content":"same answer","stopReason":"stop"}})
+        )?;
+        let news = read(&path, "pi", Some(mark))?;
+        assert_eq!(news.rows.len(), if own { 0 } else { 2 }, "{id}");
+        mark = news.mark;
+    }
+    Ok(())
 }
 
 #[test]
@@ -254,9 +421,9 @@ fn pi_blocks_keep_attachments_and_hide_extension_state() -> Result<()> {
     let cases = [
         json!({"role":"system","content":"PRIVATE"}),
         json!({"role":"user","content":[{"type":"text","text":"inspect"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}),
-        json!({"role":"fileMention","files":[{"path":"a.rs","content":"PRIVATE"}]}),
+        json!({"role":"fileMention","files":[{"path":"src/a.rs","content":"PRIVATE"}]}),
         json!({"role":"custom","display":false,"content":"PRIVATE"}),
-        json!({"role":"custom","display":true,"content":"visible"}),
+        json!({"role":"custom","customType":"subagent-notify","display":true,"content":"Background subagent finished: review complete, no issues."}),
         json!({"role":"bashExecution","command":" ls ","exitCode":2,"output":"  failed"}),
         json!({"role":"assistant","content":[{"type":"thinking","redacted":true,"thinking":"PRIVATE"}]}),
         json!({"role":"assistant","stopReason":"aborted","content":[]}),
@@ -280,7 +447,12 @@ fn pi_blocks_keep_attachments_and_hide_extension_state() -> Result<()> {
         .collect::<serde_json::Result<Vec<_>>>()?;
     let folds = tedr_protocol::timeline::project_turns(0, entries.len(), |i| &entries[i]);
     assert_eq!(folds[0].notice, Some("已中断"));
-    assert_eq!(rows[2]["text"], "@a.rs");
+    assert_eq!(rows[2]["text"], "@src/a.rs");
+    assert_eq!(
+        rows[3]["text"],
+        "Background subagent finished: review complete, no issues."
+    );
+    assert_eq!(rows[3]["turn"]["id"], rows[0]["turn"]["id"]);
     assert_eq!(rows[4]["status"], "failed");
     assert_eq!(rows[4]["text"], " ls ");
     assert_eq!(rows[5]["text"], "  failed");

@@ -38,9 +38,13 @@ impl Live {
         }
         self.row.view.status = SessionStatus::Working;
         self.publish(core);
-        Ok(())
+        self.check_idle()
     }
     async fn present(&mut self, core: &Core, mut ask: Interaction) -> Result<()> {
+        // A state reply requested before the interaction cannot settle this turn.
+        if self.stream.settling.is_some() {
+            self.stream.revision += 1;
+        }
         if let Some(a) = ask.approval.as_mut()
             && a.cwd.is_empty()
         {
@@ -76,7 +80,15 @@ impl Live {
         if self.turn.is_empty() {
             return Ok(());
         }
+        let wake = self.stream.wake.take();
         self.settle(core).await?;
+        if let Some((parent, Some(receipt))) = wake
+            && error.is_empty()
+            && !self.stopped
+        {
+            self.confirm_receipt(core, &self.turn, Some(&parent), receipt)
+                .await?;
+        }
         use tedr_protocol::timeline::TurnStatus;
         self.close_turn(
             core,
@@ -112,7 +124,7 @@ impl Live {
         self.next(core).await
     }
     fn check_idle(&mut self) -> Result<()> {
-        if self.turn.is_empty() || self.stream.settling.is_none() {
+        if self.turn.is_empty() || self.stream.settling.is_none() || self.ask.is_some() {
             return Ok(());
         }
         let pipe = self
@@ -156,7 +168,7 @@ impl Live {
         if self.stream.settling.is_some()
             && matches!(
                 event,
-                Event::RunResumed
+                Event::RunResumed { .. }
                     | Event::Retry(true)
                     | Event::MessageStart(_)
                     | Event::BlockDelta { .. }
@@ -176,14 +188,14 @@ impl Live {
         }
         match event {
             Event::Receipt(receipt) => {
-                if !self.turn.is_empty() {
-                    let stored = core.db.get("native", self.id()).await?;
-                    if let Some(mut mark) =
-                        serde_json::from_value::<Option<crate::history::Mark>>(stored)?
-                    {
-                        mark.confirm(&self.turn, receipt);
-                        core.db.put("native", self.id(), &json!(mark)).await?;
+                self.stream.open = None;
+                if let Some((_, wake)) = &mut self.stream.wake {
+                    if wake.is_none() {
+                        *wake = Some(receipt);
                     }
+                } else if let Some(submission) = self.stream.receipts.pop_front() {
+                    self.confirm_receipt(core, &submission, None, receipt)
+                        .await?;
                 }
             }
             Event::Media(mut row) => {
@@ -230,7 +242,20 @@ impl Live {
                         .await?;
                 }
             }
-            Event::RunResumed => self.stream.open = None,
+            Event::RunResumed { starts_run } => {
+                self.stream.open = None;
+                // Pi extensions can open a run without a local submission (Orca rpc-turns.ts).
+                if starts_run && self.turn.is_empty() && self.ask.is_none() {
+                    self.stream.wake = Some((self.stream.turn_id.clone(), None));
+                    self.turn = format!("run:{}", Uuid::new_v4());
+                    self.stream.turn_id.clone_from(&self.turn);
+                    self.stream.started = Instant::now();
+                    self.stream.revision += 1;
+                    self.stopped = false;
+                    self.row.view.status = SessionStatus::Working;
+                    self.publish(core);
+                }
+            }
             Event::Retry(start) => {
                 self.stream.open = None;
                 self.stream.retrying = start && !self.turn.is_empty();
@@ -293,6 +318,10 @@ impl Live {
             Event::Ignore => {}
             Event::Interaction(request) => match request {
                 Ok(None) => {}
+                Ok(Some(ask)) if self.stopped => {
+                    ask.cancel(self.agent.as_ref().ok_or(AgentError::Disconnected)?)
+                        .await?;
+                }
                 Ok(Some(ask)) if self.ask.is_none() => self.present(core, ask).await?,
                 Ok(Some(ask)) if self.waiting.len() < 32 => self.waiting.push_back(ask),
                 Ok(Some(_)) => self.refuse(core, &v, "等待回答的请求过多").await?,

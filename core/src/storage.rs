@@ -9,6 +9,10 @@ mod navigation;
 
 fn protected(old: &V, new: &V) -> bool {
     let settled = |row: &V| Entry::terminal_status(row["turn"]["status"].as_str());
+    // A rebuilt tombstone may clear stale content without reviving the item.
+    if old["status"] == "removed" && new["status"] == "removed" && new["text"] == "" {
+        return false;
+    }
     old["kind"] == new["kind"]
         && old["turn"]["id"] == new["turn"]["id"]
         && Entry::stale_snapshot(
@@ -41,6 +45,16 @@ fn preserve_links(old: &V, new: &mut V) -> Result<bool> {
     Ok(old["replayed"] == true)
 }
 
+// Entry omits storage-only fields such as origin, linked and replayed.
+fn overlay_entry(saved: &mut V, next: Entry) -> Result<()> {
+    let (V::Object(fields), V::Object(next)) = (saved, serde_json::to_value(next)?) else {
+        anyhow::bail!("invalid saved entry");
+    };
+    fields.remove("blocks");
+    fields.extend(next);
+    Ok(())
+}
+
 fn item_key(row: &V) -> Option<(String, String, String)> {
     let turn = row["turn"]["id"].as_str().filter(|s| !s.is_empty())?;
     let item = row["turn"]["itemId"].as_str().filter(|s| !s.is_empty())?;
@@ -64,6 +78,9 @@ fn save_rows(tx: &Connection, key: &str, rows: Vec<V>, importing: bool) -> Resul
                 .optional()?
         {
             let mut old: V = serde_json::from_str(&old)?;
+            if old == e {
+                continue;
+            }
             if e["updateOnly"] == true {
                 if old["kind"] != "tool"
                     || old["callId"] != e["callId"]
@@ -223,9 +240,39 @@ impl Store {
         Ok(json!([]))
     }
     pub async fn upsert(&self, key: &str, entries: Vec<V>) -> Result<Vec<V>> {
+        self.write_batch(key, entries, None).await
+    }
+    pub(crate) async fn write_batch(
+        &self,
+        key: &str,
+        mut entries: Vec<V>,
+        prior_tool: Option<Entry>,
+    ) -> Result<Vec<V>> {
         let key = key.to_owned();
         self.query(move |c| {
             let tx = c.transaction()?;
+            if let Some(mut tool) = prior_tool {
+                let Some(body) = tx
+                    .query_row(
+                        "SELECT body FROM messages WHERE session=? AND id=?",
+                        params![key, tool.id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?
+                else {
+                    return Ok(Vec::new());
+                };
+                let mut saved: V = serde_json::from_str(&body)?;
+                let prior = Entry::deserialize(&saved)?;
+                if prior.removed() || !tool.same_item(&prior) {
+                    return Ok(Vec::new());
+                }
+                tool.inherit_tool(&prior);
+                tool.turn = prior.turn;
+                tool.time = prior.time;
+                overlay_entry(&mut saved, tool)?;
+                entries.insert(0, saved);
+            }
             let saved = save_rows(&tx, &key, entries, false)?
                 .ok_or_else(|| anyhow::anyhow!("未能确认写入的消息"))?;
             tx.commit()?;
@@ -369,10 +416,7 @@ impl Store {
                         if stale.contains(&scope) { continue; }
                     }
                     if let Some(next) = row.reconcile_replay(&previous) {
-                        let V::Object(fields) = json!(next) else { unreachable!() };
-                        let fields_out = saved.as_object_mut().unwrap();
-                        fields_out.remove("blocks");
-                        fields_out.extend(fields);
+                        overlay_entry(&mut saved, next)?;
                         changed = true;
                     } else if saved["replayed"] == true || row != &previous {
                         continue;

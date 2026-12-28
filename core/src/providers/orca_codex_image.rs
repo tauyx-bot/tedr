@@ -13,18 +13,11 @@ fn preview(raw: &str) -> Option<String> {
     } else {
         ("image/png", raw)
     };
-    if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
+    if mime == "image/gif" {
         return None;
     }
     let data: String = data.chars().filter(|c| !c.is_whitespace()).collect();
-    if data.is_empty()
-        || base64::engine::general_purpose::STANDARD
-            .decode(&data)
-            .is_err()
-    {
-        return None;
-    }
-    let uri = format!("data:{mime};base64,{data}");
+    let uri = inline_image(mime, &data, MAX_REFERENCE)?;
     (uri.len() <= MAX_REFERENCE).then_some(uri)
 }
 

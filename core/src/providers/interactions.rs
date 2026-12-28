@@ -132,16 +132,19 @@ impl Interaction {
             choices: options,
         }))
     }
-    pub async fn cancel_permission(&self, agent: &Agent) -> Result<()> {
-        if self.method == "session/request_permission" {
-            let result =
-                acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Cancelled);
-            agent
-                .pipe
-                .write(json!({"jsonrpc":"2.0","id":self.id,"result":result}))
-                .await?;
-        }
-        Ok(())
+    pub async fn cancel(&self, agent: &Agent) -> Result<()> {
+        let reply = match self.method.as_str() {
+            "extension_ui_request" => {
+                json!({"type":"extension_ui_response","id":self.id,"cancelled":true})
+            }
+            "session/request_permission" | "cursor/ask_question" | "cursor/create_plan" => {
+                let result =
+                    acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Cancelled);
+                json!({"jsonrpc":"2.0","id":self.id,"result":result})
+            }
+            _ => return Ok(()),
+        };
+        agent.pipe.write(reply).await
     }
     pub async fn respond(
         &self,

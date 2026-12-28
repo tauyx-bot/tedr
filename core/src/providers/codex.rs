@@ -222,6 +222,19 @@ fn continues(relay: &str, id: &str) -> bool {
 }
 
 #[test]
+fn only_explicit_empty_plan_text_can_remove_a_draft() {
+    let mut frame =
+        json!({"method":"item/completed","params":{"item":{"type":"plan","id":"steps"}}});
+    assert!(matches!(event(&frame, "s", "t"), Event::Ignore));
+    for malformed in [V::Null, json!([])] {
+        frame["params"]["item"]["text"] = malformed;
+        assert!(matches!(event(&frame, "s", "t"), Event::Ignore));
+    }
+    frame["params"]["item"]["text"] = json!("");
+    assert!(matches!(event(&frame, "s", "t"), Event::TextItem { body, .. } if body.is_empty()));
+}
+
+#[test]
 fn terminal_frames_cannot_reopen_items_or_claim_success() {
     let mut activity = Activity::default();
     for kind in ["plan", "agentMessage", "commandExecution"] {
@@ -338,15 +351,17 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
             item: text(&p["itemId"]).into(),
             text: text(&p["delta"]).into(),
         },
-        "item/started" if p["item"]["type"] == "plan" && text(&p["item"]["text"]).is_empty() => {
-            Event::Ignore
+        "item/started" | "item/completed" if p["item"]["type"] == "plan" => {
+            match p["item"]["text"].as_str() {
+                Some(body) if !body.is_empty() || method == "item/completed" => Event::TextItem {
+                    kind: "plan",
+                    phase: Default::default(),
+                    item: text(&p["item"]["id"]).into(),
+                    body: body.into(),
+                },
+                _ => Event::Ignore,
+            }
         }
-        "item/started" | "item/completed" if p["item"]["type"] == "plan" => Event::TextItem {
-            kind: "plan",
-            phase: Default::default(),
-            item: text(&p["item"]["id"]).into(),
-            body: text(&p["item"]["text"]).into(),
-        },
         "item/completed" if p["item"]["type"] == "reasoning" => Event::TextItem {
             kind: "thinking",
             phase: Default::default(),
@@ -463,6 +478,20 @@ impl Agent {
             usage: self.codex_activity.usage,
             ..Default::default()
         };
+        Ok(())
+    }
+    pub(super) async fn steer_codex(&self, id: &str, input: Vec<V>) -> Result<()> {
+        let response = self
+            .pipe
+            .call(
+                "turn/steer",
+                json!({
+                    "threadId":self.native, "expectedTurnId":self.turn,
+                    "clientUserMessageId":id, "input":input
+                }),
+            )
+            .await?;
+        ensure!(response["turnId"] == self.turn, AgentError::Unconfirmed);
         Ok(())
     }
     pub(super) async fn interrupt_codex(&self) -> Result<()> {

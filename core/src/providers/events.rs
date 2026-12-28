@@ -73,7 +73,9 @@ pub(crate) enum Event {
     },
     Boundary,
     Settling(String),
-    RunResumed,
+    RunResumed {
+        starts_run: bool,
+    },
     Retry(bool),
     Notice(String),
     CompactionStart,
@@ -121,10 +123,12 @@ impl Event {
             Provider::Pi => agent.pi_failure.observe(raw, pi::event(raw, tool)),
             Provider::Cursor => {
                 let update = &raw["params"]["update"];
-                let previous = update["toolCallId"].as_str().and_then(tool);
-                agent
-                    .notice
-                    .observe(update, cursor::event(raw, native, turn, previous))
+                let previous = cursor::previous(update, tool);
+                let event = agent.cursor_activity.decode(raw, native, turn, previous);
+                if matches!(event, Event::Completed { .. }) {
+                    agent.turn.clear();
+                }
+                event
             }
         }
     }

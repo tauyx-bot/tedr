@@ -167,9 +167,13 @@ impl Desk {
     pub(super) fn thumbnail(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         let target = key(row);
         let output = self.chat.as_ref().is_some_and(|chat| {
-            chat.data
-                .content(row)
-                .contains(&tedr_protocol::timeline::ContentBlock::OutputImage)
+            use tedr_protocol::timeline::ContentBlock;
+            chat.data.content(row).iter().any(|b| {
+                matches!(
+                    b,
+                    ContentBlock::OutputImage | ContentBlock::InlineImage { .. }
+                )
+            })
         });
         let holder = div()
             .flex()

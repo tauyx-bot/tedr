@@ -158,6 +158,60 @@ fn unsupported_frame_is_never_a_selection_source() {
     assert_eq!(transcript.rows[0].body.as_ref(), "暂不支持此消息类型");
 }
 #[test]
+fn compaction_title_distinguishes_failure_and_interruption() {
+    for (status, title) in [
+        ("failed", "上下文压缩失败"),
+        ("interrupted", "上下文压缩已中断"),
+        ("completed", "上下文压缩"),
+    ] {
+        let mut update = batch("summary");
+        update.entries[0].kind = "compaction".into();
+        update.entries[0].status = Some(status.into());
+        let mut data = Transcript::default();
+        data.apply(update);
+        assert_eq!(data.rows[0].title.as_ref(), title);
+    }
+}
+
+#[test]
+fn compaction_media_follows_disclosure_and_source() {
+    use tedr_protocol::timeline::ContentBlock;
+    let mut update = batch("summary");
+    update.entries[0].kind = "compaction".into();
+    update.entries[0].blocks = vec![
+        ContentBlock::InlineImage {
+            data: "first".into(),
+        },
+        ContentBlock::Resource {
+            name: "link".into(),
+            uri: "https://example.org".into(),
+        },
+        ContentBlock::InlineImage {
+            data: "second".into(),
+        },
+    ];
+    let mut data = Transcript::default();
+    data.apply(update);
+    assert_eq!(data.rows.len(), 1);
+    data.toggle("same");
+    assert_eq!(
+        data.rows
+            .iter()
+            .map(|r| r.kind.as_ref())
+            .collect::<Vec<_>>(),
+        ["compaction", "image", "resource", "image"]
+    );
+    assert_eq!(data.source(&data.rows[1]), Some("first"));
+    assert_eq!(data.source(&data.rows[3]), Some("second"));
+    assert!(
+        matches!(data.content(&data.rows[2]), [ContentBlock::Resource { name, .. }] if name == "link")
+    );
+    assert_ne!(data.rows[1].key, data.rows[3].key);
+    data.toggle("same");
+    assert_eq!(data.rows.len(), 1);
+}
+
+#[test]
 fn compaction_summary_folds_and_transient_activity_clears() {
     let mut update = batch("summary");
     update.entries[0].kind = "compaction".into();

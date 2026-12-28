@@ -13,8 +13,33 @@ pub(super) struct Journal {
     completed: std::collections::HashSet<String>,
     ids: HashMap<String, String>,
     pending: Vec<Observation>,
+    submission_images: HashMap<String, Vec<String>>,
+    pending_images: usize,
     image_source: Option<(u64, Vec<String>)>,
     image_prompt: Option<String>,
+}
+fn image_slots(item: &V) -> impl Iterator<Item = &V> + Clone {
+    items(&item["content"])
+        .iter()
+        .filter(|b| {
+            matches!(
+                text(&b["type"]),
+                "local_image" | "LocalImage" | "localImage" | "image" | "Image" | "input_image"
+            )
+        })
+        .chain(items(&item["images"]))
+}
+fn image_data(block: &V) -> Option<&str> {
+    block
+        .as_str()
+        .or(block["image_url"].as_str())
+        .or(block["url"].as_str())
+        .filter(|s| s.starts_with("data:image/") && s.len() <= 8 * 1024 * 1024)
+}
+fn submission(item: &V) -> Option<&str> {
+    ["clientUserMessageId", "client_id", "clientId"]
+        .into_iter()
+        .find_map(|key| item[key].as_str().filter(|id| !id.is_empty()))
 }
 #[derive(Serialize, Deserialize)]
 struct Observation {
@@ -96,33 +121,31 @@ fn request(source: &str) -> Option<(String, Vec<String>)> {
     ]
     .iter()
     .any(|s| body.starts_with(s))
-    {
-        if let Some((start, marker)) = ["\n## My request:\n", "\n## My request for Codex:\n"]
+        && let Some((start, marker)) = ["\n## My request:\n", "\n## My request for Codex:\n"]
             .into_iter()
             .filter_map(|m| body.rfind(m).map(|i| (i, m)))
             .max_by_key(|p| p.0)
-        {
-            for line in body[..start].lines() {
-                if let Some((name, _)) = line
-                    .trim_start()
-                    .strip_prefix("## ")
-                    .and_then(|s| s.split_once(": "))
-                {
-                    let base = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
-                    if !base.is_empty() && base.contains('.') {
-                        names.push(base.to_string());
-                    }
+    {
+        for line in body[..start].lines() {
+            if let Some((name, _)) = line
+                .trim_start()
+                .strip_prefix("## ")
+                .and_then(|s| s.split_once(": "))
+            {
+                let base = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+                if !base.is_empty() && base.contains('.') {
+                    names.push(base.to_string());
                 }
             }
-            let mut typed = body[start + marker.len()..].trim();
-            if !names.is_empty()
-                && let Some((prefix, tail)) = typed.split_once("<image name=\"")
-                && tail.ends_with("</image>")
-            {
-                typed = prefix.trim();
-            }
-            return Some((typed.to_owned(), names));
         }
+        let mut typed = body[start + marker.len()..].trim();
+        if !names.is_empty()
+            && let Some((prefix, tail)) = typed.split_once("<image name=\"")
+            && tail.ends_with("</image>")
+        {
+            typed = prefix.trim();
+        }
+        return Some((typed.to_owned(), names));
     }
     Some((source.trim().to_owned(), names))
 }
@@ -146,7 +169,9 @@ impl Reader {
         }
         let id = text(&row["id"]);
         if let Some(&index) = self.positions.get(id) {
-            self.rows[index] = row;
+            if self.rows[index]["status"] != "removed" {
+                self.rows[index] = row;
+            }
         } else {
             self.positions.insert(id.to_owned(), self.rows.len());
             self.rows.push(row);
@@ -251,7 +276,30 @@ impl Reader {
                 && matches!(kind, "message" | "reasoning" | "image_generation_call")
             {
                 if kind == "message" && p["role"] == "user" {
-                    self.mark.journal.image_prompt = request(
+                    let images: Vec<_> = image_slots(p)
+                        .map(|b| image_data(b).unwrap_or_default().to_owned())
+                        .collect();
+                    if let Some(client) = submission(p) {
+                        if !images.is_empty() {
+                            self.mark
+                                .journal
+                                .submission_images
+                                .insert(client.into(), images);
+                        }
+                        return;
+                    }
+                    if images.is_empty() {
+                        return;
+                    }
+                    // Anonymous overlapping sources cannot be assigned by text or arrival order.
+                    let journal = &mut self.mark.journal;
+                    journal.pending_images += 1;
+                    if journal.pending_images > 1 {
+                        journal.image_source = None;
+                        journal.image_prompt = None;
+                        return;
+                    }
+                    journal.image_prompt = request(
                         &items(&p["content"])
                             .iter()
                             .filter_map(|b| b["text"].as_str())
@@ -263,15 +311,7 @@ impl Reader {
                             .join("\n"),
                     )
                     .map(|(body, _)| body);
-                    self.mark.journal.image_source = v["ordinal"].as_u64().and_then(|n| {
-                        let images: Vec<_> = items(&p["content"])
-                            .iter()
-                            .filter_map(|b| b["image_url"].as_str().or(b["url"].as_str()))
-                            .filter(|s| s.starts_with("data:image/") && s.len() <= 8 * 1024 * 1024)
-                            .map(str::to_owned)
-                            .collect();
-                        (!images.is_empty()).then_some((n, images))
-                    });
+                    journal.image_source = v["ordinal"].as_u64().map(|n| (n, images));
                 }
                 return;
             }
@@ -425,10 +465,7 @@ impl Reader {
             let origin = if typed { "typed" } else { source };
             let native_id = it["id"].as_str().filter(|s| !s.is_empty());
             let item_id = native_id.unwrap_or(&id);
-            let client = it["clientUserMessageId"]
-                .as_str()
-                .or(it["client_id"].as_str())
-                .or(it["clientId"].as_str());
+            let client = submission(it);
             let row_id = client.unwrap_or(&id);
             let phase = it["phase"].as_str().or(p["phase"].as_str());
             if !self.mark.native_turn
@@ -471,63 +508,34 @@ impl Reader {
             let before = self.rows.len();
             if role == "user" {
                 self.user(id.clone(), client, &body);
-                let mut count = 0;
-                let same_prompt =
-                    self.mark.journal.image_prompt.take().as_deref() == Some(body.as_str());
-                let slots = items(&it["content"])
-                    .iter()
-                    .filter(|b| {
-                        matches!(
-                            text(&b["type"]),
-                            "local_image"
-                                | "LocalImage"
-                                | "localImage"
-                                | "image"
-                                | "Image"
-                                | "input_image"
-                        )
+                let mut slots = image_slots(it).peekable();
+                let journal = &mut self.mark.journal;
+                let inline = client
+                    .and_then(|id| journal.submission_images.remove(id))
+                    .or_else(|| {
+                        slots.peek()?;
+                        journal.pending_images = journal.pending_images.saturating_sub(1);
+                        let prompt = journal.image_prompt.take();
+                        let (n, images) = journal.image_source.take()?;
+                        (prompt.as_deref() == Some(body.as_str()) && v["ordinal"].as_u64()? > n)
+                            .then_some(images)
                     })
-                    .count();
-                let inline = self
-                    .mark
-                    .journal
-                    .image_source
-                    .take()
-                    .filter(|(n, images)| {
-                        same_prompt
-                            && slots == images.len()
-                            && v["ordinal"].as_u64().is_some_and(|ordinal| ordinal > *n)
-                    })
-                    .map(|(_, images)| images)
+                    .filter(|images| images.len() == slots.clone().count())
                     .unwrap_or_default();
-                for block in items(&it["content"]).iter().chain(items(&it["images"])) {
-                    let src = block
-                        .as_str()
-                        .or(block["image_url"].as_str())
-                        .or(block["url"].as_str())
-                        .or_else(|| {
-                            if matches!(
-                                text(&block["type"]),
-                                "local_image" | "LocalImage" | "localImage"
-                            ) {
-                                inline.get(count).map(String::as_str)
-                            } else {
-                                None
-                            }
-                        });
-                    if let Some(data) =
-                        src.filter(|s| s.starts_with("data:image/") && s.len() <= 8 * 1024 * 1024)
-                    {
-                        self.push(json!({"id":format!("{id}:image:{count}"),"kind":"image","text":"","image":data}));
-                        count += 1;
+                for i in 0..names.len().max(slots.clone().count()) {
+                    let data = slots
+                        .next()
+                        .and_then(image_data)
+                        .or_else(|| inline.get(i).map(String::as_str).filter(|s| !s.is_empty()));
+                    if let Some(data) = data {
+                        self.push(json!({"id":format!("{id}:image:{i}"),"kind":"image","text":"","image":data}));
+                    } else {
+                        let label = names.get(i).map_or_else(
+                            || "附件不可用".into(),
+                            |name| format!("{name} · 附件不可用"),
+                        );
+                        self.say(format!("{id}:file:{i}"), "attachment", label);
                     }
-                }
-                for (i, name) in names.iter().enumerate().skip(count) {
-                    self.say(
-                        format!("{id}:file:{i}"),
-                        "attachment",
-                        format!("{name} · 附件不可用"),
-                    );
                 }
             } else if self.mark.own
                 && self.mark.native_turn
@@ -544,16 +552,15 @@ impl Reader {
             } else {
                 self.say(id.clone(), role, body);
             }
-            if let Some(row) = self.rows.get_mut(before) {
-                if !self.mark.turn.is_empty() {
-                    row["turn"]["itemId"] = json!(item_id);
-                    if let Some(phase) = phase {
-                        row["turn"]["phase"] = json!(phase);
-                    }
-                    if role == "user" && self.mark.native_turn && self.mark.journal.opener.is_none()
-                    {
-                        self.mark.journal.opener = Some(row.clone());
-                    }
+            if let Some(row) = self.rows.get_mut(before)
+                && !self.mark.turn.is_empty()
+            {
+                row["turn"]["itemId"] = json!(item_id);
+                if let Some(phase) = phase {
+                    row["turn"]["phase"] = json!(phase);
+                }
+                if role == "user" && self.mark.native_turn && self.mark.journal.opener.is_none() {
+                    self.mark.journal.opener = Some(row.clone());
                 }
             }
             return;
@@ -672,6 +679,76 @@ fn split_lifecycle_replaces_started_and_keeps_terminal() -> Result<()> {
     assert_eq!(read(&path, "codex", None)?.rows.len(), 2);
     Ok(())
 }
+#[test]
+fn interleaved_images_follow_submission_identity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("rollout.jsonl");
+    let raw = |n, client, data| json!({"ordinal":n,"type":"response_item","payload":{"type":"message","role":"user","clientUserMessageId":client,"content":[{"type":"input_text","text":"same"},{"type":"input_image","image_url":data}]}});
+    let done = |n, client| json!({"ordinal":n,"type":"event_msg","payload":{"type":"item_completed","turn_id":"t","item":{"type":"UserMessage","id":format!("u{n}"),"client_id":client,"content":[{"type":"text","text":"same"},{"type":"local_image","path":"tmp/private.png"}]}}});
+    let a = "data:image/png;base64,AA==";
+    let b = "data:image/png;base64,AQ==";
+    let events = [
+        json!({"type":"session_meta","payload":{"id":"history","history_mode":"paginated"}}),
+        json!({"type":"turn_context","payload":{"turn_id":"t"}}),
+        raw(1, "a", a),
+        raw(2, "b", b),
+        done(3, "a"),
+        done(4, "b"),
+        raw(5, "", a),
+        raw(6, "", b),
+        done(7, ""),
+        done(8, ""),
+    ];
+    let mut mark = None;
+    let mut rows = vec![];
+    for i in 1..=events.len() {
+        fs::write(
+            &path,
+            events[..i]
+                .iter()
+                .map(|v| format!("{v}\n"))
+                .collect::<String>(),
+        )?;
+        let page = read(&path, "codex", mark)?;
+        rows.extend(page.rows);
+        mark = serde_json::from_value(json!(page.mark))?;
+    }
+    assert_eq!(rows, read(&path, "codex", None)?.rows);
+    assert_eq!(rows[1]["image"], a);
+    assert_eq!(rows[3]["image"], b);
+    assert_eq!(rows.len(), 8);
+    for pair in rows[4..].as_chunks::<2>().0 {
+        assert_eq!(pair[0]["text"], "same");
+        assert_eq!(pair[1]["kind"], "attachment");
+        assert_eq!(pair[1]["text"], "附件不可用");
+        assert!(pair[1]["image"].is_null());
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_first_image_does_not_shift_second_slot() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("rollout.jsonl");
+    let b = "data:image/png;base64,AQ==";
+    let events = [
+        json!({"type":"session_meta","payload":{"id":"history","history_mode":"paginated"}}),
+        json!({"type":"turn_context","payload":{"turn_id":"t"}}),
+        json!({"ordinal":1,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"same"},{"type":"input_image","image_url":"file:///missing"},{"type":"input_image","image_url":b}]}}),
+        json!({"ordinal":2,"type":"event_msg","payload":{"type":"item_completed","turn_id":"t","item":{"type":"UserMessage","id":"u","content":[{"type":"text","text":"same"},{"type":"local_image","path":"missing"},{"type":"LocalImage","path":"second"}]}}}),
+    ];
+    fs::write(
+        &path,
+        events.iter().map(|v| format!("{v}\n")).collect::<String>(),
+    )?;
+    let rows = read(&path, "codex", None)?.rows;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1]["text"], "附件不可用");
+    assert_eq!(rows[2]["image"], b);
+    assert!(text(&rows[2]["id"]).ends_with(":image:1"));
+    Ok(())
+}
+
 #[test]
 fn intervening_usage_does_not_detach_local_image() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -820,9 +897,13 @@ fn helper_snapshots_and_notifications_have_one_identity() -> Result<()> {
         json!({"type":"item_completed","item":{"type":"CollabAgentToolCall","id":"wait","agents_states":{"child":{"status":"completed","message":"verified"}}}}),
         json!({"type":"user_message","message":notify}),
         json!({"type":"item_started","item":{"type":"CollabAgentToolCall","id":"late","receiverThreadIds":["child"]}}),
+        json!({"type":"item_started","turn_id":"next","item":{"type":"CollabAgentToolCall","tool":"send_input","id":"more","receiver_thread_ids":["child"],"prompt":"verify again"}}),
+        json!({"type":"item_completed","turn_id":"next","item":{"type":"CollabAgentToolCall","tool":"send_input","status":"completed","id":"more","agents_states":{"child":{"status":"completed","message":"verified"}}}}),
     ] {
         let mut payload = event;
-        payload["turn_id"] = json!("parent");
+        if payload["turn_id"].is_null() {
+            payload["turn_id"] = json!("parent");
+        }
         writeln!(file, "{}", json!({"type":"event_msg","payload":payload}))?;
         let news = read(&path, "codex", mark)?;
         for row in news.rows {
@@ -831,10 +912,14 @@ fn helper_snapshots_and_notifications_have_one_identity() -> Result<()> {
         mark = serde_json::from_value(json!(news.mark))?;
     }
     let full = read(&path, "codex", None)?.rows;
-    assert_eq!(full.len(), 2);
+    assert_eq!(full.len(), 4);
     assert_eq!(full[0]["text"], "review files");
     assert_eq!(full[0]["status"], "completed");
     assert_eq!(full[1]["text"], "verified");
+    assert_eq!(full[2]["turn"]["id"], "next");
+    assert_eq!(full[2]["blocks"][0]["input"], "verify again");
+    assert_eq!(full[3]["callId"], "more");
+    assert_eq!(full[3]["text"], "Sent input");
     for row in full {
         assert_eq!(incremental.remove(text(&row["id"])), Some(row));
     }

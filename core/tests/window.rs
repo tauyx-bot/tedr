@@ -83,8 +83,10 @@ impl Window {
             }
             if started.elapsed() > Duration::from_secs(7) {
                 bail!(
-                    "condition timeout at {}: {}",
+                    "condition timeout at {}: rows={} reading={:?} {}",
                     std::panic::Location::caller(),
+                    t["timelineRows"],
+                    self.call("reading", &[]),
                     t["nodes"]
                         .as_array()
                         .unwrap()
@@ -111,6 +113,94 @@ impl Window {
     fn click(&mut self, id: &str) -> Result<()> {
         self.wait(|t| node(t, id).is_some())?;
         self.call("click", &[id])?;
+        Ok(())
+    }
+    fn quote_answer(&mut self, answer: &str) -> Result<(String, String)> {
+        self.call("type", &["composer", "保留草稿"])?;
+        let target = |t: &V| {
+            t["nodes"].as_array()?.iter().find_map(|n| {
+                let id = n["id"].as_str()?.strip_prefix("assistant:")?;
+                (n["text"] == answer && node(t, &format!("more:{id}")).is_some())
+                    .then(|| id.to_owned())
+            })
+        };
+        let tree = self.wait(|t| target(t).is_some())?;
+        let id = target(&tree).unwrap();
+        self.click(&format!("more:{id}"))?;
+        self.click(&format!("quote:{id}"))?;
+        let expected = format!("保留草稿\n\n> {answer}\n\n");
+        self.wait(|t| {
+            node(t, "composer").is_some_and(|n| n["text"] == expected && n["focused"] == true)
+        })?;
+        Ok((id, expected))
+    }
+    fn quote_and_retry(&mut self, prompt: &str) -> Result<String> {
+        let answer = format!("模拟回复 42：{prompt}");
+        let (id, draft) = self.quote_answer(&answer)?;
+        self.wait(|t| node(t, &format!("quote:{id}")).is_none())?;
+        sleep(Duration::from_millis(350));
+        self.shot("quoted-answer")?;
+        self.click(&format!("retry-answer:{id}"))?;
+        self.wait(|t| {
+            let nodes = t["nodes"].as_array().unwrap();
+            node(t, "composer").is_some_and(|n| n["text"] == draft)
+                && nodes.iter().any(|n| {
+                    n["text"] == prompt && n["id"].as_str().is_some_and(|s| s.starts_with("user:"))
+                })
+                && nodes.iter().any(|n| {
+                    n["text"] == answer
+                        && n["id"]
+                            .as_str()
+                            .and_then(|s| s.strip_prefix("assistant:"))
+                            .is_some_and(|next| next != id)
+                })
+        })?;
+        Ok(draft)
+    }
+    fn steer_queued(&mut self, agent: &str) -> Result<()> {
+        for text in ["wait-steer", "follow"] {
+            self.click("composer")?;
+            self.call("key", &["Ctrl+A"])?;
+            self.call("type", &["composer", text])?;
+            self.call("key", &["Enter"])?;
+            if text == "wait-steer" {
+                self.wait(|t| {
+                    t["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|n| n["text"] == "before")
+                })?;
+            }
+        }
+        let button = |t: &V| {
+            t["nodes"].as_array()?.iter().find_map(|n| {
+                let id = n["id"].as_str()?;
+                (n["visible"] == true && id.starts_with("steer:")).then(|| id.to_owned())
+            })
+        };
+        let tree = self.wait(|t| button(t).is_some())?;
+        self.click(&button(&tree).unwrap())?;
+        self.wait(|t| {
+            let mut messages = t["nodes"].as_array().unwrap().iter().filter(|n| {
+                n["visible"] == true
+                    && n["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("user:") || id.starts_with("assistant:"))
+            });
+            t["status"] == "idle"
+                && node(t, "queue").is_none()
+                && ["wait-steer", "before", "follow", "after"]
+                    .iter()
+                    .all(|text| messages.any(|n| n["text"] == *text))
+        })?;
+        self.shot(&format!("steer-live-{agent}"))
+    }
+    fn preview_image(&mut self, id: &str) -> Result<()> {
+        self.click(id)?;
+        self.wait(|t| node(t, "image-viewer").is_some())?;
+        self.call("key", &["Escape"])?;
+        self.wait(|t| node(t, "image-viewer").is_none())?;
         Ok(())
     }
     fn shot(&mut self, name: &str) -> Result<()> {
@@ -411,14 +501,14 @@ fn hidden_gpui() -> Result<()> {
             })
         })?;
         w.shot(agent)?;
-        w.call("type", &["composer", "保留草稿"])?;
+        let draft = w.quote_and_retry(&format!("{agent} 中文测试"))?;
         sleep(Duration::from_millis(300));
         drop(w);
         w = Window::new(root)?;
         w.wait(|t| {
-            node(t, "composer").is_some_and(|n| n["text"] == "保留草稿")
-                && node(t, "send").is_some()
+            node(t, "composer").is_some_and(|n| n["text"] == draft) && node(t, "send").is_some()
         })?;
+        w.steer_queued(agent)?;
     }
     w.wait(|t| {
         t["nodes"].as_array().unwrap().iter().any(|n| {
@@ -463,12 +553,17 @@ fn hidden_gpui() -> Result<()> {
             })
     })?;
     w.shot("cursor-sidebar")?;
+    let draft = w.quote_and_retry("Cursor 新聊天")?;
+    sleep(Duration::from_millis(300));
     drop(w);
     w = Window::new(root)?;
     w.wait(|t| {
         node(t, "send").is_some()
+            && node(t, "composer").is_some_and(|n| n["text"] == draft)
             && node(t, "model-trigger").is_some_and(|n| n["text"] == "Fixture Cursor")
     })?;
+    w.click("composer")?;
+    w.call("key", &["Ctrl+A"])?;
     w.call("type", &["composer", "turn-contract"])?;
     w.call("key", &["Enter"])?;
     w.wait(|t| {

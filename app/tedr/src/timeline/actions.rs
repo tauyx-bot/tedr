@@ -5,6 +5,13 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_kit_assets::IconName;
 use std::time::Duration;
 
+#[derive(Clone, Copy)]
+enum AnswerAction {
+    Retry,
+    Copy,
+    Quote,
+}
+
 pub(super) fn icon(name: IconName, size: f32) -> Svg {
     svg()
         .path(name.path())
@@ -153,7 +160,13 @@ impl Desk {
             .children(retry)
             .child(copy)
     }
-    fn answer_action(&mut self, id: &str, retry: bool, cx: &mut Context<Self>) {
+    fn answer_action(
+        &mut self,
+        id: &str,
+        action: AnswerAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(chat) = &mut self.chat else { return };
         chat.display.menu = None;
         let Some(row) = chat
@@ -164,14 +177,24 @@ impl Desk {
         else {
             return;
         };
-        if retry {
+        if matches!(action, AnswerAction::Retry) {
             if let Some(prompt) = row.prompt {
                 let source = chat.data.prompt_id(prompt);
                 self.resend(source, cx);
             }
         } else if let Some(parts) = row.answer.as_deref() {
             let text = chat.data.answer(parts);
-            self.copy_chat(format!("copy-a:{id}"), text, cx);
+            if matches!(action, AnswerAction::Copy) {
+                self.copy_chat(format!("copy-a:{id}"), text, cx);
+            } else if !text.trim().is_empty()
+                && let Some(field) = &self.input
+                && !field.read(cx).is_composing()
+            {
+                let draft = tedr_protocol::timeline::append_quote(field.read(cx).text(), &text);
+                let end = draft.len();
+                field.update(cx, |input, cx| input.rewrite(&draft, end..end, cx));
+                w.focus(&field.read(cx).focus.clone(), cx);
+            }
         }
         cx.notify();
     }
@@ -189,7 +212,7 @@ impl Desk {
                 "复制回答",
                 28.,
                 cx,
-                move |d, _, cx| d.answer_action(&id, false, cx),
+                move |d, w, cx| d.answer_action(&id, AnswerAction::Copy, w, cx),
             ));
         let retry = self.can_chat()
             && row.prompt.is_some()
@@ -206,22 +229,27 @@ impl Desk {
                 "重新生成",
                 28.,
                 cx,
-                move |d, _, cx| d.answer_action(&id, true, cx),
+                move |d, w, cx| d.answer_action(&id, AnswerAction::Retry, w, cx),
             ));
         }
         let id = row.id.clone();
         let open = self.chat.as_ref().and_then(|c| c.display.menu.as_ref()) == Some(&id);
         let name = format!("more:{id}");
         let mut menu = div().flex().flex_col().w(px(175.));
-        for (key, title, again) in [("retry", "重新生成", true), ("md", "复制 Markdown", false)]
-        {
-            if again && !retry {
+        for (key, title, action) in [
+            ("retry", "重新生成", AnswerAction::Retry),
+            ("md", "复制 Markdown", AnswerAction::Copy),
+            ("quote", "引用回答", AnswerAction::Quote),
+        ] {
+            if matches!(action, AnswerAction::Retry) && !retry
+                || matches!(action, AnswerAction::Quote) && self.input.is_none()
+            {
                 continue;
             }
             let item_id = id.clone();
             let item = gpui_component::list::ListItem::new(key)
                 .child(title)
-                .on_click(cx.listener(move |d, _, _, cx| d.answer_action(&item_id, again, cx)));
+                .on_click(cx.listener(move |d, _, w, cx| d.answer_action(&item_id, action, w, cx)));
             menu = menu.child(self.tagged(
                 item,
                 format!("{key}:{id}"),

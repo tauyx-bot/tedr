@@ -1,5 +1,7 @@
 # Rust Core 来源与验证
 
+`protocol/src/timeline/orca_quote.rs` 局部移植 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/shared/native-chat/input/quotes/native-chat-quote-selection.ts` 的格式化与追加函数。测试复用 `input/commands/native-chat-side-chat-command.test.ts` 中的单段及连续引用输入与引用部分断言，不移植侧聊命令和 DOM 选区。
+
 `providers/orca_codex_helpers.rs` 局部移植 Orca `bab3c9a4` 的 `src/main/codex/structured/items/codex-collab-agent-tool-call.ts`（Lovecast Inc., MIT）：开始和完成事件接收者并集、notFound 过滤及 80 UTF-16 单元标题。tedr 将父线程快照与结构化通知投影到既有工具及结果行，尚未覆盖独立子线程的全部状态回填。
 
 工具详情：Orca `bab3c9a4` 的 `src/shared/native-chat/tools/native-chat-tool-input-text.ts`（Lovecast Inc., MIT）为 `providers/events.rs` 的 command、cmd 和纯字符串 argv 行为参考。保留额外参数对象供展开及复制；未移植完整 POSIX shell 语法分析。

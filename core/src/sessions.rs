@@ -131,6 +131,48 @@ pub struct Live {
     turn: String,
     stopped: bool,
 }
+#[tokio::test]
+async fn replaced_listener_cannot_settle_the_current_turn() -> Result<()> {
+    use crate::process::Incoming;
+    let dir = tempfile::tempdir()?;
+    let core = Core::start(dir.path().into(), dir.path().into()).await?;
+    for agent in ["codex", "pi", "cursor"] {
+        let row = Record::from_history(&json!({"agent":agent,"native":"fixture"}));
+        let id = row.view.id.clone();
+        let slot = core.reserve(row)?;
+        let (old, first) = mpsc::channel(4);
+        let (new, second) = mpsc::channel(1);
+        let mut s = slot.lock().await;
+        s.listen(&core, &slot, first);
+        let revision = s.stream.revision;
+        old.try_send(Incoming::Idle(revision, Ok(true)))?;
+        old.try_send(Incoming::Notification(json!({"method":"turn/completed"})))?;
+        s.listen(&core, &slot, second);
+        s.turn = "current".into();
+        s.stream.turn_id = s.turn.clone();
+        s.stream.settling = Some(String::new());
+        s.stream.opener =
+            Some(json!({"id":"current","kind":"user","text":"new","turn":{"id":"current"}}));
+        s.row.view.status = SessionStatus::Working;
+        drop(s);
+        tokio::time::timeout(Duration::from_secs(2), old.closed()).await?;
+        assert_eq!(slot.lock().await.turn, "current");
+        assert!(!core.db.any(&id).await?);
+        new.send(Incoming::Idle(revision, Ok(true))).await?;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !slot.lock().await.turn.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        let saved = core.db.page(&id, i64::MAX).await?.0;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0]["turn"]["status"], "completed");
+        slot.lock().await.invalidate();
+    }
+    Ok(())
+}
+
 impl Live {
     pub fn new(row: Record) -> Self {
         Self {
@@ -163,6 +205,15 @@ impl Live {
     fn kind(&self) -> &str {
         &self.row.view.agent
     }
+    fn can_steer(&self) -> bool {
+        self.row.view.status == SessionStatus::Working
+            && !self.stopped
+            && self.ask.is_none()
+            && self.stream.opener.is_some()
+            && self.stream.settling.is_none()
+            && !self.stream.compacting
+            && self.agent.as_ref().is_some_and(Agent::can_steer)
+    }
     fn publish(&mut self, core: &Core) {
         #[cfg(feature = "automation")]
         if let Some(a) = &self.agent {
@@ -179,6 +230,9 @@ impl Live {
             }
             if self.row.view.status == SessionStatus::Working {
                 caps.push("interrupt");
+                if self.can_steer() {
+                    caps.push("steer");
+                }
             }
             if !self.queue.is_empty()
                 && self.row.view.status != SessionStatus::Working
@@ -469,7 +523,7 @@ impl Live {
         let mut s = slot.lock().await;
         s.agent = Some(a);
         s.listen(core, &slot, events);
-        if let Err(e) = s.submit(core, &r).await {
+        if let Err(e) = s.submit(core, &r, false).await {
             if s.turn.is_empty() {
                 s.invalidate();
                 core.discard_reservation(&id, &slot);
@@ -478,13 +532,21 @@ impl Live {
         }
         Ok(json!({"ok":true,"type":"run","sessionId":id}))
     }
-    async fn submit(&mut self, core: &Arc<Core>, r: &Submission) -> Result<()> {
+    async fn submit(&mut self, core: &Arc<Core>, r: &Submission, steer: bool) -> Result<()> {
         let id = r.id.as_str();
         ensure!(!id.is_empty() && !self.sent.contains(id), "消息已提交");
         let message = r.text.as_str();
         ensure!(!message.trim().is_empty() || !r.images.is_empty());
+        ensure!(steer != self.turn.is_empty(), "任务状态已变化");
+        if steer {
+            self.flush(core);
+            self.store(core).await?;
+        }
         let agent = self.agent.as_mut().ok_or_else(|| anyhow!("连接不可用"))?;
-        let images = match agent.prompt(message, &r.images, id, &self.stop).await {
+        let (images, handled) = match agent
+            .prompt(message, &r.images, id, &self.stop, steer)
+            .await
+        {
             Ok(images) => images,
             Err(e) => {
                 return Err(match AgentError::of(&e) {
@@ -503,14 +565,17 @@ impl Live {
             }
         };
         self.last = Instant::now();
-        self.turn = id.to_string();
-        self.stream.started = Instant::now();
-        let handled = agent.turn.is_empty();
-        self.stream.turn_id = if handled {
-            id.into()
+        if steer {
+            self.stream.open = None;
         } else {
-            agent.turn.clone()
-        };
+            self.turn = id.to_string();
+            self.stream.started = Instant::now();
+            self.stream.turn_id = if handled {
+                id.into()
+            } else {
+                agent.turn.clone()
+            };
+        }
         self.sent.insert(id.to_string());
         self.stopped = false;
         self.recent.push_back(id.to_owned());
@@ -522,18 +587,23 @@ impl Live {
         self.row.view.status = SessionStatus::Working;
         self.row.view.actions.clear();
         self.row.view.updated_at = now() as i64;
-        self.publish(core);
         if !handled {
             self.claim(core, r).await?;
+            self.stream.receipts.push_back(id.to_owned());
         }
-        let opener = json!({"kind":"user","id":id,"text":message,"turn":{"id":self.stream.turn_id,"status":"running"}});
-        self.stream.opener = Some(opener.clone());
+        let mut opener =
+            json!({"kind":"user","id":id,"text":message,"turn":{"id":self.stream.turn_id}});
+        if !steer {
+            opener["turn"]["status"] = json!("running");
+            self.stream.opener = Some(opener.clone());
+        }
+        self.publish(core);
         let mut rows = vec![opener];
         rows.extend(images.into_iter().enumerate().map(|(i, image)| json!({
             "kind":"image","id":format!("{id}:image:{i}"),"text":"","image":image,"turn":{"id":self.stream.turn_id}
         })));
         self.record_batch(core, rows, Some(id)).await?;
-        if handled {
+        if handled && !steer {
             Box::pin(self.finish(core, "")).await
         } else {
             self.save(core).await
@@ -583,7 +653,7 @@ impl Live {
                     s.queue.push_back(r);
                     return Ok(json!({"ok":true,"type":"send","delivery":"queued"}));
                 }
-                s.submit(core, &r).await?;
+                s.submit(core, &r, false).await?;
                 return Ok(json!({"ok":true,"type":"send","delivery":"submitted"}));
             }
             Action::Interrupt { .. } => {
@@ -594,8 +664,10 @@ impl Live {
                     .ok_or_else(|| anyhow!("没有正在执行的任务"))?;
                 agent.interrupt().await?;
                 for pending in s.ask.iter().chain(&s.waiting) {
-                    pending.cancel_permission(agent).await?;
+                    pending.cancel(agent).await?;
                 }
+                s.waiting.clear();
+                s.clear_ask();
                 "interrupt"
             }
             Action::Setting { op, value } => {
@@ -626,6 +698,15 @@ impl Live {
                     .position(|q| q.id == queue_id)
                     .ok_or_else(|| anyhow!("排队消息不存在"))?;
                 match op.as_str() {
+                    "steer" => {
+                        ensure!(s.can_steer(), "当前轮次不能追加消息");
+                        let r = s.queue.remove(i).unwrap();
+                        if let Err(e) = s.submit(core, &r, true).await {
+                            s.give_back(core, &r, &e);
+                            return Err(e);
+                        }
+                        s.delivery(core, &r, DeliveryState::Submitted);
+                    }
                     "remove" => {
                         let old = s.queue.remove(i).unwrap();
                         s.delivery(core, &old, DeliveryState::Confirmed);
@@ -669,7 +750,7 @@ impl Live {
             && self.ask.is_none()
             && let Some(r) = self.queue.pop_front()
         {
-            match self.submit(core, &r).await {
+            match self.submit(core, &r, false).await {
                 Ok(()) => self.delivery(core, &r, DeliveryState::Submitted),
                 Err(e) => {
                     // The rest of the queue waits for the user.
