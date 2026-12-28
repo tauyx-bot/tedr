@@ -155,6 +155,7 @@ impl ViewportAnchor {
 }
 #[derive(Default)]
 struct Motion {
+    pending_up: f32,
     spring: StickSpring,
     last: Option<Instant>,
     distance: f32,
@@ -243,6 +244,7 @@ impl Viewport {
         self.pinned.get() && !self.input.get()
     }
     pub fn hold(&self) {
+        self.motion.set(Motion::default());
         self.own_turn.set(None);
         self.runway.set(0.);
         self.pinned.set(false);
@@ -272,7 +274,14 @@ impl Viewport {
         self.motion.set(m);
         waiting
     }
-    pub fn follow(&self, rows: &[Row], held: bool) -> impl IntoElement + use<> {
+    pub fn defer_wheel(&self, event: &gpui::ScrollEvent) {
+        let size = self.list.viewport_bounds().size;
+        let dy = event.delta.pixel_delta(px(20.)).y;
+        let mut m = self.motion.take();
+        m.pending_up = (m.pending_up + f32::from(dy)).clamp(0., f32::from(size.height));
+        self.motion.set(m);
+    }
+    pub fn follow(&self, rows: &[Row], held: bool, more: bool) -> impl IntoElement + use<> {
         let own = self.own_turn.clone();
         let runway = self.runway.clone();
         let anchor = own
@@ -301,6 +310,17 @@ impl Viewport {
                     window.request_animation_frame();
                 }
                 m.distance = distance;
+                if m.pending_up > 0. && target > 0. && !held {
+                    pinned.set(false);
+                    list.scroll_by(px(distance - m.pending_up));
+                    m.pending_up = 0.;
+                    motion.set(m);
+                    window.request_animation_frame();
+                    return;
+                }
+                if !more || held {
+                    m.pending_up = 0.;
+                }
                 // GPUI skips every row when padding fills the resized viewport.
                 // Drop stale runway so the next layout can measure the prompt again.
                 let viewport = list.viewport_bounds();

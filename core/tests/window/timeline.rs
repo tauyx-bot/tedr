@@ -850,6 +850,47 @@ fn reading_and_questions() -> Result<()> {
 }
 #[test]
 #[ignore = "hidden GPUI"]
+fn first_wheel_after_folded_page() -> Result<()> {
+    run(|w, root| {
+        let mut tail = vec![row(301, "user", "最后的问题")];
+        for i in 302..510 {
+            let mut tool = row(i, "tool", "检查文件");
+            tool["name"] = json!("commandExecution");
+            tool["callId"] = json!(format!("cmd-{i}"));
+            tool["status"] = json!("completed");
+            tail.push(tool);
+        }
+        tail.push(row(510, "assistant", "已完成"));
+        for entry in &mut tail {
+            entry["turn"] = json!({"id":"last","status":"completed"});
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async { Store::open(root)?.upsert("local:codex:paged", tail).await })?;
+        w.click("session:local:local:codex:paged")?;
+        w.wait(|t| node(t, "assistant:row-510").is_some())?;
+        w.call("scroll", &["timeline", "36"])?;
+        w.wait(|t| node(t, "user:row-301").is_some())?;
+        pause(250);
+        let state = w.call("reading", &[])?;
+        ensure!(
+            (state["gap"].as_f64().unwrap() - 36.).abs() <= 2.,
+            "first wheel lost: {state}"
+        );
+        w.click("new-session")?;
+        open(w, "paged", 510)?;
+        w.wait(|t| node(t, "user:row-301").is_some())?;
+        let state = w.call("reading", &[])?;
+        ensure!(
+            state["gap"].as_f64().unwrap().abs() <= 2.,
+            "reopen: {state}"
+        );
+        Ok(())
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
 fn history_and_follow() -> Result<()> {
     run(|w, root| {
         open(w, "paged", 300)?;

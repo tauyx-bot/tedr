@@ -107,8 +107,11 @@ impl Desk {
             && !c.loading_history
             && c.live.is_none()
             && c.data.has_more
-            && !c.data.feed.following()
             && c.data.feed.list.logical_scroll_top().item_ix < 12
+            // A folded page may fit entirely, so scrolling cannot release tail follow.
+            && (!c.data.feed.following()
+                || (c.data.feed.list.viewport_bounds().size.height > px(0.)
+                    && c.data.feed.list.max_offset_for_scrollbar().y <= px(0.)))
         {
             c.loading_history = super::Timeline::history(c.subscription);
         }
@@ -197,7 +200,22 @@ impl Desk {
             );
         }
         let feed = &mut data.feed;
-        let watch = feed.follow(&data.rows, chat.reading.active() || chat.pictures.opened());
+        let more = data.has_more && chat.live.is_none();
+        let watch = feed.follow(
+            &data.rows,
+            chat.reading.active() || chat.pictures.opened(),
+            more,
+        );
+        if more {
+            body = body.on_scroll(cx.listener(|desk, event, _, cx| {
+                if let Some(chat) = &desk.chat
+                    && chat.data.feed.list.max_offset_for_scrollbar().y <= px(0.)
+                {
+                    chat.data.feed.defer_wheel(event);
+                    cx.notify();
+                }
+            }));
+        }
         let entries = list(
             feed.list.clone(),
             cx.processor(|desk, index: usize, window, cx| desk.chat_row(index, window, cx)),
