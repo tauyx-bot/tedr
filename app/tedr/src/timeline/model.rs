@@ -600,7 +600,11 @@ impl Transcript {
                 media: None,
                 key: EntryId((m.base << 20) + i as u64),
                 id: e.id.clone().into(),
-                kind: e.kind.clone().into(),
+                kind: if e.kind == "plan" && answer.is_some() {
+                    "assistant".into()
+                } else {
+                    e.kind.clone().into()
+                },
                 title: title.clone(),
                 body: body.clone(),
                 first: i == 0,

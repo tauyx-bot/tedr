@@ -175,7 +175,11 @@ fn seed(root: &Path) -> Result<()> {
         let mut plans=vec![row(1,"user","PLEASE IMPLEMENT THIS PLAN:\n# 修复历史分页\n\n验证滚动锚点。"),row(2,"plan","# 实施步骤\n\n- 检查分页\n- 回放历史"),row(3,"tool","分页检查"),row(4,"tool","滚动检查"),row(5,"assistant","历史已恢复，阅读位置保持不变。")];
         for r in &mut plans { r["turn"]=json!({"id":"p","status":"completed","durationMs":12000}); }
         for r in &mut plans[2..4] { r["name"]=json!("subagent");r["status"]=json!("completed"); }
-        for (name,entries) in [("plans",plans),("example",example),("review",review),("paged",history(300)),("fold",fold),("select",selection),("own",history(45)),("reading",reading),("errors",errors)]{
+        let mut proposal=history(40);
+        proposal.extend([row(41,"user","请给出修复计划"),row(42,"assistant","先检查滚动逻辑。"),row(43,"tool","检查记录"),row(44,"plan","# 修复计划\n\n- 校验滚动方向\n- 检查底部位置")]);
+        for r in &mut proposal[40..] { r["turn"]=json!({"id":"proposal","status":"completed","durationMs":89000}); }
+        proposal[41]["turn"]["phase"]=json!("commentary");
+        for (name,entries) in [("proposal",proposal),("plans",plans),("example",example),("review",review),("paged",history(300)),("fold",fold),("select",selection),("own",history(45)),("reading",reading),("errors",errors)]{
             let title=if name=="review"{"React Herdr Performance"}else{name};
             let record=fresh(&json!({"agent":"codex","native":name,"title":title,"cwd":root,"updatedAt":1}));
             let key=record["id"].as_str().unwrap();
@@ -710,6 +714,11 @@ fn plan_and_helpers() -> Result<()> {
         })?;
         pause(300);
         w.shot("plan-helpers")?;
+        open(w, "proposal", 44)?;
+        w.wait(|t| {
+            node(t, "process:turn:proposal").is_some() && find_text(t, "检查底部位置").is_some()
+        })?;
+        w.shot("final-proposal")?;
         Ok(())
     })
 }

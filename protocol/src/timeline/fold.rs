@@ -20,8 +20,12 @@ pub struct Fold {
 
 impl Fold {
     pub fn folds(&self, i: usize, e: &Entry) -> bool {
-        e.process_activity() || (e.kind == "assistant" && !self.replies.contains(&i))
+        is_activity(e, self.replies.contains(&i))
     }
+}
+
+fn is_activity(entry: &Entry, reply: bool) -> bool {
+    !reply && (entry.process_activity() || entry.kind == "assistant")
 }
 
 /// Orca nativeChatRowTurnKeys/nativeChatTurnBarRows: compute ownership before
@@ -73,10 +77,20 @@ pub fn project_turns<'a>(
         let rows = || indices.iter().copied();
         let status = rows().rev().find_map(|i| entry(i).turn.status);
         let running = matches!(status, Some(Running | Waiting));
-        let replies = visible_replies(rows().map(&entry))
+        let mut replies = visible_replies(rows().map(&entry))
             .into_iter()
             .map(|i| indices[i])
             .collect::<HashSet<_>>();
+        // Codex emits a proposed plan instead of a final AgentMessage.
+        if status == Some(Completed)
+            && let Some(last) = rows().next_back()
+            && entry(last).kind == "plan"
+            && entry(last).blocks.is_empty()
+            && !entry(last).text.trim().is_empty()
+        {
+            replies.retain(|&i| entry(i).turn.phase != MessagePhase::Commentary);
+            replies.insert(last);
+        }
         let answer = indices
             .iter()
             .rposition(|i| replies.contains(i))
@@ -87,9 +101,7 @@ pub fn project_turns<'a>(
                     .map_or(0, |i| i + 1);
                 std::sync::Arc::from(&indices[first..=last])
             });
-        let process = rows().find(|&i| {
-            entry(i).process_activity() || (entry(i).kind == "assistant" && !replies.contains(&i))
-        });
+        let process = rows().find(|&i| is_activity(entry(i), replies.contains(&i)));
         let title = if running {
             "正在处理…".into()
         } else {
@@ -155,7 +167,7 @@ pub fn project_turns<'a>(
 
 pub fn reply_text<'a>(entries: impl Iterator<Item = &'a Entry>) -> String {
     entries
-        .filter(|e| !e.removed() && e.kind == "assistant")
+        .filter(|e| !e.removed() && matches!(e.kind.as_str(), "assistant" | "plan"))
         .map(|e| e.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -221,6 +233,26 @@ fn visible_replies<'a>(entries: impl Iterator<Item = &'a Entry>) -> HashSet<usiz
         }
     }
     visible
+}
+
+#[test]
+fn completed_plan_is_readable_and_copyable() {
+    let mut rows = ["user", "assistant", "tool", "plan"].map(|kind| Entry {
+        kind: kind.into(),
+        text: kind.into(),
+        ..Default::default()
+    });
+    rows[1].turn.phase = MessagePhase::Commentary;
+    rows[3].turn.status = Some(TurnStatus::Completed);
+    let turn = &project_turns(0, rows.len(), |i| &rows[i])[0];
+    assert!(!turn.folds(3, &rows[3]));
+    assert!(turn.folds(1, &rows[1]));
+    assert_eq!(
+        reply_text(turn.answer.as_ref().unwrap().iter().map(|&i| &rows[i])),
+        "plan"
+    );
+    rows[3].turn.status = Some(TurnStatus::Running);
+    assert!(project_turns(0, rows.len(), |i| &rows[i])[0].folds(3, &rows[3]));
 }
 
 #[test]
