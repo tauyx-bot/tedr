@@ -74,8 +74,11 @@ impl Replay {
             .map(|u| &u["configOptions"])
     }
 
-    pub fn project(self) -> Result<Vec<Entry>> {
-        ensure!(!self.overflow, "Cursor 历史重放超过上限，已保留本地记录");
+    pub fn project(self) -> Result<Vec<Entry>, tedr_protocol::timeline::HistoryIssue> {
+        use tedr_protocol::timeline::HistoryIssue;
+        if self.overflow {
+            return Err(HistoryIssue::ReplayLimit);
+        }
         let mut rows: Vec<Entry> = Vec::new();
         let mut turn = String::new();
         let mut marked = false;
@@ -178,7 +181,9 @@ impl Replay {
                         prompts.insert(prompt.into(), turn.clone());
                     }
                 }
-                ensure!(!turn.is_empty(), "Cursor 历史缺少输入身份，已保留本地记录");
+                if turn.is_empty() {
+                    return Err(HistoryIssue::HistoryUnmatched);
+                }
             }
             if turn.is_empty() {
                 continue;
@@ -562,5 +567,8 @@ fn load_is_scoped_and_bounded() {
     assert!(r.route(&update));
     assert!(!r.route(&json!({"id":2,"result":{}})));
     assert!(!r.route(&update));
-    assert!(r.project().is_err());
+    assert_eq!(
+        r.project().unwrap_err(),
+        tedr_protocol::timeline::HistoryIssue::ReplayLimit
+    );
 }

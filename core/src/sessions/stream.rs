@@ -325,11 +325,12 @@ impl Live {
         let slot = core.slot(id)?;
         let _importing = slot.importing.lock().await;
         let s = slot.lock().await;
+        let replay = s.replay_issue;
         let Some(owner) = s.history_owner() else {
-            return Ok(None);
+            return Ok(replay);
         };
         let Some(path) = s.row.path.clone() else {
-            return Ok(None);
+            return Ok(replay);
         };
         let seen = s.seen;
         let agent = s.kind().to_owned();
@@ -338,13 +339,18 @@ impl Live {
             return Ok(Some(tedr_protocol::timeline::HistoryIssue::RecordNotFound));
         };
         if seen == Some(signature) {
-            return Ok(None);
+            return Ok(replay);
         }
         let mark = serde_json::from_value(core.db.get("native", id).await?)?;
-        let (path, news) = tokio::task::spawn_blocking(move || {
+        let Ok((path, news)) = tokio::task::spawn_blocking(move || {
             history::read(&path, &agent, mark).map(|news| (path, news))
         })
-        .await??;
+        .await?
+        else {
+            return Ok(Some(
+                tedr_protocol::timeline::HistoryIssue::HistoryRefreshFailed,
+            ));
+        };
         let mut s = slot.lock().await;
         if s.history_owner() != Some(owner) || s.row.path.as_ref() != Some(&path) {
             return Ok(None);
@@ -365,7 +371,9 @@ impl Live {
         if unmatched {
             s.history_unmatched(core);
         }
-        Ok(unmatched.then_some(tedr_protocol::timeline::HistoryIssue::HistoryUnmatched))
+        Ok(unmatched
+            .then_some(tedr_protocol::timeline::HistoryIssue::HistoryUnmatched)
+            .or(replay))
     }
     /// Remembers that the next matching turn in the record is already on screen.
     pub(super) async fn claim(&self, core: &Core, r: &Submission) -> Result<()> {

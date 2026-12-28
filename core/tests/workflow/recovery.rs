@@ -552,6 +552,33 @@ fn indexed(root: &Path, agent: &str, native: &str) -> V {
 }
 
 #[tokio::test]
+async fn anonymous_history_does_not_disable_cursor() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let id = "local:cursor:anonymous-history";
+    let db = Store::open(root)?;
+    db.put(
+        "sessions",
+        id,
+        &indexed(root, "cursor", "anonymous-history"),
+    )
+    .await?;
+    db.upsert(
+        id,
+        vec![json!({"id":"cached","kind":"user","text":"original"})],
+    )
+    .await?;
+    for _ in 0..2 {
+        let mut b = Backend::launch(root).await?;
+        b.call(json!({"type":"check","sessionId":id})).await?;
+        state(&mut b, id, |s| s["writeState"] == "writable").await?;
+        let page = b.watch(id, 9).await?;
+        assert_eq!(entries(&page).len(), 1);
+        assert_eq!(entries(&page)[0]["id"], "cached");
+    }
+    Ok(())
+}
+#[tokio::test]
 async fn acp_load_drains_before_response_and_reopens_once() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

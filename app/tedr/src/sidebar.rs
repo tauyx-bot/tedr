@@ -243,10 +243,7 @@ impl Desk {
             nav = nav.child(self.rename_editor(cx));
         }
         if let Some(error) = &self.nav.error {
-            nav = nav.child(gpui_component::alert::Alert::error(
-                "project-error",
-                error.clone(),
-            ));
+            nav = nav.child(crate::diagnostic("project-error", error.clone()));
         }
         let mut recent = div()
             .id("sidebar-list")

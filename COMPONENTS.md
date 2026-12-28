@@ -1,5 +1,7 @@
 # tedr 组件来源表
 
+桌面诊断文本复用 gpui-component `Label::selectable`（GPUI `SelectableText`），由 `diagnostic` 统一启用选字。聊天正文继续使用 Sheprd 选区。
+
 ## 消息组件映射（Orca bab3c9a4）
 
 连续说明与最终回答的边界由 `protocol/src/timeline/fold.rs` 判定，既有 GPUI 过程入口和回答复制共用投影；不在富文本组件中再次判断 Agent 或正文。

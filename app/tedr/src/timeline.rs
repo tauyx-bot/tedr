@@ -286,14 +286,12 @@ impl Desk {
             if let Some(chat) = &mut self.chat {
                 chat.poll = None;
                 chat.active = false;
-                chat.data.stale = Some(
-                    if online {
-                        "当前会话不再提供记录"
-                    } else {
-                        "连接中断，显示上次记录"
-                    }
-                    .into(),
-                );
+                use tedr_protocol::timeline::HistoryIssue;
+                chat.data.stale = Some(if online {
+                    HistoryIssue::UnknownSession
+                } else {
+                    HistoryIssue::Offline
+                });
             }
             return;
         }

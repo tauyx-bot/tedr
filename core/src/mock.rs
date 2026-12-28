@@ -117,6 +117,14 @@ pub fn run() -> Result<()> {
                 if let Some(id) = p["sessionId"].as_str() {
                     native = id.to_owned();
                 }
+                if native == "anonymous-history" {
+                    for id in [Some("before"), None] {
+                        event(
+                            "session/update",
+                            json!({"sessionId":native,"update":{"sessionUpdate":"user_message_chunk","messageId":id,"content":{"type":"text","text":"untrusted"}}}),
+                        );
+                    }
+                }
                 if native == "long-replay" {
                     for i in 0..300 {
                         event(

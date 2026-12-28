@@ -409,7 +409,7 @@ impl Desk {
                     div()
                         .text_size(px(13.))
                         .text_color(rgb(self.p.muted))
-                        .child(note.clone()),
+                        .child(crate::diagnostic("agent-detail", note.clone())),
                 );
             }
         }
@@ -696,7 +696,10 @@ impl Desk {
             div()
                 .text_color(rgb(self.p.muted))
                 .text_size(px(13.))
-                .child(self.settings.message.clone()),
+                .child(crate::diagnostic(
+                    "settings-status",
+                    self.settings.message.clone(),
+                )),
         );
         div()
             .size_full()

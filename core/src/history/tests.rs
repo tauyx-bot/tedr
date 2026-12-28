@@ -710,7 +710,7 @@ async fn cursor_named_history_matches_acp_replay() -> Result<()> {
         assert!(turn[5].output_image());
         assert_eq!(turn[6].kind, "resource");
     }
-    let mut expected = replay.project()?;
+    let mut expected = replay.project().expect("identified replay");
     assert_eq!(expected.len(), rows.len());
     assert_eq!(expected[21].text, "same");
     assert_eq!(rows, expected);

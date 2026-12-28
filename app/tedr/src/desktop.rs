@@ -1,6 +1,5 @@
 use super::*;
 use crate::sidebar::{Edit, Menu};
-use gpui_component::alert::Alert;
 use gpui_component::menu::ContextMenuExt;
 
 fn risk_confirmed(answer: Option<usize>) -> bool {
@@ -329,7 +328,7 @@ impl Render for Desk {
                     .right_6()
                     .top_2()
                     .text_color(rgb(p.warning))
-                    .child(Alert::warning("connection-warning", warning)),
+                    .child(crate::diagnostic("connection-warning", warning)),
             );
         }
         let mut root = div()

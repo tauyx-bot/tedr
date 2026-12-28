@@ -46,7 +46,7 @@ impl fmt::Display for AgentError {
         f.write_str(match self {
             Self::Occupied => "此会话正在其他客户端中使用",
             Self::Closing => "Agent 正在关闭此会话，请稍后重试",
-            Self::Login => "请先登录 Agent，再重新检查",
+            Self::Login => "请先登录 Agent",
             Self::Disconnected => "Agent 连接已断开",
             Self::Timeout => "Agent 请求超时",
             // The desktop recognises this word (protocol/src/control.rs).

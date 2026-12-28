@@ -192,8 +192,7 @@ impl Desk {
             .pb_1()
             .text_size(px(12.))
             .text_color(rgb(self.p.muted))
-            .truncate()
-            .child(text.to_owned());
+            .child(crate::diagnostic("action-diagnostic", text.to_owned()));
         Some(self.composer_node(line, "action-status", "status", text, false))
     }
     pub(crate) fn composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -258,41 +257,12 @@ impl Desk {
             } else {
                 &s.write_reason
             };
-            let mut mask = self
+            let mask = self
                 .tracked(div(), "writer-mask", "status", label, false)
                 .w_full()
-                .h(px(124.))
-                .rounded(px(20.))
-                .bg(rgb(p.hover))
-                .border_1()
-                .border_color(rgb(p.border))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .occlude()
-                .child(label.to_owned());
-            if online(&self.state, &key.0) {
-                let retry = Button::new("writer-retry")
-                    .outline()
-                    .compact()
-                    .label("重新检查")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        let rx = submit(&key.0, Some(&key.1), Action::Check);
-                        cx.spawn(async move |_, cx| {
-                            let _ = receive(rx, cx).await;
-                        })
-                        .detach();
-                    }));
-                mask = mask.child(self.composer_node(
-                    retry,
-                    "writer-retry",
-                    "button",
-                    "重新检查",
-                    false,
-                ));
-            }
+                .px_3()
+                .py_2()
+                .child(crate::diagnostic("write-reason", label.to_owned()));
             return root.child(mask);
         }
         let Some(input) = &self.input else {

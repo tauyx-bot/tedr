@@ -124,6 +124,7 @@ pub struct Live {
     recent: VecDeque<String>,
     stream: stream::Stream,
     seen: Option<[u64; 4]>,
+    replay_issue: Option<HistoryIssue>,
     ask: Option<Interaction>,
     waiting: VecDeque<Interaction>,
     stop: Arc<Notify>,
@@ -142,6 +143,7 @@ impl Live {
             recent: VecDeque::new(),
             stream: Default::default(),
             seen: None,
+            replay_issue: None,
             ask: None,
             waiting: VecDeque::new(),
             stop: Default::default(),
@@ -350,17 +352,15 @@ impl Live {
             tokio::time::timeout(Duration::from_secs(timeout), Agent::start(&kind, &cwd)).await?
         };
         let (started, history) = tokio::join!(init, Self::refresh(core, id));
-        if let Err(e) = history {
-            eprintln!("读取 {id} 的原生记录失败: {e}");
-        }
         let result = tokio::time::timeout(Duration::from_secs(timeout), async {
+            history?;
             let (mut a, events) = started?;
             a.open(&cwd, Some(&native)).await?;
-            let entries = a.restored_entries()?;
+            let entries = a.restored_entries();
             Ok::<_, anyhow::Error>((a, events, entries))
         })
         .await
-        .map_err(|_| anyhow!("会话连接超时，请重新检查"))
+        .map_err(|_| anyhow!("会话连接超时"))
         .and_then(|x| x);
         // Use refresh's lock order. A connection timeout must not detach an SQLite write.
         let _importing = slot.importing.lock().await;
@@ -371,7 +371,10 @@ impl Live {
         );
         match result {
             Ok((a, events, entries)) => {
-                if !entries.is_empty() {
+                s.replay_issue = entries.as_ref().err().copied();
+                if let Ok(entries) = entries
+                    && !entries.is_empty()
+                {
                     use crate::storage::ReplayResult;
                     match core.db.catch_up(id, entries).await {
                         Ok(result) => {
@@ -379,7 +382,7 @@ impl Live {
                                 core.publish(json!({"type":"reload","sessionId":id}));
                             }
                             if matches!(result, ReplayResult::Unmatched | ReplayResult::Partial) {
-                                s.history_unmatched(core);
+                                s.replay_issue = Some(HistoryIssue::HistoryUnmatched);
                             }
                         }
                         Err(e) => {
@@ -393,9 +396,12 @@ impl Live {
                 s.agent = Some(a);
                 s.row.view.write_state = WriteState::Writable;
                 s.row.view.status = SessionStatus::Idle;
+                if let Err(e) = s.save(core).await {
+                    s.fail(core, &e).await;
+                    return Err(e);
+                }
                 s.listen(core, &slot, events);
                 s.publish(core);
-                s.save(core).await?;
                 core.probe(
                     &kind,
                     &cwd.to_string_lossy(),

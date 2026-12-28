@@ -762,7 +762,10 @@ fn transient_stale_preserves_content_until_same_id_recovers() {
         entries: vec![],
         reason: Some(tedr_protocol::timeline::HistoryIssue::Offline),
     });
-    assert_eq!(data.stale.as_deref(), Some("机器离线"));
+    assert_eq!(
+        data.stale,
+        Some(tedr_protocol::timeline::HistoryIssue::Offline)
+    );
     assert_eq!(data.rows[0].body.as_ref(), "first");
     data.apply(batch("second"));
     assert!(data.stale.is_none());

@@ -73,7 +73,7 @@ pub(super) struct Transcript {
     manual_closed: HashSet<String>,
     pub feed: Viewport,
     pub rows: Vec<Row>,
-    pub stale: Option<String>,
+    pub stale: Option<tedr_protocol::timeline::HistoryIssue>,
     pub loaded: bool,
     pub has_more: bool,
     /// An update did not continue what is shown; the session has to be read again.
@@ -352,22 +352,11 @@ impl Transcript {
             // The first authoritative window replaces the local user entry in this list.
             batch.reset = true;
         }
-        self.stale = batch.stale.then(|| {
-            use tedr_protocol::timeline::HistoryIssue::*;
-            match batch.reason {
-                Some(AuthRequired) => "Agent 需要登录，请完成身份验证",
-                Some(NoAgentSession) => "无法确认 Agent 会话 ID，未读取其他会话的记录",
-                Some(RecordNotFound) => "未找到原始聊天记录",
-                Some(MachineChanged | AssociationChanged) => "会话关联已变化",
-                Some(UnknownSession) => "当前会话不可用",
-                Some(Offline) => "机器离线",
-                Some(RecordReplaced) => "记录文件已更换",
-                Some(HistoryRefreshFailed) => "历史记录读取失败",
-                Some(HistoryUnmatched) => "无法确认部分历史消息的归属，已保留本地记录",
-                _ => "暂时无法读取聊天记录",
-            }
-            .to_owned()
-        });
+        self.stale = batch.stale.then_some(
+            batch
+                .reason
+                .unwrap_or(tedr_protocol::timeline::HistoryIssue::Unknown),
+        );
         if batch.stale && batch.entries.is_empty() {
             return;
         }

@@ -673,7 +673,9 @@ impl Agent {
         self.read_config(&v);
         Ok(())
     }
-    pub(crate) fn restored_entries(&mut self) -> Result<Vec<tedr_protocol::timeline::Entry>> {
+    pub(crate) fn restored_entries(
+        &mut self,
+    ) -> Result<Vec<tedr_protocol::timeline::Entry>, tedr_protocol::timeline::HistoryIssue> {
         let replay = self.pipe.take_replay();
         if self.configs.is_none()
             && let Some(options) = replay.config()

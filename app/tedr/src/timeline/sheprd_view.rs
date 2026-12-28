@@ -107,19 +107,28 @@ impl Desk {
             && !c.loading_history
             && c.live.is_none()
             && c.data.has_more
-            && c.data.stale.is_none()
             && !c.data.feed.following()
             && c.data.feed.list.logical_scroll_top().item_ix < 12
         {
             c.loading_history = super::Timeline::history(c.subscription);
         }
         let chat = self.chat.as_ref()?;
-        let banner = chat.data.stale.as_ref().map(|reason| {
-            let text: SharedString = if chat.data.rows.is_empty() {
-                reason.clone().into()
-            } else {
-                format!("{reason}，当前显示缓存内容").into()
-            };
+        let banner = chat.data.stale.map(|reason| {
+            use tedr_protocol::timeline::HistoryIssue::*;
+            let text: SharedString = match reason {
+                AuthRequired => "Agent 需要登录，请完成身份验证",
+                NoAgentSession => "无法确认 Agent 会话 ID，未读取其他会话的记录",
+                RecordNotFound => "未找到原始聊天记录",
+                MachineChanged | AssociationChanged => "会话关联已变化",
+                UnknownSession => "当前会话不可用",
+                Offline => "机器离线",
+                RecordReplaced => "记录文件已更换",
+                HistoryRefreshFailed => "历史记录读取失败",
+                HistoryUnmatched => "部分历史无法确认归属",
+                ReplayLimit => "历史重放超过上限，部分历史未能同步",
+                _ => "暂时无法读取聊天记录",
+            }
+            .into();
             let mut banner = div()
                 .flex()
                 .items_center()
@@ -129,7 +138,7 @@ impl Desk {
                 .text_color(rgb(self.p.warning))
                 .child(
                     self.tagged(
-                        div().child(text.clone()),
+                        div().child(crate::diagnostic("history-issue", text.clone())),
                         "timeline-stale".into(),
                         "status",
                         text,
@@ -137,7 +146,7 @@ impl Desk {
                     )
                     .min_w_0(),
                 );
-            if chat.active {
+            if chat.active && reason == RecordNotFound {
                 let retry = Button::new("timeline-retry")
                     .compact()
                     .label("重试")
@@ -278,10 +287,7 @@ impl Desk {
         let mut visible = row.body.clone();
         let disclosure = row.disclosure();
         if k == "error" && disclosure && row.first {
-            body = body.child(gpui_component::alert::Alert::error(
-                ("failure", id),
-                row.title.clone(),
-            ));
+            body = body.child(crate::diagnostic(("failure", id), row.title.clone()));
         }
         if matches!(k, "process" | "tools") || (disclosure && row.first) {
             body = body.child(self.disclosure(row, cx));
@@ -340,10 +346,7 @@ impl Desk {
             };
             match k {
                 "error" if !disclosure => {
-                    body = body.child(gpui_component::alert::Alert::error(
-                        ("failure", id),
-                        row.body.clone(),
-                    ))
+                    body = body.child(crate::diagnostic(("failure", id), row.body.clone()))
                 }
                 "resource" => {
                     for block in blocks {

@@ -6,6 +6,15 @@
 #[cfg(feature = "automation")]
 mod automation;
 mod controls;
+
+fn diagnostic(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<gpui::SharedString>,
+) -> gpui_component::label::Label {
+    gpui_component::label::Label::new(text.into())
+        .id(id)
+        .selectable(true)
+}
 mod desk;
 mod desktop;
 mod drafts;

@@ -370,6 +370,7 @@ pub enum HistoryIssue {
     RecordReplaced,
     HistoryRefreshFailed,
     HistoryUnmatched,
+    ReplayLimit,
     #[serde(other)]
     Unknown,
 }

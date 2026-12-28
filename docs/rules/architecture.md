@@ -1,5 +1,7 @@
 # 架构与精简
 
+会话恢复以原生身份和写入能力确认为准。Provider 独立返回可选重放结果，Sessions 不因历史读取或重放失败销毁连接；存储写入失败仍须阻止不安全提交。桌面按 HistoryIssue 展示同步状态，不据此推断 WriteState。
+
 ## 运行边界
 
 `tedr.exe` 通过本机 IPC 连接同目录 `tedr-core`，自动发现或启动它。Windows 协调器管理机器、项目和界面数据，目标机 Runtime 处理本机 Agent、历史、配置、目录和附件。桌面不直连 Herdr Core，不依赖 Herdr 服务、Node 或 Python（外部 Agent 自身除外）。
