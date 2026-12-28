@@ -282,7 +282,7 @@ fn execute(
                 w.dispatch_keystroke(key, cx);
             }
         }
-        "click" | "right-click" | "double-click" | "hover" | "drag" | "scroll" => {
+        "click" | "right-click" | "double-click" | "hover" | "drag" | "scroll" | "scroll-lines" => {
             let button = if cmd == "right-click" {
                 MouseButton::Right
             } else {
@@ -290,8 +290,8 @@ fn execute(
             };
             let modifiers = Modifiers::default();
             let (from, to) = match (cmd, a.len()) {
-                ("drag", 2) | ("scroll", 2 | 3) => a.split_at(1),
-                ("scroll" | "drag", _) => return Err("invalid gesture"),
+                ("drag", 2) | ("scroll" | "scroll-lines", 2 | 3) => a.split_at(1),
+                ("scroll" | "scroll-lines" | "drag", _) => return Err("invalid gesture"),
                 _ => (a, &[][..]),
             };
             let position0 = position(&nodes, from)?;
@@ -308,7 +308,7 @@ fn execute(
                 })
             };
             w.dispatch_event(motion(position0, None), cx);
-            if cmd == "scroll" {
+            if matches!(cmd, "scroll" | "scroll-lines") {
                 let (dx, dy) = match to {
                     [y] => (0., number(y)?),
                     [x, y] => (number(x)?, number(y)?),
@@ -318,7 +318,11 @@ fn execute(
                     ScrollEvent {
                         position: position0,
                         modifiers,
-                        delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                        delta: if cmd == "scroll-lines" {
+                            ScrollDelta::Lines(point(dx, dy))
+                        } else {
+                            ScrollDelta::Pixels(point(px(dx), px(dy)))
+                        },
                         touch_phase: TouchPhase::Moved,
                         source: ScrollSource::Pointer,
                     }
@@ -428,6 +432,9 @@ pub async fn run(handle: AnyWindowHandle, cx: &mut AsyncApp) {
         let mut result = match args {
             Ok(args) => handle
                 .update(cx, |v, w, cx| {
+                    if cmd == "reading" {
+                        return execute(v, w, cx, cmd, &args, frame);
+                    }
                     let draw = std::time::Instant::now();
                     w.refresh();
                     w.draw(cx).clear(cx);
@@ -443,7 +450,7 @@ pub async fn run(handle: AnyWindowHandle, cx: &mut AsyncApp) {
                 .unwrap_or(Err("window closed")),
             Err(_) => Err("expected string args"),
         };
-        if result.is_ok() && !matches!(cmd, "tree" | "metrics" | "screenshot") {
+        if result.is_ok() && !matches!(cmd, "tree" | "metrics" | "screenshot" | "reading") {
             if handle
                 .update(cx, |_, w, cx| {
                     w.refresh();

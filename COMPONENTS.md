@@ -1,5 +1,7 @@
 # tedr 组件来源表
 
+模型强度沿用 gpui-component 的 SliderState，直接复用其底层 gpui-base 1.1.0 Slider、SliderTrack、SliderIndicator、SliderThumb，以支持无填充刻度和未选态。与组件库同步维护版本，手势由库处理。
+
 回答引用复用现有 gpui-component Popover、ListItem 与多行草稿输入框，正文和复制共用 `Transcript::answer`；[引用格式来源](core/UPSTREAM.md)。
 
 排队消息的同轮追加复用队列 Toolbar、Button 与 gpui-kit-assets Send 图标，按 Core 的 `steer` 能力显示。

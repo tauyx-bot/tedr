@@ -3,7 +3,6 @@ use super::model::Row;
 use chat_list::EntryId;
 use gpui::{prelude::*, *};
 use std::{cell::Cell, ops::Range, rc::Rc, time::Instant};
-pub const STICK_THRESHOLD_PX: f32 = 70.0;
 pub const SPRING_DAMPING: f32 = 0.7;
 pub const SPRING_STIFFNESS: f32 = 0.05;
 pub const SPRING_MASS: f32 = 1.25;
@@ -158,7 +157,6 @@ struct Motion {
     pending_up: f32,
     spring: StickSpring,
     last: Option<Instant>,
-    distance: f32,
     waiting: bool,
 }
 pub(super) struct Viewport {
@@ -301,15 +299,11 @@ impl Viewport {
                     if own.take().is_some() {
                         runway.set(0.);
                     }
-                    pinned.set(
-                        distance <= 0.5
-                            || (distance <= STICK_THRESHOLD_PX && distance < m.distance),
-                    );
+                    pinned.set(distance <= 0.5);
                     m.spring.reset();
                     m.last = None;
                     window.request_animation_frame();
                 }
-                m.distance = distance;
                 if m.pending_up > 0. && target > 0. && !held {
                     pinned.set(false);
                     list.scroll_by(px(distance - m.pending_up));

@@ -7,6 +7,7 @@ impl Desk {
         label: String,
         icon: Option<Glyph>,
         menu: Menu,
+        max_width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let selected = self.controls.menu == Some(menu);
@@ -22,15 +23,17 @@ impl Desk {
             .h(px(tedr_theme::CHIP))
             .child(
                 div()
-                    .max_w(px(if id == "model-trigger" { 220. } else { 96. }))
+                    .max_w(px(max_width))
                     .text_size(px(tedr_theme::SECONDARY))
                     .text_color(rgb(self.p.text))
                     .truncate()
                     .child(label.clone()),
             )
             .dropdown_caret(id != "model-trigger");
-        if id == "model-trigger" && !self.levels().is_empty() {
-            let effort = self.selected_effort().unwrap_or("Reasoning");
+        if id == "model-trigger"
+            && !self.levels().is_empty()
+            && let Some(effort) = self.selected_effort()
+        {
             let text = div()
                 .text_color(rgb(self.p.muted))
                 .text_size(px(tedr_theme::SECONDARY))
@@ -106,7 +109,8 @@ impl Desk {
         self.composer_node(item, id, "button", label, false)
             .flex_none()
     }
-    pub(super) fn toolbar(&self, key: &DraftKey, cx: &mut Context<Self>) -> (Div, Div) {
+    pub(super) fn toolbar(&self, key: &DraftKey, width: f32, cx: &mut Context<Self>) -> (Div, Div) {
+        let model_width = (width - 310.).clamp(62., 220.);
         let home = self.is_home();
         let busy = self.controls.busy(key);
         let capable = |cap: &str| {
@@ -189,6 +193,7 @@ impl Desk {
                 self.controls.agent.label().into(),
                 Some(Glyph::Terminal),
                 Menu::Agent,
+                96.,
                 cx,
             ));
         } else if let Some(s) = &self.state.current {
@@ -228,7 +233,7 @@ impl Desk {
                 send = send.child(
                     div()
                         .px_2()
-                        .max_w(px(155.))
+                        .max_w(px(model_width.min(155.)))
                         .truncate()
                         .text_color(rgb(self.p.muted))
                         .child(self.model_label(model)),
@@ -266,6 +271,7 @@ impl Desk {
                     self.model_label(label),
                     None,
                     Menu::Model,
+                    model_width,
                     cx,
                 ));
             send = send.child(group);

@@ -850,6 +850,33 @@ fn reading_and_questions() -> Result<()> {
 }
 #[test]
 #[ignore = "hidden GPUI"]
+fn reverse_wheel_keeps_reading_position() -> Result<()> {
+    run(|w, _| {
+        w.click("session:local:local:codex:paged")?;
+        w.wait(|t| node(t, "assistant:row-300").is_some())?;
+        for (delta, expected) in [(36, 36), (-8, 28), (16, 44), (-100, 0), (1, 1)] {
+            w.call("scroll", &["timeline", &delta.to_string()])?;
+            for delay in [0, 240] {
+                pause(delay);
+                let state = w.call("reading", &[])?;
+                ensure!(
+                    state["follow"] == (expected == 0)
+                        && (state["gap"].as_f64().unwrap() - expected as f64).abs() <= 0.5,
+                    "wheel {delta}: {state}"
+                );
+            }
+        }
+        w.call("scroll-lines", &["timeline", "1"])?;
+        let state = w.call("reading", &[])?;
+        ensure!(
+            state["follow"] == false && state["gap"].as_f64().unwrap() > 1.,
+            "line scroll: {state}"
+        );
+        Ok(())
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
 fn first_wheel_after_folded_page() -> Result<()> {
     run(|w, root| {
         let mut tail = vec![row(301, "user", "最后的问题")];

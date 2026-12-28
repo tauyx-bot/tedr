@@ -50,6 +50,7 @@ pub(super) struct Controls {
     agent: Agent,
     plan: bool,
     model_cursor: usize,
+    effort_cursor: Option<usize>,
     selections: HashMap<(DraftKey, String), selection::Target>,
     effort_view: Option<(String, Vec<String>, Option<String>)>,
     effort_slider: Option<Entity<gpui_component::slider::SliderState>>,

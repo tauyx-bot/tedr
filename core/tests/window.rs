@@ -440,14 +440,33 @@ fn hidden_gpui() -> Result<()> {
         w.wait(|t| node(t, effort).is_some())?;
         w.shot(&format!("effort-{agent}"))?;
         if agent == "pi" {
-            for (width, height) in [(1050, 690), (2560, 1334), (1920, 1182)] {
+            for (width, height) in [(1050, 690), (1800, 1170), (2560, 1334), (1920, 1182)] {
                 w.call("restore-size", &[&width.to_string(), &height.to_string()])?;
                 w.wait(|t| {
                     (t["width"].as_f64().unwrap() * 1.5 - width as f64).abs() < 1.
                         && node(t, "choose-model").is_some_and(|n| n["clipped"] == false)
                 })?;
                 w.shot(&format!("panel-{width}"))?;
+                let t = w.call("tree", &[])?;
+                let project = node(&t, "composer-project").unwrap();
+                ensure!(
+                    project["width"].as_f64().unwrap() >= 60.,
+                    "project squeezed: {}",
+                    project["width"]
+                );
+                let trigger = node(&t, "model-trigger").unwrap();
+                ensure!(
+                    node(&t, "choose-model").unwrap()["y"].as_f64() > trigger["y"].as_f64(),
+                    "home panel over editor"
+                );
             }
+            w.call("key", &["Left"])?;
+            ensure!(
+                node(&w.call("tree", &[])?, "effort:0").is_some_and(|n| n["selected"] == true),
+                "unknown left must start at first level"
+            );
+            w.call("key", &["Right"])?;
+            w.wait(|t| node(t, "effort:1").is_some_and(|n| n["selected"] == true))?;
         }
         if agent == "codex" {
             w.call("key", &["Right"])?;
@@ -481,6 +500,7 @@ fn hidden_gpui() -> Result<()> {
             })?;
             w.call("key", &["Escape"])?;
         }
+        w.call("type", &["composer", "x"])?;
         let start = Instant::now();
         w.call("click", &["model-trigger"])?;
         w.wait(|t| node(t, "choose-model").is_some())?;
@@ -491,6 +511,8 @@ fn hidden_gpui() -> Result<()> {
         w.wait(|t| node(t, "choose-model").is_some())?;
         w.call("key", &["Escape"])?;
         w.wait(|t| node(t, "composer").is_some_and(|n| n["focused"] == true))?;
+        w.call("key", &["Backspace"])?;
+        w.wait(|t| node(t, "composer").is_some_and(|n| n["text"] == ""))?;
         w.call("type", &["composer", &format!("{agent} 中文测试")])?;
         w.call("key", &["Enter"])?;
         w.wait(|t| {

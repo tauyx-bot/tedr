@@ -1,12 +1,13 @@
 use super::*;
 use gpui::prelude::FluentBuilder;
+use gpui_base::{Slider, SliderIndicator, SliderThumb, SliderTrack};
 use gpui_component::{
     IndexPath,
     input::{Input, InputEvent, InputState},
     list::ListItem,
     popover::Popover,
     searchable_list::{SearchableListDelegate, SearchableVec},
-    slider::{Slider, SliderEvent, SliderState},
+    slider::{SliderEvent, SliderState},
 };
 
 #[derive(Clone, PartialEq)]
@@ -237,9 +238,7 @@ impl Desk {
         };
         let open = matches_menu(self.controls.menu);
         let mut pop = Popover::new(id)
-            .anchor(if self.controls.menu == Some(Menu::Effort) {
-                Anchor::BottomRight
-            } else if menu == Menu::Tools {
+            .anchor(if menu == Menu::Tools {
                 if self.is_home() {
                     Anchor::TopLeft
                 } else {
@@ -279,11 +278,10 @@ impl Desk {
         self.controls.menu = Some(menu);
         if menu == Menu::Effort {
             self.controls.effort_slider = None;
-            self.controls.model_cursor = self
+            self.controls.effort_cursor = self
                 .levels()
                 .iter()
-                .position(|v| Some(v.as_str()) == self.selected_effort())
-                .unwrap_or(usize::MAX);
+                .position(|v| Some(v.as_str()) == self.selected_effort());
             let levels = self.levels().to_vec();
             let model = self.selected_model().map(str::to_owned);
             self.controls.effort_view = Some((
@@ -294,11 +292,7 @@ impl Desk {
             let key = self.composer_key();
             let agent = self.provider().map(str::to_owned);
             if levels.len() > 1 {
-                let initial = if self.controls.model_cursor < levels.len() {
-                    self.controls.model_cursor
-                } else {
-                    0
-                };
+                let initial = self.controls.effort_cursor.unwrap_or_default();
                 let slider = cx.new(|_| {
                     SliderState::new()
                         .min(0.)
@@ -311,7 +305,7 @@ impl Desk {
                     w,
                     move |desk, source, event: &SliderEvent, w, cx| {
                         if desk.controls.menu != Some(Menu::Effort)
-                            || desk.controls.effort_slider.as_ref() != Some(&source)
+                            || desk.controls.effort_slider.as_ref() != Some(source)
                             || desk.composer_key() != key
                             || desk.selected_model() != model.as_deref()
                             || desk.provider() != agent.as_deref()
@@ -324,7 +318,7 @@ impl Desk {
                         let Some(level) = levels.get(index) else {
                             return;
                         };
-                        desk.controls.model_cursor = index;
+                        desk.controls.effort_cursor = Some(index);
                         if matches!(event, SliderEvent::Release(_)) {
                             desk.set_option("set_thinking", level.clone(), w, cx);
                         }
@@ -451,11 +445,11 @@ impl Desk {
             }
             Menu::Effort => {
                 let levels = self.levels();
-                let cursor = self.controls.model_cursor;
-                let label = levels
-                    .get(cursor)
+                let cursor = self.controls.effort_cursor;
+                let label = cursor
+                    .and_then(|i| levels.get(i))
                     .or_else(|| (levels.len() == 1).then(|| &levels[0]))
-                    .map_or("Reasoning", |v| effort_label(v));
+                    .map_or("未选择", |v| effort_label(v));
                 let model = self.model_label(self.selected_model().unwrap_or("选择模型"));
                 let link = div()
                     .id("choose-model")
@@ -467,23 +461,28 @@ impl Desk {
                     .text_color(rgb(p.muted))
                     .text_size(px(13.))
                     .hover(|s| s.text_color(rgb(p.text)))
-                    .child(div().max_w(px(218.)).truncate().child(model.clone()))
+                    .child(div().max_w(px(207.)).truncate().child(model.clone()))
+                    .tooltip({
+                        let name = model.clone();
+                        move |w, cx| {
+                            gpui_component::tooltip::Tooltip::new(name.clone()).build(w, cx)
+                        }
+                    })
                     .child(Icon::new(Glyph::ChevronRight).size(px(14.)))
                     .on_click(
                         cx.listener(|desk, _, w, cx| desk.open_controls_menu(Menu::Model, w, cx)),
                     );
                 panel = panel
-                    .w(px(256.))
-                    .p_2()
-                    .gap_2()
+                    .w(px(230.))
+                    .gap_0()
                     .when(!levels.is_empty(), |panel| {
                         panel.child(
                             div()
                                 .text_center()
                                 .truncate()
-                                .text_size(px(16.))
+                                .text_size(px(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0x2879ed))
+                                .text_color(rgb(0x0758ab))
                                 .child(label.to_owned()),
                         )
                     })
@@ -491,12 +490,60 @@ impl Desk {
                 if let Some(slider) = &self.controls.effort_slider
                     && levels.len() > 1
                 {
+                    let axis = Axis::Horizontal;
+                    let position = |i: usize| relative(i as f32 / (levels.len() - 1) as f32);
+                    let indicator = SliderIndicator::new(slider)
+                        .relative()
+                        .w_full()
+                        .h(px(24.))
+                        .children((0..levels.len()).map(|i| {
+                            div()
+                                .absolute()
+                                .left(position(i))
+                                .top(px(10.))
+                                .ml(px(-2.))
+                                .size(px(4.))
+                                .rounded_full()
+                                .bg(rgb(0xb5b7ba))
+                        }))
+                        .when_some(cursor, |bar, i| {
+                            bar.child(
+                                SliderThumb::new(slider)
+                                    .axis(axis)
+                                    .start(false)
+                                    .absolute()
+                                    .left(position(i))
+                                    .ml(px(-14.))
+                                    .top(px(-2.))
+                                    .size(px(28.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(rgb(0xdedfe1))
+                                    .bg(rgb(0xffffff))
+                                    .shadow_sm(),
+                            )
+                        });
                     let track = Slider::new(slider)
-                        .horizontal()
+                        .axis(axis)
                         .accessibility_label("思考强度")
-                        .bg(rgb(0x7293d8))
-                        .text_color(rgb(0xffffff));
-                    let rail = div().flex().items_center().h(px(26.)).w_full().child(track);
+                        .w_full()
+                        .child(
+                            SliderTrack::new(slider)
+                                .axis(axis)
+                                .w_full()
+                                .h(px(24.))
+                                .child(indicator),
+                        );
+                    let rail = div()
+                        .relative()
+                        .mt(px(10.))
+                        .mb(px(3.))
+                        .px(px(13.))
+                        .h(px(24.))
+                        .w_full()
+                        .rounded_full()
+                        .bg(rgb(0xe8e9ea))
+                        .child(track);
                     #[cfg(feature = "automation")]
                     let rail = if let Some(layout) = self.layout.clone() {
                         let stops = levels.to_vec();
@@ -513,7 +560,7 @@ impl Desk {
                                         &format!("effort:{i}"),
                                         "slider",
                                         level,
-                                        cursor == i,
+                                        cursor == Some(i),
                                         false,
                                         stop,
                                         w,
@@ -524,26 +571,7 @@ impl Desk {
                     } else {
                         rail
                     };
-                    panel = panel.child(div().px_2().child(rail)).child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .text_color(rgb(p.muted))
-                            .text_size(px(12.))
-                            .px_2()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .max_w(px(82.))
-                                    .child(effort_label(&levels[0]).to_owned()),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .max_w(px(82.))
-                                    .child(effort_label(&levels[levels.len() - 1]).to_owned()),
-                            ),
-                    );
+                    panel = panel.child(rail);
                 }
             }
             Menu::Tools => {
@@ -743,22 +771,20 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.controls.menu == Some(Menu::Effort) {
-            let i = self.controls.model_cursor;
+            let i = self.controls.effort_cursor;
             if self.levels().len() < 2 && e.keystroke.key != "escape" {
                 return false;
             }
             match e.keystroke.key.as_str() {
                 "up" | "left" => {
-                    self.controls.model_cursor = i
-                        .saturating_sub(1)
-                        .min(self.levels().len().saturating_sub(1))
+                    self.controls.effort_cursor = Some(i.unwrap_or_default().saturating_sub(1));
                 }
                 "down" | "right" => {
-                    self.controls.model_cursor =
-                        i.wrapping_add(1).min(self.levels().len().saturating_sub(1))
+                    self.controls.effort_cursor =
+                        Some(i.map_or(0, |v| (v + 1).min(self.levels().len() - 1)));
                 }
                 "enter" => {
-                    if let Some(value) = self.levels().get(i).cloned() {
+                    if let Some(value) = i.and_then(|index| self.levels().get(index)).cloned() {
                         self.set_option("set_thinking", value, w, cx);
                     }
                 }
@@ -772,9 +798,9 @@ impl Desk {
             }
             if let Some(slider) = self.controls.effort_slider.as_ref()
                 && self.controls.menu == Some(Menu::Effort)
+                && let Some(value) = self.controls.effort_cursor
             {
-                let value = self.controls.model_cursor as f32;
-                slider.update(cx, |state, cx| state.set_value(value, w, cx));
+                slider.update(cx, |state, cx| state.set_value(value as f32, w, cx));
             }
             cx.stop_propagation();
             w.prevent_default();

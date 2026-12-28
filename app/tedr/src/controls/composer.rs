@@ -301,7 +301,7 @@ impl Desk {
                 .children(self.notice(&key))
                 .child(questions);
         }
-        let (settings, send) = self.toolbar(&key, cx);
+        let (settings, send) = self.toolbar(&key, self.body_width(window), cx);
         let card = super::sheprd_composer::ComposerParts {
             chips: if self.engaging() && self.is_home() {
                 None
