@@ -14,7 +14,11 @@ impl Desk {
             .ghost()
             .compact()
             .selected(selected)
-            .tooltip(label.clone())
+            .tooltip(if id == "model-trigger" {
+                self.selected_model().unwrap_or(&label).to_owned()
+            } else {
+                label.clone()
+            })
             .h(px(tedr_theme::CHIP))
             .child(
                 div()
@@ -26,7 +30,7 @@ impl Desk {
             )
             .dropdown_caret(id != "model-trigger");
         if id == "model-trigger" && !self.levels().is_empty() {
-            let effort = self.selected_effort().unwrap_or("思考");
+            let effort = self.selected_effort().unwrap_or("Reasoning");
             let text = div()
                 .text_color(rgb(self.p.muted))
                 .text_size(px(tedr_theme::SECONDARY))
@@ -235,7 +239,7 @@ impl Desk {
                     div()
                         .px_2()
                         .text_color(rgb(self.p.muted))
-                        .child(effort.to_owned()),
+                        .child(menus::effort_label(effort).to_owned()),
                 );
             }
             if checking {

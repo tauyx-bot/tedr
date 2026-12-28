@@ -41,6 +41,35 @@ impl Record {
             init_us: None,
         }
     }
+    pub(crate) fn learn(&mut self, found: &Self, idle: bool) -> bool {
+        let mut changed = false;
+        if idle && found.view.updated_at > self.view.updated_at {
+            self.view.updated_at = found.view.updated_at;
+            self.view.title.clone_from(&found.view.title);
+            self.view.cwd.clone_from(&found.view.cwd);
+            changed = true;
+        }
+        if self.path.is_none() && found.path.is_some() {
+            self.path.clone_from(&found.path);
+            changed = true;
+        }
+        let settings = &mut self.view.settings;
+        let native = &found.view.settings;
+        if !settings.confirmed && native.model.is_some() {
+            if settings.model.is_none() {
+                settings.model.clone_from(&native.model);
+                changed = true;
+            }
+            if settings.model == native.model
+                && settings.thinking.is_none()
+                && native.thinking.is_some()
+            {
+                settings.thinking.clone_from(&native.thinking);
+                changed = true;
+            }
+        }
+        changed
+    }
     pub fn disconnected(&self) -> Self {
         let mut record = self.clone();
         let s = &mut record.view;

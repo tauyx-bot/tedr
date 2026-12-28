@@ -37,6 +37,7 @@ pub fn fresh(record: &V) -> V {
 struct Book {
     projects: Vec<tedr_protocol::drafts::Project>,
     sessions: HashMap<String, Record>,
+    archived: HashSet<String>,
     catalogs: HashMap<String, Cached>,
     live: HashMap<String, Arc<Slot>>,
     readers: HashMap<String, usize>,
@@ -120,13 +121,26 @@ impl Core {
             project_lock: Mutex::new(()),
             model_lock: Mutex::new(()),
         });
+        let archived = core.db.get("desktop", "archived").await?;
+        if !archived.is_null() {
+            core.state.write().unwrap().archived = serde_json::from_value(archived)?;
+        }
+        let root = home.clone();
+        let mut initial = Some(
+            tokio::task::spawn_blocking(move || history::codex_index(&root))
+                .await?
+                .unwrap_or_default(),
+        );
+        core.reconcile_archives(initial.as_deref().unwrap_or_default())
+            .await;
         let weak = Arc::downgrade(&core);
         tokio::spawn(async move {
             let mut seen = HashMap::new();
             loop {
                 let home = home.clone();
+                let codex = initial.take();
                 let found = tokio::task::spawn_blocking(move || {
-                    let rows = history::discover(&home, &mut seen);
+                    let rows = history::discover(&home, &mut seen, codex);
                     (rows, seen)
                 })
                 .await;
@@ -163,10 +177,36 @@ impl Core {
         }
         row["cli"] != true
     }
+    pub(crate) fn archived(&self, id: &str) -> bool {
+        self.state.read().unwrap().archived.contains(id)
+    }
+    async fn reconcile_archives(&self, rows: &[V]) -> bool {
+        let updated = {
+            let mut book = self.state.write().unwrap();
+            let mut changed = false;
+            for row in rows {
+                if let Some(hidden) = row["archived"].as_bool() {
+                    let id = key(text(&row["agent"]), text(&row["native"]));
+                    changed |= if hidden {
+                        book.archived.insert(id)
+                    } else {
+                        book.archived.remove(&id)
+                    };
+                }
+            }
+            if !changed {
+                return false;
+            }
+            json!(book.archived)
+        };
+        let _ = self.db.put("desktop", "archived", &updated).await;
+        true
+    }
     pub async fn index(&self, rows: Vec<V>) {
+        let visibility_changed = self.reconcile_archives(&rows).await;
         let mut changed = vec![];
         for record in rows {
-            if !Self::supported_history(&record) {
+            if record["archived"] == true || !Self::supported_history(&record) {
                 continue;
             }
             let mut row = Record::from_history(&record);
@@ -193,27 +233,31 @@ impl Core {
                 if b.live.contains_key(&id) {
                     continue;
                 }
-                if let Some(old) = b.sessions.get(&id) {
-                    if old.view.updated_at >= row.view.updated_at
-                        && (old.path.is_some() || row.path.is_none())
-                    {
+                if let Some(old) = b.sessions.get_mut(&id) {
+                    if !old.learn(&row, true) {
                         continue;
                     }
-                    row.view.settings = old.view.settings.clone();
-                    if row.path.is_none() {
-                        row.path = old.path.clone();
-                    }
+                    row = old.clone();
+                } else {
+                    b.sessions.insert(id.clone(), row.clone());
                 }
-                b.sessions.insert(id.clone(), row.clone());
             }
             let _ = self.db.put("sessions", &id, &json!(row)).await;
             changed.push(row);
         }
-        if !changed.is_empty() {
+        if visibility_changed {
+            self.publish(self.snapshot());
+        } else if !changed.is_empty() {
             self.publish(json!({"type":"patch","sessions":changed}));
         }
     }
     pub fn publish(&self, mut v: V) {
+        if v["type"] == "patch"
+            && let Some(rows) = v.get_mut("sessions").and_then(V::as_array_mut)
+        {
+            let book = self.state.read().unwrap();
+            rows.retain(|r| !book.archived.contains(text(&r["id"])));
+        }
         if v["type"] == "patch" && v.get("catalogs").is_some() {
             v["catalogs"] = self.snapshot()["catalogs"].take();
         }
@@ -221,7 +265,11 @@ impl Core {
     }
     pub fn snapshot(&self) -> V {
         let b = self.state.read().unwrap();
-        self.fleet.merge(json!({"type":"snapshot","machines":[{"id":"local","name":"本机","online":true}],"sessions":b.sessions.values().collect::<Vec<_>>(),"projects":b.projects,"catalogs":b.catalogs.values().map(|c|&c.view).collect::<Vec<_>>()}))
+        let visible = b
+            .sessions
+            .values()
+            .filter(|row| !b.archived.contains(&row.view.id));
+        self.fleet.merge(json!({"type":"snapshot","machines":[{"id":"local","name":"本机","online":true}],"sessions":visible.collect::<Vec<_>>(),"projects":b.projects,"catalogs":b.catalogs.values().map(|c|&c.view).collect::<Vec<_>>()}))
     }
     pub fn mark_reader(&self, id: &str, add: bool) {
         let mut b = self.state.write().unwrap();
@@ -478,6 +526,45 @@ impl Core {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+    #[tokio::test]
+    async fn native_effort_only_fills_matching_model() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let core = Core::start(dir.path().into(), dir.path().into()).await?;
+        let mut row =
+            json!({"agent":"codex","native":"one","updatedAt":1,"settings":{"model":"x"}});
+        core.index(vec![row.clone()]).await;
+        row["settings"] = json!({"model":"y","thinking":"high"});
+        core.index(vec![row.clone()]).await;
+        assert!(core.snapshot()["sessions"][0]["settings"]["thinking"].is_null());
+        row["settings"]["model"] = json!("x");
+        core.index(vec![row]).await;
+        assert_eq!(
+            core.snapshot()["sessions"][0]["settings"]["thinking"],
+            "high"
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn archive_is_reversible_without_changing_timestamp() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let core = Core::start(dir.path().into(), dir.path().into()).await?;
+        let mut row = json!({"agent":"codex","native":"test","updatedAt":1,"archived":false,"settings":{"model":"m","thinking":"high"}});
+        core.index(vec![row.clone()]).await;
+        let id = "local:codex:test";
+        let slot = core.slot(id)?;
+        row["archived"] = json!(true);
+        core.index(vec![row.clone()]).await;
+        core.index(vec![]).await;
+        assert_eq!(core.snapshot()["sessions"], json!([]));
+        assert!(Arc::ptr_eq(&slot, &core.slot(id)?));
+        row["archived"] = json!(false);
+        core.index(vec![row]).await;
+        assert_eq!(
+            core.snapshot()["sessions"][0]["settings"]["thinking"],
+            "high"
+        );
+        Ok(())
+    }
     #[tokio::test]
     async fn idle_reaping_releases_index_and_preserves_readers() -> Result<()> {
         let dir = tempfile::tempdir()?;

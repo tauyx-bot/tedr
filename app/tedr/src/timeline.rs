@@ -257,7 +257,11 @@ impl Desk {
         };
         let key = (s.machine_id.clone(), s.id.clone());
         let capable = s.capabilities.iter().any(|v| v == "timeline");
-        let mode = if !self.settings.loaded || !self.settings.options.enabled(&key.0, &s.agent) {
+        let mode = if !self.settings.loaded
+            || !self.settings.options.enabled(&key.0, &s.agent)
+            || (s.write_state == tedr_protocol::WriteState::Unavailable
+                && !self.state.sessions.iter().any(|row| row.id == s.id))
+        {
             tedr_protocol::WatchMode::ReadOnly
         } else {
             tedr_protocol::WatchMode::Interactive

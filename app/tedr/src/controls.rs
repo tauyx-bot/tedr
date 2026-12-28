@@ -18,6 +18,7 @@ mod launch;
 mod menus;
 mod questions;
 mod queue;
+mod selection;
 mod sheprd_composer;
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,8 @@ pub(super) struct Controls {
     agent: Agent,
     plan: bool,
     model_cursor: usize,
+    selections: HashMap<(DraftKey, String), selection::Target>,
+    effort_view: Option<(String, Vec<String>, Option<String>)>,
     effort_slider: Option<Entity<gpui_component::slider::SliderState>>,
     menu_ids: Vec<menus::ModelChoice>,
     model_scroll: ScrollHandle,
@@ -64,7 +67,7 @@ pub(super) struct Controls {
 }
 impl Controls {
     pub fn busy(&self, key: &DraftKey) -> bool {
-        self.pending.contains(key)
+        self.pending.contains(key) || self.selections.keys().any(|(k, _)| k == key)
     }
     fn notice(&mut self, key: &DraftKey, message: String) {
         if self.notices.len() >= 64 && !self.notices.contains_key(key) {

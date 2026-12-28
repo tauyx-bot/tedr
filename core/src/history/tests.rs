@@ -301,7 +301,7 @@ fn cursor_index_tracks_store_and_wal_not_just_metadata() -> Result<()> {
     }
     let mut seen = HashMap::new();
     let mut scan = || {
-        discover(root.path(), &mut seen)
+        discover(root.path(), &mut seen, None)
             .into_iter()
             .filter(|r| r["agent"] == "cursor")
             .collect::<Vec<_>>()

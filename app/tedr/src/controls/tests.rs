@@ -94,3 +94,9 @@ fn cursor_preference_is_restored_in_release() {
     c.sync_machine(Some("a"));
     assert!(c.agent == Agent::Cursor);
 }
+#[test]
+fn effort_names_follow_provider() {
+    assert_eq!(super::menus::effort_label("high"), "High");
+    assert_eq!(super::menus::effort_label("xhigh"), "XHigh");
+    assert_eq!(super::menus::effort_label("future-value"), "future-value");
+}

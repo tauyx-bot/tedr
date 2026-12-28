@@ -2,7 +2,9 @@
 use crate::providers::events::{command_text, tool_call, tool_input, tool_result, tool_status};
 use crate::providers::{items, text};
 use anyhow::Result;
+mod index;
 mod orca_codex;
+pub(crate) use index::codex_index;
 mod orca_lineage;
 mod pi_branch;
 use serde::{Deserialize, Serialize};
@@ -52,25 +54,12 @@ fn mtime(path: &Path) -> u64 {
 }
 
 /// Lists sessions. `seen` holds file times from the last pass, so unchanged files are not reopened.
-pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>) -> Vec<V> {
-    let mut out = vec![];
+pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>, initial: Option<Vec<V>>) -> Vec<V> {
+    let mut out = initial.unwrap_or_else(|| codex_index(home).unwrap_or_default());
     let mut fresh = |path: &Path| {
         let time = mtime(path);
         seen.insert(path.to_owned(), time) != Some(time)
     };
-    let codex = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"));
-    if let Ok(c) = rusqlite::Connection::open_with_flags(
-        codex.join("state_5.sqlite"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) && let Ok(mut q) = c.prepare("SELECT id,cwd,title,updated_at*1000,rollout_path FROM threads WHERE archived=0 ORDER BY updated_at DESC")
-        && let Ok(rows) = q.query_map([], |r| {
-            Ok(json!({"agent":"codex","native":r.get::<_,String>(0)?,"cwd":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,"updatedAt":r.get::<_,i64>(3)?,"path":r.get::<_,String>(4)?}))
-        })
-    {
-        out.extend(rows.flatten());
-    }
     // Joined part by part: Pi reports its own paths with the platform's separator.
     let pi = std::env::var_os("PI_CODING_AGENT_DIR")
         .map(PathBuf::from)

@@ -138,12 +138,17 @@ impl Core {
         cwd: &str,
         connected: Option<Arc<crate::process::Pipe>>,
     ) {
-        let current = self.catalog(agent);
-        if current.retry_at > now() || now().saturating_sub(current.verified) < TTL {
-            return;
-        }
-        if !self.state.write().unwrap().probes.insert(agent.into()) {
-            return;
+        {
+            let mut book = self.state.write().unwrap();
+            let time = now();
+            if book
+                .catalogs
+                .get(agent)
+                .is_some_and(|c| c.retry_at > time || time.saturating_sub(c.verified) < TTL)
+                || !book.probes.insert(agent.into())
+            {
+                return;
+            }
         }
         let this = self.clone();
         let agent = agent.to_owned();

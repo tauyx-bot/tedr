@@ -73,6 +73,7 @@ impl Window {
         ensure!(result["ok"] == true, "{cmd} {args:?}: {result}");
         Ok(result["data"].take())
     }
+    #[track_caller]
     fn wait(&mut self, mut pred: impl FnMut(&V) -> bool) -> Result<V> {
         let started = Instant::now();
         loop {
@@ -82,7 +83,8 @@ impl Window {
             }
             if started.elapsed() > Duration::from_secs(7) {
                 bail!(
-                    "condition timeout: {}",
+                    "condition timeout at {}: {}",
+                    std::panic::Location::caller(),
                     t["nodes"]
                         .as_array()
                         .unwrap()
@@ -105,6 +107,7 @@ impl Window {
             sleep(Duration::from_millis(35));
         }
     }
+    #[track_caller]
     fn click(&mut self, id: &str) -> Result<()> {
         self.wait(|t| node(t, id).is_some())?;
         self.call("click", &[id])?;
@@ -225,6 +228,8 @@ fn first_send_window() -> Result<(tempfile::TempDir, Owned, Window)> {
     w.click("new-session")?;
     w.click("model-trigger")?;
     w.click("model-option:0")?;
+    w.wait(|t| node(t, "choose-model").is_some())?;
+    w.call("key", &["Escape"])?;
     w.wait(|t| {
         node(t, "composer").is_some_and(|n| n["focused"] == true)
             && node(t, "model-trigger").is_some_and(|n| n["text"] == "Fixture Codex")
@@ -332,19 +337,28 @@ fn hidden_gpui() -> Result<()> {
                     .is_some_and(|n| n["text"].as_str().unwrap_or_default().contains("Very Long"))
             })?;
             w.shot("long-name")?;
-            w.click("model-trigger")?;
+            w.click("choose-model")?;
             w.call("type", &["model-input", "fixture"])?;
             w.call("key", &["Enter"])?;
             w.wait(|t| {
-                node(t, "composer").is_some_and(|n| n["focused"] == true)
+                node(t, "choose-model").is_some()
                     && node(t, "model-trigger").is_some_and(|n| n["text"] == "Fixture Codex")
             })?;
         } else {
             w.click("model-option:0")?;
         }
-        w.click("model-trigger")?;
         w.wait(|t| node(t, effort).is_some())?;
         w.shot(&format!("effort-{agent}"))?;
+        if agent == "pi" {
+            for (width, height) in [(1050, 690), (2560, 1334), (1920, 1182)] {
+                w.call("restore-size", &[&width.to_string(), &height.to_string()])?;
+                w.wait(|t| {
+                    (t["width"].as_f64().unwrap() * 1.5 - width as f64).abs() < 1.
+                        && node(t, "choose-model").is_some_and(|n| n["clipped"] == false)
+                })?;
+                w.shot(&format!("panel-{width}"))?;
+            }
+        }
         if agent == "codex" {
             w.call("key", &["Right"])?;
             w.call("key", &["Right"])?;
@@ -353,7 +367,11 @@ fn hidden_gpui() -> Result<()> {
         } else {
             w.click(effort)?;
         }
-        w.wait(|t| node(t, "effort-trigger").is_some_and(|n| n["text"] == "high"))?;
+        w.wait(|t| {
+            node(t, effort).is_some()
+                && node(t, "effort-trigger").is_some_and(|n| n["text"] == "high")
+        })?;
+        w.call("key", &["Escape"])?;
         if agent == "pi" {
             w.click("model-trigger")?;
             w.wait(|t| node(t, "effort:4").is_some())?;
@@ -368,14 +386,21 @@ fn hidden_gpui() -> Result<()> {
             w.wait(|t| node(t, "effort:4").is_some())?;
             w.call("drag", &["effort:4", "effort:2"])?;
             w.wait(|t| {
-                node(t, "effort:2").is_none()
+                node(t, "effort:2").is_some()
                     && node(t, "effort-trigger").is_some_and(|n| n["text"] == "low")
             })?;
+            w.call("key", &["Escape"])?;
         }
-        w.click("model-trigger")?;
+        let start = Instant::now();
+        w.call("click", &["model-trigger"])?;
+        w.wait(|t| node(t, "choose-model").is_some())?;
+        eprintln!("{agent} cached panel visible: {:?}", start.elapsed());
         w.click("choose-model")?;
         w.wait(|t| node(t, "model-input").is_some())?;
         w.call("key", &["Escape"])?;
+        w.wait(|t| node(t, "choose-model").is_some())?;
+        w.call("key", &["Escape"])?;
+        w.wait(|t| node(t, "composer").is_some_and(|n| n["focused"] == true))?;
         w.call("type", &["composer", &format!("{agent} 中文测试")])?;
         w.call("key", &["Enter"])?;
         w.wait(|t| {
@@ -421,6 +446,9 @@ fn hidden_gpui() -> Result<()> {
     w.click("model-trigger")?;
     w.click("model-option:0")?;
     w.wait(|t| node(t, "model-trigger").is_some_and(|n| n["text"] == "Fixture Cursor"))?;
+    w.wait(|t| node(t, "choose-model").is_some() && node(t, "effort:0").is_none())?;
+    w.click("composer")?;
+    w.wait(|t| node(t, "choose-model").is_none())?;
     w.call("type", &["composer", "Cursor 新聊天"])?;
     w.call("hover", &["agent-trigger"])?;
     sleep(Duration::from_millis(200));

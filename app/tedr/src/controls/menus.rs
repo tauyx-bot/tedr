@@ -38,13 +38,14 @@ pub(super) enum Menu {
 
 pub(super) fn effort_label(value: &str) -> &str {
     match value {
-        "none" | "off" => "关闭",
-        "minimal" => "极轻",
-        "low" => "轻度",
-        "medium" => "中度",
-        "high" => "高度",
-        "xhigh" => "超高",
-        "max" => "最大",
+        "none" => "None",
+        "off" => "Off",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "XHigh",
+        "max" => "Max",
         _ => value,
     }
 }
@@ -72,6 +73,9 @@ impl Desk {
             .find(|c| c.machine == machine && c.agent == provider)
     }
     pub(super) fn selected_model(&self) -> Option<&str> {
+        if let Some(target) = self.selecting() {
+            return Some(&target.model);
+        }
         if let Some(s) = &self.state.current {
             s.settings.model.as_deref()
         } else {
@@ -79,6 +83,9 @@ impl Desk {
         }
     }
     pub(super) fn selected_effort(&self) -> Option<&str> {
+        if let Some(target) = self.selecting() {
+            return target.thinking.as_deref();
+        }
         if let Some(s) = &self.state.current {
             s.settings.thinking.as_deref()
         } else {
@@ -86,7 +93,10 @@ impl Desk {
         }
     }
     pub(super) fn levels(&self) -> &[String] {
-        if let Some(s) = &self.state.current {
+        if let Some(s) = &self.state.current
+            && self.selected_model() == s.settings.model.as_deref()
+            && (!s.settings.reasoning.is_empty() || (s.agent == "cursor" && s.settings.confirmed))
+        {
             return &s.settings.reasoning;
         }
         self.catalog()
@@ -102,12 +112,7 @@ impl Desk {
             .and_then(|c| c.models.iter().find(|m| m.id == id))
             .map_or_else(|| id.into(), |m| m.name.clone())
     }
-    fn models_request(
-        &mut self,
-        model: Option<String>,
-        thinking: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    fn request_catalog(&mut self, cx: &mut Context<Self>) {
         let Some(machine) = self.state.machine.clone() else {
             return;
         };
@@ -117,10 +122,6 @@ impl Desk {
         let Some(key) = self.composer_key() else {
             return;
         };
-        let picking = model.is_some();
-        if picking {
-            self.controls.pending.insert(key.clone());
-        }
         let cwd = self
             .state
             .current
@@ -132,17 +133,14 @@ impl Desk {
             None,
             Action::Models {
                 provider,
-                model,
-                thinking,
+                model: None,
+                thinking: None,
                 cwd,
             },
         );
         cx.spawn(async move |this, cx| {
             let result = receive(rx, cx).await;
             let _ = this.update(cx, |desk, cx| {
-                if picking {
-                    desk.controls.pending.remove(&key);
-                }
                 if let Reply::Failed(error) = result {
                     desk.controls.notice(&key, error);
                 }
@@ -152,7 +150,17 @@ impl Desk {
         .detach();
     }
     pub(crate) fn sync_model_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.controls.menu != Some(Menu::Effort) {
+        if self.controls.menu == Some(Menu::Effort) {
+            let view = self.controls.effort_view.as_ref();
+            if view.is_none_or(|(model, levels, level)| {
+                model != self.selected_model().unwrap_or_default()
+                    || levels != self.levels()
+                    || level.as_deref() != self.selected_effort()
+            }) {
+                self.open_controls_menu(Menu::Effort, w, cx);
+            }
+        } else {
+            self.controls.effort_view = None;
             self.controls.effort_slider = None;
         }
         if self.controls.menu != Some(Menu::Model) {
@@ -192,7 +200,16 @@ impl Desk {
     ) {
         self.controls.menu = None;
         self.controls.model_input = None;
-        if let Some(key) = current(&self.state) {
+        if op == "set_model" || op == "set_thinking" {
+            if op == "set_model" {
+                if self.selected_model() != Some(&value) {
+                    self.select_config(value, None, cx);
+                }
+            } else if let Some(model) = self.selected_model().map(str::to_owned) {
+                self.select_config(model, Some(value), cx);
+            }
+            self.open_controls_menu(Menu::Effort, w, cx);
+        } else if let Some(key) = current(&self.state) {
             self.start_action(
                 key,
                 Action::Setting {
@@ -202,10 +219,6 @@ impl Desk {
                 false,
                 cx,
             );
-        } else if op == "set_model" {
-            self.models_request(Some(value), None, cx);
-        } else if op == "set_thinking" {
-            self.models_request(self.selected_model().map(str::to_owned), Some(value), cx);
         }
         if let Some(input) = &self.input {
             w.focus(&input.read(cx).focus.clone(), cx);
@@ -241,7 +254,7 @@ impl Desk {
             .open(open)
             .on_open_change(cx.listener(move |desk, next: &bool, w, cx| {
                 if *next {
-                    let first = if menu == Menu::Model && !desk.levels().is_empty() {
+                    let first = if menu == Menu::Model && desk.selected_model().is_some() {
                         Menu::Effort
                     } else {
                         menu
@@ -265,6 +278,7 @@ impl Desk {
     fn open_controls_menu(&mut self, menu: Menu, w: &mut Window, cx: &mut Context<Self>) {
         self.controls.menu = Some(menu);
         if menu == Menu::Effort {
+            self.controls.effort_slider = None;
             self.controls.model_cursor = self
                 .levels()
                 .iter()
@@ -272,6 +286,11 @@ impl Desk {
                 .unwrap_or(usize::MAX);
             let levels = self.levels().to_vec();
             let model = self.selected_model().map(str::to_owned);
+            self.controls.effort_view = Some((
+                model.clone().unwrap_or_default(),
+                levels.clone(),
+                self.selected_effort().map(str::to_owned),
+            ));
             let key = self.composer_key();
             let agent = self.provider().map(str::to_owned);
             if levels.len() > 1 {
@@ -345,7 +364,7 @@ impl Desk {
             self.controls.choices = None;
             self.sync_model_menu(w, cx);
             if self.catalog().is_none_or(|c| c.stale && !c.refreshing) {
-                self.models_request(None, None, cx);
+                self.request_catalog(cx);
             }
         }
         cx.notify();
@@ -433,7 +452,10 @@ impl Desk {
             Menu::Effort => {
                 let levels = self.levels();
                 let cursor = self.controls.model_cursor;
-                let label = levels.get(cursor).map_or("选择强度", |v| effort_label(v));
+                let label = levels
+                    .get(cursor)
+                    .or_else(|| (levels.len() == 1).then(|| &levels[0]))
+                    .map_or("Reasoning", |v| effort_label(v));
                 let model = self.model_label(self.selected_model().unwrap_or("选择模型"));
                 let link = div()
                     .id("choose-model")
@@ -454,15 +476,17 @@ impl Desk {
                     .w(px(256.))
                     .p_2()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_center()
-                            .truncate()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x2879ed))
-                            .child(label.to_owned()),
-                    )
+                    .when(!levels.is_empty(), |panel| {
+                        panel.child(
+                            div()
+                                .text_center()
+                                .truncate()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(0x2879ed))
+                                .child(label.to_owned()),
+                        )
+                    })
                     .child(self.composer_node(link, "choose-model", "button", &model, false));
                 if let Some(slider) = &self.controls.effort_slider
                     && levels.len() > 1
@@ -500,11 +524,6 @@ impl Desk {
                     } else {
                         rail
                     };
-                    let position = if cursor < levels.len() {
-                        format!("{} / {}", cursor + 1, levels.len())
-                    } else {
-                        format!("{} 档", levels.len())
-                    };
                     panel = panel.child(div().px_2().child(rail)).child(
                         div()
                             .flex()
@@ -518,7 +537,6 @@ impl Desk {
                                     .max_w(px(82.))
                                     .child(effort_label(&levels[0]).to_owned()),
                             )
-                            .child(position)
                             .child(
                                 div()
                                     .truncate()
@@ -557,6 +575,19 @@ impl Desk {
                     .map_or(0, |items| items.items_count(0));
                 panel = panel
                     .w(px(316.))
+                    .capture_action(cx.listener(
+                        |desk, _: &gpui_component::input::Escape, w, cx| {
+                            if desk
+                                .controls
+                                .model_input
+                                .as_ref()
+                                .is_some_and(|f| !f.read(cx).is_composing())
+                            {
+                                desk.leave_model_list(w, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
                     .gap(px(6.))
                     .p_1()
                     .child(
@@ -694,6 +725,17 @@ impl Desk {
         }
         Some(panel)
     }
+    fn leave_model_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.controls.menu = None;
+        self.controls.model_input = None;
+        if self.selected_model().is_some() {
+            self.open_controls_menu(Menu::Effort, w, cx);
+        }
+        if let Some(f) = &self.input {
+            w.focus(&f.read(cx).focus.clone(), cx);
+        }
+        cx.notify();
+    }
     pub(crate) fn model_keydown(
         &mut self,
         e: &KeyDownEvent,
@@ -702,6 +744,9 @@ impl Desk {
     ) -> bool {
         if self.controls.menu == Some(Menu::Effort) {
             let i = self.controls.model_cursor;
+            if self.levels().len() < 2 && e.keystroke.key != "escape" {
+                return false;
+            }
             match e.keystroke.key.as_str() {
                 "up" | "left" => {
                     self.controls.model_cursor = i
@@ -752,13 +797,7 @@ impl Desk {
             .map_or(0, |items| items.items_count(0));
         let index = self.controls.model_cursor;
         match e.keystroke.key.as_str() {
-            "escape" => {
-                self.controls.menu = None;
-                self.controls.model_input = None;
-                if let Some(f) = &self.input {
-                    w.focus(&f.read(cx).focus.clone(), cx);
-                }
-            }
+            "escape" => self.leave_model_list(w, cx),
             "up" | "down" if count > 0 => {
                 let i = if e.keystroke.key == "up" {
                     index.saturating_sub(1)

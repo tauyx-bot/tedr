@@ -28,7 +28,8 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 - `selection_and_folding`：S06、S09。测试跨消息选择与复制、工具组展开及底部收起、代码展开。
 - `own_turn_and_completion`：模拟 Codex 经实际会话通道执行发送、短回复完成、长回复跟随、手动脱离和拒绝发送。
 - `fast_stream_is_shown_as_it_arrives`：每 10 ms 一段的长回复，界面显示完成不得比 Core 晚 0.5 秒。
-- `hidden_gpui`：项目创建、长模型名截断、方向键与 Enter、模型切换后编辑焦点、Pi 推理菜单、草稿恢复和 Ctrl+K 搜索。
+- `hidden_gpui`：项目创建、长模型名截断、方向键与 Enter、同一面板连续选模型及拖动强度、两级 Esc、点击外部关闭、无强度模型、草稿恢复和 Ctrl+K 搜索。
+- 归档验证先缓存活动话题，再原地更改隔离索引归档标记；重启首个快照、增量刷新及取消归档均核对身份和配置，时间戳不变也须生效。
 - `reading_and_questions`：中文 Markdown、表格、代码、错误、命令和文件审批、输入区接管、草稿和焦点恢复、单选、多选、自由回答及提交。
 
 会话恢复用例位于 [recovery](../core/tests/workflow/recovery.rs)，只经 IPC，不开窗口：消息顺序与半截回复在崩溃和重启后保留；流式文字每个字节只发一次；排队失败退回原文；并发审批逐个回答，不支持的请求回绝后继续；慢 Agent 不阻塞连接和停止；其他客户端写入的回合自动出现且不重复。原生记录解析（含 Codex 的 `.jsonl.zst`）由 `core/src/history.rs` 的单元测试覆盖。

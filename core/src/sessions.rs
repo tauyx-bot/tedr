@@ -154,16 +154,9 @@ impl Live {
     }
     /// Takes over what the Agent's own index says about a session that is open here.
     pub(crate) fn learn(&mut self, found: &Record) -> Option<Record> {
-        let newer = self.turn.is_empty() && found.view.updated_at > self.row.view.updated_at;
-        if !newer && (self.row.path.is_some() || found.path.is_none()) {
-            return None;
-        }
-        self.row.path = self.row.path.take().or(found.path.clone());
-        if newer {
-            self.row.view.updated_at = found.view.updated_at;
-            self.row.view.title.clone_from(&found.view.title);
-        }
-        Some(self.row.clone())
+        self.row
+            .learn(found, self.turn.is_empty())
+            .then(|| self.row.clone())
     }
     fn kind(&self) -> &str {
         &self.row.view.agent
@@ -204,7 +197,9 @@ impl Live {
                     self.row.view.settings.model.as_deref().unwrap_or_default(),
                 )
             });
-        self.row.view.settings.reasoning = levels;
+        if writable || !levels.is_empty() {
+            self.row.view.settings.reasoning = levels;
+        }
         self.row.view.settings.confirmed = writable;
         core.patch(&self.row);
     }
@@ -335,6 +330,7 @@ impl Live {
     pub async fn restore(core: &Arc<Core>, id: &str) -> Result<()> {
         let slot = core.slot(id)?;
         let _connecting = slot.connecting.lock().await;
+        ensure!(!core.archived(id), "会话已归档");
         let mut s = slot.lock().await;
         s.last = Instant::now();
         if s.agent.is_some() {

@@ -151,6 +151,21 @@ impl State {
                 let old = self.current.take();
                 self.data = data;
                 self.select(machine.as_deref(), old.as_ref().map(|s| s.id.as_str()));
+                // An open reader survives removal from the index; it never rejoins the list.
+                if self.touched
+                    && let Some(mut reader) = old
+                    && Some(&reader.machine_id) == self.machine.as_ref()
+                    && !self.sessions.iter().any(|s| s.id == reader.id)
+                {
+                    reader.write_state = tedr_protocol::WriteState::Unavailable;
+                    reader.write_reason = "此会话已不在活动列表中".into();
+                    reader.settings.confirmed = false;
+                    reader.capabilities.retain(|c| c == "timeline");
+                    reader.actions.clear();
+                    reader.approval = None;
+                    reader.questionnaire = None;
+                    self.current = Some(reader);
+                }
                 Link::Live
             }
             Update::Disconnected | Update::Restart => Link::Offline,
@@ -326,6 +341,22 @@ mod tests {
         s.select(Some("b"), Some("1"));
         assert_eq!(s.current.as_ref().unwrap().title, "b");
         assert_eq!(s.sessions.len(), 1);
+    }
+    #[test]
+    fn hidden_reader_does_not_rejoin_index() {
+        let mut s = State::new(fixture(), Link::Live);
+        s.choose("a", Some("2"), None);
+        let mut next = fixture();
+        next.sessions.retain(|r| r.id != "2");
+        s.apply(Update::Snapshot(next));
+        assert_eq!(s.current.as_ref().unwrap().id, "2");
+        assert_eq!(
+            s.current.as_ref().unwrap().write_state,
+            tedr_protocol::WriteState::Unavailable
+        );
+        assert!(!s.sessions.iter().any(|r| r.id == "2"));
+        s.choose("a", Some("1"), None);
+        assert_eq!(s.current.as_ref().unwrap().id, "1");
     }
     #[test]
     fn stale_then_recover() {
