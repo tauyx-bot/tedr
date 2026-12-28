@@ -50,7 +50,7 @@ pub(super) struct Stream {
     /// Agents that do not name their text blocks: the kind being written, and its number.
     pub(super) open: Option<&'static str>,
     block: usize,
-    tools: BTreeMap<String, Entry>,
+    pub(super) tools: BTreeMap<String, Entry>,
 }
 impl Default for Stream {
     fn default() -> Self {
@@ -234,10 +234,7 @@ impl Live {
             }
             self.stream.tools.insert(id, row.clone());
         }
-        let rows = rows.into_iter().map(|r| json!(r)).collect::<Vec<_>>();
-        core.db.upsert(self.id(), rows.clone()).await?;
-        self.timeline(core, rows, None);
-        Ok(())
+        self.record_batch(core, rows.into_iter().map(|r| json!(r)).collect(), None).await
     }
     /// Ends the reply: everything written so far is stored and nothing is left "running".
     pub(super) async fn settle(&mut self, core: &Core) -> Result<()> {
@@ -262,11 +259,7 @@ impl Live {
                 json!(row)
             })
             .collect::<Vec<_>>();
-        if !left.is_empty() {
-            core.db.upsert(self.id(), left.clone()).await?;
-            self.timeline(core, left, None);
-        }
-        Ok(())
+        self.record_batch(core, left, None).await
     }
 
     /// Picks up what other clients wrote to the session's own record.
@@ -296,16 +289,15 @@ impl Live {
         if s.history_owner() != Some(owner) || s.row.path.as_ref() != Some(&path) {
             return Ok(());
         }
-        let reload=news.replace || news.rows.len()>100;
         let unmatched = news.mark.unmatched;
         let changes = core.db
             .import(id, news.rows, json!(news.mark), news.replace)
             .await?;
         s.seen = Some(signature);
-        if reload {
+        if let Some(batch) = changes.filter(|_| !news.replace) {
+            if !batch.is_empty() { s.timeline(core, batch, None); }
+        } else {
             core.publish(json!({"type":"reload","sessionId":id}));
-        } else if !changes.is_empty() {
-            s.timeline(core, changes, None);
         }
         if unmatched { s.history_unmatched(core); }
         Ok(())

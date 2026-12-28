@@ -28,7 +28,7 @@ impl Transcript {
             self.tail = if turn.continued { (0,0) } else { (start, first_row + rows.len()) };
             let (end, running, process) = (turn.end, turn.running, turn.process);
             let key = turn.key.clone();
-            let boundary = turn.answer.map_or(end, |(first, _)| first);
+            let boundary = turn.answer.as_ref().map_or(end, |parts| parts[0]);
             let mut prompt = turn.prompt;
             let mut open = false;
             if process.is_some() {
@@ -58,12 +58,12 @@ impl Transcript {
                         && matches!(entry(i).kind.as_str(), "image" | "attachment")
                     {
                         if !entry(i).removed() {
-                            self.push(&mut rows, i, false, false, None, None);
+                            self.push(&mut rows, i, Placement::Body, None, None);
                         }
                         i += 1;
                     }
-                    if i == user + 1 || entry(user).text != "（图片）" {
-                        self.push(&mut rows, user, false, false, None, None);
+                    if i == user + 1 || !entry(user).text.trim().is_empty() {
+                        self.push(&mut rows, user, Placement::Body, None, None);
                     }
                     continue;
                 }
@@ -104,10 +104,10 @@ impl Transcript {
                         self.tool_rows(&mut rows, begin..i, !running);
                         continue;
                     }
-                    self.push(&mut rows, i, true, !running, None, None);
+                    self.push(&mut rows, i, Placement::Activity(!running), None, None);
                 } else {
-                    let range = turn.answer.filter(|&(_, last)| last == i);
-                    self.push(&mut rows, i, false, false, range, prompt);
+                    let range = turn.answer.as_ref().filter(|parts| parts.last() == Some(&i));
+                    self.push(&mut rows, i, Placement::Body, range, prompt);
                 }
                 i += 1;
             }
@@ -192,7 +192,7 @@ impl Transcript {
             let entry = &self.messages[i].entry;
             let id = &entry.id;
             let first = rows.len();
-            self.push(rows, i, true, done, None, None);
+            self.push(rows, i, Placement::Activity(done), None, None);
             if self.expanded.contains(id)
                 && let Some(children) = group.linked.get(&i)
             {
@@ -206,7 +206,7 @@ impl Transcript {
                 }
                 for &child in children {
                     let from = rows.len();
-                    self.push_inner(rows, child, true, true, None, None, true);
+                    self.push(rows, child, Placement::Linked, None, None);
                     for row in &mut rows[from..] {
                         row.first = false;
                         row.expanded = true;

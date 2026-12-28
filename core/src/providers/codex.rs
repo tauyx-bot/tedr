@@ -1,6 +1,34 @@
 use super::{events::Event, *};
 use crate::error::AgentError;
 
+pub(crate) fn turn_error(error: &V) -> &str {
+    error["message"].as_str().or_else(|| error.as_str())
+        .filter(|message| !message.trim().is_empty()).unwrap_or("Codex 请求失败")
+}
+
+pub(crate) fn command(it: &V, call: &str, status: &str) -> Vec<tedr_protocol::timeline::Entry> {
+    let command = match items(&it["command"]) {
+        [_, .., flag, script] if matches!(text(flag), "-c" | "-lc" | "-Command" | "-command" | "/c") => text(script).to_owned(),
+        _ => events::command_text(&it["command"]).unwrap_or_default(),
+    };
+    let exit = it["exitCode"].as_i64().or(it["exit_code"].as_i64());
+    let output = it["aggregatedOutput"].as_str().unwrap_or(text(&it["aggregated_output"]));
+    let status = events::tool_status(status, exit, it["isError"] == true);
+    let tool = events::tool_call(call, "commandExecution", command, status, None, exit);
+    events::tool_entries(tool, output.into())
+}
+
+// Orca codex-item-result-readers and codex-rollout-item-projection.
+pub(crate) fn reasoning(item: &V) -> String {
+    ["text", "summary_text", "summary", "raw_content", "content"].iter().find_map(|key| {
+        let field = &item[*key];
+        if let Some(s) = field.as_str() { return (!s.is_empty()).then(|| s.to_owned()); }
+        let parts = field.as_array()?.iter().filter_map(|p| p.as_str().or(p["text"].as_str()))
+            .filter(|s| !s.is_empty()).collect::<Vec<_>>();
+        (!parts.is_empty()).then(|| parts.join("\n"))
+    }).unwrap_or_default()
+}
+
 // Orca bab3c9a4 codex-structured-journal-compactions.ts. One Agent owns one
 // thread, and the transport filters notifications for older turns.
 #[derive(Default)]
@@ -51,7 +79,7 @@ impl Activity {
         // Orca codex-open-text-items: a new attempt supersedes an open reply
         // only when it actually writes. Steer and async delivery are fences.
         let output = match &decoded {
-            Event::TextItem { item, body, .. } => Some((item, body, true)),
+            Event::TextItem { kind: "assistant", item, body, .. } => Some((item, body, true)),
             Event::Delta { item, kind: "assistant", text } => Some((item, text, false)),
             _ => None,
         };
@@ -185,13 +213,14 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
             // App Server v2 TurnStatus: inProgress is not a terminal acknowledgement.
             use tedr_protocol::timeline::TurnStatus::*;
             let status = serde::Deserialize::deserialize(&p["turn"]["status"]);
-            let message = text(&p["turn"]["error"]["message"]);
+            let error = &p["turn"]["error"];
             Event::Completed {
                 interrupted: matches!(status, Ok(Interrupted)),
                 error: match status {
-                    _ if !message.trim().is_empty() => message.into(),
-                    Ok(Completed | Interrupted) => String::new(),
-                    Ok(Failed) => "Codex 请求失败".into(),
+                    Ok(Interrupted) => String::new(),
+                    Ok(Failed) => turn_error(error).into(),
+                    _ if !error.is_null() => turn_error(error).into(),
+                    Ok(Completed) => String::new(),
                     _ => "Codex 未确认结束状态".into(),
                 },
             }
@@ -212,9 +241,14 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
         "item/started" if p["item"]["type"] == "plan" && text(&p["item"]["text"]).is_empty() => {
             Event::Ignore
         }
-        "item/started" | "item/completed" if p["item"]["type"] == "plan" => Event::Plan {
+        "item/started" | "item/completed" if p["item"]["type"] == "plan" => Event::TextItem {
+            kind: "plan", phase: Default::default(),
             item: text(&p["item"]["id"]).into(),
             body: text(&p["item"]["text"]).into(),
+        },
+        "item/completed" if p["item"]["type"] == "reasoning" => Event::TextItem {
+            kind: "thinking", phase: Default::default(),
+            item: text(&p["item"]["id"]).into(), body: reasoning(&p["item"]),
         },
         "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
             Event::delta(true, text(&p["delta"]), text(&p["itemId"]))
@@ -222,6 +256,7 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
         "item/started" | "item/completed" if p["item"]["type"] == "agentMessage" => {
             let it = &p["item"];
             Event::TextItem {
+                kind: "assistant",
                 item: text(&it["id"]).into(),
                 phase: serde_json::from_value(it["phase"].clone()).unwrap_or_default(),
                 body: if method == "item/completed" {

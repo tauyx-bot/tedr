@@ -3,7 +3,7 @@ use anyhow::{Result, bail, ensure};
 use serde_json::{Value as V, json};
 use std::{path::Path, time::Duration};
 use tedr_protocol::{Provider, Settings};
-mod codex;
+pub(crate) mod codex;
 pub(crate) mod cursor;
 pub(crate) mod events;
 pub(crate) mod interactions;
@@ -33,7 +33,7 @@ pub struct Agent {
     pub path: Option<std::path::PathBuf>,
     pub settings: Settings,
     pub full: bool,
-    pub configs: V,
+    configs: Option<cursor::Config>,
     pub turn: String,
     pub resume_method: &'static str,
 }
@@ -67,7 +67,7 @@ impl Agent {
                 path: None,
                 settings: Settings::default(),
                 full: false,
-                configs: V::Null,
+                configs: None,
                 turn: String::new(),
                 resume_method,
             },
@@ -118,47 +118,66 @@ impl Agent {
         files: &[String],
         id: &str,
         stop: &tokio::sync::Notify,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
+        use agent_client_protocol::v1::schema::{ContentBlock, ImageContent};
+        use base64::engine::general_purpose::STANDARD;
+        ensure!(files.len() <= 10, "附件过多");
+        let mut saved = Vec::with_capacity(files.len());
+        let mut size = message.len();
+        let mut input = Vec::new();
+        let mut acp = Vec::new();
+        match self.kind {
+            Provider::Codex => input.push(json!({"type":"text","text":message})),
+            Provider::Cursor => acp.push(ContentBlock::from(message.to_owned())),
+            Provider::Pi => {}
+        }
+        for path in files {
+            let inline = path.strip_prefix("data:");
+            let bytes = if let Some(uri) = inline {
+                let (_, data) = uri.split_once(";base64,").ok_or_else(|| anyhow::anyhow!("图片格式无效"))?;
+                ensure!(data.len() <= 12 << 20, "图片过大");
+                STANDARD.decode(data).map_err(|_| anyhow::anyhow!("图片不可用"))?
+            } else {
+                let meta = tokio::fs::metadata(path).await?;
+                ensure!(meta.is_file() && meta.len() <= 8 << 20, "附件不可用或图片过大");
+                tokio::fs::read(path).await?
+            };
+            ensure!(bytes.len() <= 8 << 20, "图片过大");
+            let mime = match bytes.as_slice() {
+                [255, 216, ..] => "image/jpeg",
+                [137, 80, 78, 71, 13, 10, 26, 10, ..] => "image/png",
+                [b'G', b'I', b'F', b'8', ..] => "image/gif",
+                [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+                _ => bail!("图片格式无效"),
+            };
+            let mut image = format!("data:{mime};base64,");
+            let offset = image.len();
+            if inline.is_some() {
+                ensure!(path.starts_with(&image), "图片格式不匹配");
+                image.push_str(&path[offset..]);
+            } else {
+                STANDARD.encode_string(bytes, &mut image);
+            }
+            size += image.len();
+            ensure!(size <= 15 << 20, "消息和图片超出传输限制");
+            let data = &image[offset..];
+            match self.kind {
+                Provider::Codex if inline.is_some() => input.push(json!({"type":"image","url":path})),
+                Provider::Codex => input.push(json!({"type":"localImage","path":path})),
+                Provider::Pi => input.push(json!({"type":"image","mimeType":mime,"data":data})),
+                Provider::Cursor => acp.push(ContentBlock::Image(ImageContent::new(data, mime))),
+            }
+            saved.push(image);
+        }
         self.turn = id.into();
         self.pi_failure = Default::default();
         self.notice = Default::default();
-        use agent_client_protocol::v1::schema::{ContentBlock, ImageContent};
-        if self.kind == Provider::Codex {
-            let mut input = vec![json!({"type":"text","text":message})];
-            input.extend(
-                files
-                    .iter()
-                    .map(|path| json!({"type":"localImage","path":path})),
-            );
-            return self.send_codex(id, input).await;
+        match self.kind {
+            Provider::Codex => self.send_codex(id, input).await?,
+            Provider::Pi => self.send_pi(message, input).await?,
+            Provider::Cursor => self.send_cursor(id, acp, stop).await?,
         }
-        let mut input = Vec::new();
-        if self.kind == Provider::Cursor {
-            input.push(ContentBlock::from(message.to_owned()));
-        }
-        let mut images = vec![];
-        for path in files {
-            let bytes = tokio::fs::read(path).await?;
-            ensure!(bytes.len() <= 8 << 20, "图片过大");
-            let mime = if bytes.starts_with(&[255, 216]) {
-                "image/jpeg"
-            } else if bytes.starts_with(b"RIFF") {
-                "image/webp"
-            } else {
-                "image/png"
-            };
-            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-            if self.kind == Provider::Pi {
-                images.push(json!({"type":"image","mimeType":mime,"data":data}))
-            } else {
-                input.push(ContentBlock::Image(ImageContent::new(data, mime)))
-            }
-        }
-        if self.kind == Provider::Pi {
-            self.send_pi(message, images).await
-        } else {
-            self.send_cursor(id, input, stop).await
-        }
+        Ok(saved)
     }
     pub async fn interrupt(&self) -> Result<()> {
         match self.kind {

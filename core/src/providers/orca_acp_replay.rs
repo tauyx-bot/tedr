@@ -2,6 +2,18 @@
 use super::*;
 use tedr_protocol::timeline::Entry;
 
+pub(crate) fn message_id(counts: &mut std::collections::HashMap<String,usize>, turn: &str, kind: &str, message: &str) -> String {
+    let key = stream_key(turn,kind,message);
+    let index = counts.entry(key.clone()).or_default();
+    let id = format!("{key}:{index}");
+    *index += 1;
+    id
+}
+
+pub(crate) fn stream_key(turn: &str, kind: &str, message: &str) -> String {
+    format!("cursor:replay:{}:{turn}:{kind}:{}:{message}", turn.len(), message.len())
+}
+
 #[derive(Default)]
 pub(crate) struct Replay {
     request: Option<u64>,
@@ -44,6 +56,12 @@ impl Replay {
         true
     }
 
+    pub(super) fn config(&self) -> Option<&V> {
+        self.frames.iter().rev().map(|p| &p["update"])
+            .find(|u| u["sessionUpdate"] == "config_option_update" && u["configOptions"].is_array())
+            .map(|u| &u["configOptions"])
+    }
+
     pub fn project(self) -> Result<Vec<Entry>> {
         ensure!(!self.overflow, "Cursor 历史重放超过上限，已保留本地记录");
         let mut rows: Vec<Entry> = Vec::new();
@@ -51,22 +69,12 @@ impl Replay {
         let mut marked = false;
         let mut settled = std::collections::HashSet::new();
         let mut last_group = String::new();
+        let mut input = None::<usize>;
         let mut prompts = std::collections::HashMap::<String, String>::new();
         let mut bound = false;
         let mut owners = std::collections::HashMap::<(String, &str, String), usize>::new();
         let mut positions = std::collections::HashMap::<String, usize>::new();
         let mut occurrences = std::collections::HashMap::<String, usize>::new();
-        let mut identity = |turn: &str, kind: &str, message: &str| {
-            let key = format!(
-                "cursor:replay:{}:{turn}:{kind}:{}:{message}",
-                turn.len(),
-                message.len()
-            );
-            let index = occurrences.entry(key.clone()).or_default();
-            let id = format!("{key}:{index}");
-            *index += 1;
-            id
-        };
         for p in self.frames {
             let u = &p["update"];
             if u["_meta"]["hideFromScrollback"] == true {
@@ -99,7 +107,10 @@ impl Replay {
                     "tool_call" | "tool_call_update" | "plan" | "plan_update" | "plan_removed"
                 )
             {
-                let changes = match cursor::update(&p) {
+                let previous = u["toolCallId"].as_str()
+                    .and_then(|id| positions.get(&tedr_protocol::timeline::tool_row_id(owner, id)))
+                    .map(|&i| &rows[i]);
+                let changes = match cursor::update(&p, previous) {
                     events::Event::Tool(entries) => entries,
                     _ => continue,
                 };
@@ -162,10 +173,22 @@ impl Replay {
             // Delayed blocks can belong to an earlier prompt without changing
             // the active prompt for subsequent untagged frames.
             let scope = prompts.get(prompt).unwrap_or(&turn);
+            input = input.filter(|&i| kind == "user" && continuation && last_group == group
+                && rows[i].turn.id == *scope && rows[i].turn.item_id.as_deref() == Some(message));
             let body = match cursor::replay_chunk(&p) {
                 events::Event::Media(mut entry) => {
-                    if kind == "user" && entry.output_image() { entry.blocks.clear(); }
-                    entry.id = identity(scope, &entry.kind, group);
+                    if kind == "user" && entry.output_image() {
+                        entry.blocks.clear();
+                        if input.is_none() {
+                            let mut opener = Entry { kind:kind.into(), id:message_id(&mut occurrences,scope,kind,group), ..Default::default() };
+                            opener.turn.id.clone_from(scope);
+                            opener.turn.item_id = Some(message.into());
+                            input = Some(rows.len());
+                            group.clone_into(&mut last_group);
+                            rows.push(opener);
+                        }
+                    }
+                    entry.id = message_id(&mut occurrences, scope, &entry.kind, group);
                     entry.turn.id.clone_from(scope);
                     entry.turn.item_id = Some(message.into());
                     rows.push(entry);
@@ -185,12 +208,14 @@ impl Replay {
                     continue;
                 }
                 owners.insert(key, rows.len());
-            } else if continuation
+            } else if let Some(i) = input {
+                rows[i].text.push_str(&body);
+                continue;
+            } else if kind != "user"
                 && let Some(last) = rows.last_mut()
                 && last.turn.id == *scope
                 && last.kind == kind
                 && last.turn.item_id.as_deref() == Some(message)
-                && (kind != "user" || last_group == group)
             {
                 last.text.push_str(&body);
                 continue;
@@ -202,12 +227,19 @@ impl Replay {
             };
             entry.turn.id.clone_from(scope);
             entry.turn.item_id = Some(message.into());
-            entry.id = identity(scope, kind, group);
+            entry.id = message_id(&mut occurrences, scope, kind, group);
             if kind == "user" {
+                input = Some(rows.len());
                 group.clone_into(&mut last_group);
             }
             rows.push(entry);
         }
+        rows.retain_mut(|row| {
+            if row.kind != "user" || row.text.is_empty() { return true; }
+            let Some(body) = cursor::visible_input(&row.text).filter(|s| !s.is_empty()) else { return false; };
+            if body.len() != row.text.len() { row.text = body.into(); }
+            true
+        });
         for row in &mut rows {
             if settled.contains(&row.turn.id) {
                 row.turn.status = Some(tedr_protocol::timeline::TurnStatus::Completed);
@@ -231,7 +263,7 @@ fn replay_keeps_visible_prompt_and_rich_output() {
         let v = json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":if i==0{"user_message_chunk"}else{"agent_message_chunk"},"messageId":format!("m{i}"),"content":content}}});
         assert!(r.route(&v));
         if i > 0 {
-            let event = cursor::event(&v, "s", "t");
+            let event = cursor::event(&v, "s", "t", None);
             assert!(!matches!(event, events::Event::Ignore));
             assert!(!matches!(event,events::Event::Delta{text,..} if text.is_empty()));
         }
@@ -310,8 +342,7 @@ fn replay_scopes_named_channels_and_marked_followups() {
 #[test]
 fn tool_companions_follow_path_across_reordered_snapshots() {
     use tedr_protocol::timeline::ContentBlock;
-    let mut replay = Replay::default();
-    replay.session = "s".into();
+    let mut replay = Replay { session: "s".into(), ..Default::default() };
     let diff = |path: &str, body: &str| json!({"type":"diff","path":path,"oldText":null,"newText":body});
     for update in [
         json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"edit"}}),
@@ -322,19 +353,42 @@ fn tool_companions_follow_path_across_reordered_snapshots() {
                 {"type":"content","content":{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}},
                 {"type":"content","content":{"type":"resource_link","name":"doc","uri":"https://example.org"}},
                 {"type":"content","content":{"type":"resource","resource":{"text":"output"}}}]}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"c","kind":"edit","title":"Edited a.rs","rawOutput":{"exitCode":0}}),
+        json!({"sessionUpdate":"tool_call","toolCallId":"c","title":"stale","rawInput":{"path":"old"},"content":[diff("a","stale")]}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"in_progress","title":"stale","content":[diff("b","stale")]}),
     ] {
         replay.frames.push(json!({"sessionId":"s","_meta":{"promptId":"p"},"update":update}));
     }
     let rows = replay.project().unwrap();
     assert_eq!(rows.len(), 7);
     assert!(rows[1..].iter().all(|r| r.call_id.as_deref()==Some("c") && r.turn.id=="p"));
-    assert!(matches!(&rows[1].blocks[0], ContentBlock::ToolCall {input: Some(args), ..} if args == r#"{"path":"a"}"#));
+    assert_eq!(rows[1].status.as_deref(),Some("completed"));
+    assert_eq!(rows[1].name.as_deref(),Some("Edit"));
+    assert_eq!(rows[1].text, "Edited a.rs");
+    assert!(matches!(&rows[1].blocks[0], ContentBlock::ToolCall {input: Some(args), exit_code: Some(0), ..} if args == r#"{"path":"a"}"#));
     assert_eq!(rows[2].name.as_deref(), Some("a"));
-    assert_eq!(rows[2].text, "+final");
-    assert_eq!(rows[3].text, "+second");
+    assert_eq!(rows[2].text, "--- /dev/null\n+++ a\n@@ -0,0 +1,1 @@\n+final\n\\ No newline at end of file\n");
+    assert_eq!(rows[3].text, "--- /dev/null\n+++ b\n@@ -0,0 +1,1 @@\n+second\n\\ No newline at end of file\n");
     assert_eq!(rows[4].text, "output");
     assert!(rows[5].output_image());
     assert_eq!(rows[6].kind, "resource");
+}
+
+#[test]
+fn cancelled_tool_keeps_its_input_and_ignores_late_start() {
+    let mut replay = Replay::default();
+    for update in [
+        json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"query"}}),
+        json!({"sessionUpdate":"tool_call","toolCallId":"c","title":"Check","rawInput":{"command":"check"}}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"cancelled"}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"pending","title":"old"}),
+    ] {
+        replay.frames.push(json!({"_meta":{"promptId":"p"},"update":update}));
+    }
+    let rows = replay.project().unwrap();
+    assert_eq!(rows[1].status.as_deref(), Some("interrupted"));
+    assert_eq!(rows[1].text, "Check");
+    assert_eq!(rows[1].detail_text(), "check");
 }
 
 #[test]

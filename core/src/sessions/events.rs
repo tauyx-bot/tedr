@@ -125,13 +125,15 @@ impl Live {
         let Some(agent) = self.agent.as_mut() else {
             return Ok(());
         };
-        let event = Event::decode(agent, &v);
+        let event = Event::decode(agent, &v, |call| {
+            self.stream.tools.get(&tedr_protocol::timeline::tool_row_id(&self.stream.turn_id, call))
+        });
         if self.stream.retrying && matches!(event, Event::Delta { .. } | Event::TextItem { .. } | Event::ReplaceDraft { .. }) {
             self.stream.retrying = false;
             self.activity(core);
         }
         if self.stream.settling.is_some() && matches!(event,
-            Event::RunResumed | Event::Retry(true) | Event::CompactionDone { retry:true, .. } |
+            Event::RunResumed | Event::Retry(true) |
             Event::MessageStart(_) | Event::BlockDelta { .. } |
             Event::BlockEnd { .. } | Event::MessageEnd(_) | Event::Tool(_)) {
             self.stream.settling = None;
@@ -164,14 +166,7 @@ impl Live {
             Event::ReplaceDraft { old, item, body, closed, phase } => {
                 self.replace_draft(core, &old, item, body, closed, phase).await?;
             }
-            Event::TextItem { item, body, phase } => {
-                self.complete_text(core, "assistant", item, body, phase)
-                    .await?
-            }
-            Event::Plan { item, body } => {
-                self.complete_text(core, "plan", item, body, Default::default())
-                    .await?
-            }
+            Event::TextItem { kind, item, body, phase } => self.complete_text(core, kind, item, body, phase).await?,
             Event::Boundary => self.stream.open = None,
             Event::Settling(error) => {
                 self.stream.settling = Some(error);
@@ -207,7 +202,8 @@ impl Live {
                     row.turn.id.clone_from(&self.stream.turn_id);
                     self.record(core,json!(row),None).await?;
                 }
-                if !retry { self.check_idle()?; }
+                if retry && let Some(error) = &mut self.stream.settling { error.clear(); }
+                self.check_idle()?;
             }
             Event::MessageStart(timestamp) => {
                 self.stream.open = None;

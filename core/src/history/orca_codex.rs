@@ -1,10 +1,13 @@
 //! Adapted from Orca bab3c9a4 session-scanner-codex-request-text and journal-codex-history.
 //! Copyright (c) 2026 Lovecast Inc., MIT. See core/UPSTREAM.md.
 use super::*;
+use tedr_protocol::timeline::TurnStatus;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Journal {
+    #[serde(skip)]
+    first_row: usize,
     opener: Option<V>,
     compacted: bool,
     completed: std::collections::HashSet<String>,
@@ -136,6 +139,20 @@ fn millis(value: &V) -> Option<u64> {
         })
 }
 impl Reader {
+    pub(super) fn codex_snapshot(&mut self, mut row: V) {
+        if let Some((status, elapsed)) = self.mark.settled.get(text(&row["turn"]["id"])) {
+            row["turn"]["status"] = json!(status);
+            row["turn"]["durationMs"] = json!(elapsed);
+        }
+        let id = text(&row["id"]);
+        if let Some(&index) = self.positions.get(id) {
+            self.rows[index] = row;
+        } else {
+            self.positions.insert(id.to_owned(), self.rows.len());
+            self.rows.push(row);
+        }
+    }
+
     fn helper_rows(&mut self, rows: Vec<tedr_protocol::timeline::Entry>) {
         for mut row in rows {
             if row.turn.id.is_empty() {
@@ -145,21 +162,56 @@ impl Reader {
             row.id = tedr_protocol::timeline::tool_row_id(&row.turn.id,&row.id);
             let mut value = json!(row);
             value["origin"] = json!("native");
-            if let Some(saved) = self.rows.iter_mut().rev().find(|e|e["id"] == row.id) {
-                *saved = value;
-            } else {
-                self.rows.push(value);
-            }
+            self.codex_snapshot(value);
         }
     }
+    fn select_turn(&mut self, turn: &str) {
+        let mark = &mut self.mark;
+        if mark.turn != turn {
+            if mark.native_turn {
+                mark.suspended.insert(std::mem::take(&mut mark.turn),
+                    (std::mem::take(&mut mark.journal), mark.started, mark.own));
+            }
+            (mark.journal, mark.started, mark.own) = mark.suspended.remove(turn).unwrap_or_else(|| {
+                (Journal { first_row: self.rows.len(), ..Default::default() }, None, false)
+            });
+            turn.clone_into(&mut mark.turn);
+        }
+        mark.native_turn = true;
+    }
     pub(super) fn codex(&mut self, id: String, v: &V) {
+        let p = &v["payload"];
+        let turn = p["turn_id"].as_str().or(p["turnId"].as_str());
+        if let Some(turn) = turn.filter(|s| !s.is_empty() && v["type"] != "session_meta") {
+            let closed = self.mark.settled.contains_key(turn);
+            if closed && (v["type"] == "turn_context" || matches!(text(&p["type"]),
+                "task_started" | "item_started" | "task_complete" | "task_failed" | "turn_aborted")) {
+                return;
+            }
+            // A delayed item does not change the owner of the next untagged record.
+            let resume = (self.mark.native_turn && (closed || self.mark.suspended.contains_key(turn))
+                && v["type"] != "turn_context" && p["type"] != "task_started")
+                .then(|| self.mark.turn.clone());
+            self.select_turn(turn);
+            self.codex_record(id, v);
+            if closed { self.mark.native_turn = false; }
+            if let Some(current) = resume { self.select_turn(&current); }
+        } else {
+            self.codex_record(id, v);
+        }
+    }
+    fn codex_record(&mut self, id: String, v: &V) {
         let p = &v["payload"];
         let source = text(&v["type"]);
         let kind = text(&p["type"]);
         if source == "session_meta" {
+            self.positions.clear();
             self.mark.paginated = p["history_mode"] == "paginated";
             self.mark.segment = text(&p["id"]).into();
             self.mark.helpers = Default::default();
+            self.mark.suspended.clear();
+            self.mark.settled.clear();
+            self.mark.started = None;
             self.mark.native_turn = false;
             self.mark.turn.clear();
             self.mark.own = false;
@@ -200,50 +252,46 @@ impl Reader {
                 return;
             }
         }
-        let turn = p["turn_id"].as_str().or(p["turnId"].as_str());
-        if let Some(turn) = turn.filter(|s| !s.is_empty()) {
-            if self.mark.turn != turn {
-                self.mark.own = false;
-                self.mark.started = None;
-                self.mark.journal = Journal::default();
-            }
-            self.mark.turn = turn.into();
-            self.mark.native_turn = true;
-        }
         if source == "turn_context" {
             return;
         }
         if source == "event_msg" && kind == "task_started" {
-            self.mark.journal = Journal::default();
-            self.mark.started = millis(&p["started_at"]).or_else(|| millis(&v["timestamp"]));
+            self.mark.started = self.mark.started.or_else(|| millis(&p["started_at"])).or_else(|| millis(&v["timestamp"]));
             return;
         }
         if source == "event_msg" && matches!(kind, "task_complete" | "turn_aborted" | "task_failed")
         {
+            // Orca journal-codex-history.endedTurnSource: a completed event may carry an error.
             let status = match kind {
-                "turn_aborted" => "interrupted",
-                "task_failed" => "failed",
-                _ => "completed",
+                "turn_aborted" => TurnStatus::Interrupted,
+                "task_failed" => TurnStatus::Failed,
+                _ if !p["error"].is_null() => TurnStatus::Failed,
+                _ => TurnStatus::Completed,
             };
+            if status == TurnStatus::Failed && !p["error"].is_null() {
+                let reason = crate::providers::codex::turn_error(&p["error"]);
+                self.say(format!("{id}:error"),"error",cut(reason.into()));
+            }
             let elapsed = p["duration_ms"].as_u64().or_else(|| {
                 millis(&p["completed_at"])
                     .or_else(|| millis(&v["timestamp"]))?
                     .checked_sub(self.mark.started?)
             });
+            let first = self.mark.journal.first_row;
+            if self.mark.native_turn { self.mark.settled.insert(self.mark.turn.clone(), (status, elapsed)); }
             if let Some(mut opener) = self.mark.journal.opener.take()
                 && !self.mark.own
-                && !self.rows.iter().any(|r| r["id"] == opener["id"])
+                && !self.rows[first..].iter().any(|r| r["id"] == opener["id"])
             {
                 opener["turn"]["status"] = json!(status);
                 opener["turn"]["durationMs"] = json!(elapsed);
                 self.rows.push(opener);
             }
             if !self.mark.turn.is_empty() {
-                for row in self
-                    .rows
+                for row in self.rows[first..]
                     .iter_mut()
                     .rev()
-                    .take_while(|r| r["turn"]["id"] == self.mark.turn)
+                    .filter(|r| r["turn"]["id"] == self.mark.turn)
                 {
                     row["turn"]["status"] = json!(status);
                     row["turn"]["durationMs"] = json!(elapsed);
@@ -301,11 +349,7 @@ impl Reader {
                 image.id = format!("native:{}:media:{}", self.mark.turn, image.id);
                 let mut row = json!(image);
                 row["origin"] = json!("native");
-                if let Some(old) = self.rows.iter_mut().rev().find(|r| r["id"] == row["id"]) {
-                    *old = row;
-                } else {
-                    self.rows.push(row);
-                }
+                self.codex_snapshot(row);
             }
             return;
         }
@@ -588,8 +632,8 @@ fn intervening_usage_does_not_detach_local_image() -> Result<()> {
     assert_eq!(rows[1]["kind"], "image");
     Ok(())
 }
-#[test]
-fn paginated_steer_mirrors_across_reads() -> Result<()> {
+#[tokio::test]
+async fn paginated_steer_mirrors_across_reads() -> Result<()> {
     use std::io::Write;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("rollout.jsonl");
@@ -605,7 +649,7 @@ fn paginated_steer_mirrors_across_reads() -> Result<()> {
         json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}})
     )?;
     let mut mark = None;
-    let mut rows = Vec::new();
+    let store = crate::storage::Store::open(dir.path())?;
     for (n, body) in [(34697, "菜单"), (34951, "快捷键")] {
         let mut raw = vec![json!({"type":"input_text","text":body})];
         let mut blocks = vec![json!({"type":"text","text":body})];
@@ -619,16 +663,28 @@ fn paginated_steer_mirrors_across_reads() -> Result<()> {
         ] {
             writeln!(out, "{record}")?;
             let next = read(&path, "codex", mark)?;
-            rows.extend(next.rows);
+            store.import("s",next.rows,json!(next.mark),next.replace).await?;
             mark = serde_json::from_value(json!(next.mark))?;
         }
+        let answer = if n == 34697 { "先检查菜单" } else { "完成" };
+        writeln!(out,"{}",json!({"type":"event_msg","payload":{"turn_id":"turn","type":"item_completed","item":{"type":"AgentMessage","id":format!("reply{n}"),"text":answer}}}))?;
     }
+    writeln!(out,"{}",json!({"type":"event_msg","payload":{"turn_id":"turn","type":"task_complete"}}))?;
+    let next = read(&path,"codex",mark)?;
+    store.import("s",next.rows,json!(next.mark),next.replace).await?;
+    let rows = store.page("s",i64::MAX).await?.0;
     assert_eq!(rows, read(&path, "codex", None)?.rows);
+    drop(store);
+    assert_eq!(rows,crate::storage::Store::open(dir.path())?.page("s",i64::MAX).await?.0);
     assert_eq!(
         rows.iter().map(|r| text(&r["kind"])).collect::<Vec<_>>(),
-        ["user", "user", "image"]
+        ["user", "assistant", "user", "image", "assistant"]
     );
-    assert_eq!(rows[1]["text"], "快捷键");
+    assert_eq!(rows[2]["text"], "快捷键");
+    let entries = rows.iter().cloned().map(serde_json::from_value::<tedr_protocol::timeline::Entry>).collect::<serde_json::Result<Vec<_>>>()?;
+    let turns = tedr_protocol::timeline::project_turns(0,entries.len(),|i| &entries[i]);
+    assert_eq!(turns.len(),1);
+    for i in [1,4] { assert!(!turns[0].folds(i,&entries[i])); }
     assert!(!json!(rows).to_string().contains("tmp/"));
     Ok(())
 }

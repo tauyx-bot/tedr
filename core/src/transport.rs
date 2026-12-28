@@ -81,6 +81,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         "认证失败"
     );
     let mut events = core.tx.subscribe();
+    let inject_only = cfg!(feature = "automation") && hello["testInject"] == true;
     w.write_all(&frame(&core.snapshot())).await?;
     let c = Arc::new(Conn::default());
     let mut watches = HashMap::<u64, Watch>::new();
@@ -92,7 +93,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let rx = async {
         loop {
             tokio::select! {
-                event=events.recv()=>{
+                event=events.recv(), if !inject_only=>{
                     let event=match event{
                         Ok(event)=>event,
                         Err(RecvError::Closed)=>break,

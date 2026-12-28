@@ -9,6 +9,7 @@ fn fingerprint(v: impl Hash) -> u64 {
 }
 use gpui::SharedString;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use tedr_protocol::timeline::{Batch, Entry};
 
 const MAX_ENTRIES: usize = 16384;
@@ -38,7 +39,7 @@ pub(super) struct Row {
     pub divider: bool,
     pub failed: bool,
     pub time: SharedString,
-    pub answer: Option<(usize, usize)>,
+    pub answer: Option<Arc<[usize]>>,
     pub prompt: Option<usize>,
     pub expanded: bool,
 }
@@ -173,11 +174,11 @@ impl Transcript {
     pub fn text(&self, row: &Row) -> &str {
         self.messages[row.message].entry.detail_text()
     }
-    pub fn prompt(&self, index: usize) -> String {
-        self.messages[index].entry.text.clone()
+    pub fn prompt_id(&self, index: usize) -> String {
+        self.messages[index].entry.id.clone()
     }
-    pub fn answer(&self, range: (usize, usize)) -> String {
-        tedr_protocol::timeline::reply_text(self.messages[range.0..=range.1].iter().map(|m| &m.entry))
+    pub fn answer(&self, parts: &[usize]) -> String {
+        tedr_protocol::timeline::reply_text(parts.iter().map(|&i| &self.messages[i].entry))
     }
     pub fn source(&self, row: &Row) -> Option<&str> {
         self.messages.get(row.message)?.entry.image.as_deref()
@@ -237,7 +238,7 @@ impl Transcript {
     pub fn apply(&mut self, mut batch: Batch) {
         if let Some(id)=&self.sending && (batch.reset || batch.entries.iter().any(|e|&e.id==id)){self.sending=None;}
         if self.pending_prompt() && !batch.stale {
-            if batch.entries.is_empty() { return; }
+            if batch.entries.iter().all(Entry::is_patch) { return; }
             // The first authoritative window replaces the local user entry in this list.
             batch.reset = true;
         }
@@ -293,6 +294,24 @@ impl Transcript {
             .collect();
         let mut changed = reset;
         for mut entry in batch.entries {
+            if entry.kind == "toolUpdate" {
+                if let Some(&index) = indices.get(&entry.id) {
+                    let tool = &mut self.messages[index].entry;
+                    if tool.kind == "tool" && tool.turn.id == entry.turn.id && !tool.removed()
+                        && tool.status != entry.status {
+                        tool.status = entry.status;
+                        changed = true;
+                    }
+                }
+                continue;
+            }
+            if entry.kind == "turnUpdate" {
+                let start = indices.get(&entry.id).copied().unwrap_or_default();
+                for m in &mut self.messages[start..] {
+                    changed |= m.entry.settle_turn(&entry);
+                }
+                continue;
+            }
             entry.prepare_for_reading();
             if entry.id.is_empty() {
                 continue;
@@ -386,26 +405,15 @@ impl Transcript {
         &self,
         rows: &mut Vec<Row>,
         message: usize,
-        nested: bool,
-        completed: bool,
-        answer: Option<(usize, usize)>,
+        place: Placement,
+        answer: Option<&Arc<[usize]>>,
         prompt: Option<usize>,
     ) {
-        self.push_inner(rows, message, nested, completed, answer, prompt, false);
-    }
-    fn push_inner(
-        &self,
-        rows: &mut Vec<Row>,
-        message: usize,
-        nested: bool,
-        completed: bool,
-        answer: Option<(usize, usize)>,
-        prompt: Option<usize>,
-        linked: bool,
-    ) {
+        let nested = !matches!(place, Placement::Body);
+        let completed = matches!(place, Placement::Activity(true) | Placement::Linked);
         let m = &self.messages[message];
         let e = &m.entry;
-        let expanded = linked || self.expanded.contains(&e.id) || nested && e.kind == "thinking";
+        let expanded = matches!(place, Placement::Linked) || self.expanded.contains(&e.id) || nested && e.kind == "thinking";
         let failure = e.failure_parts().map(|(title,_)|title);
         let fold = failure.is_some() || e.tool_activity() || matches!(e.kind.as_str(), "thinking" | "compaction");
         let name = e.name.as_deref().unwrap_or("");
@@ -460,10 +468,16 @@ impl Transcript {
                 divider: false,
                 failed: matches!(e.status.as_deref(), Some("error" | "failed")),
                 time: e.time.clone().unwrap_or_default().into(),
-                answer: answer.filter(|_| last),
+                answer: answer.filter(|_| last).cloned(),
                 prompt,
                 expanded,
             });
         }
     }
+}
+
+enum Placement {
+    Body,
+    Activity(bool),
+    Linked,
 }

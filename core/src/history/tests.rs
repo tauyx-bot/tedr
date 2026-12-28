@@ -278,6 +278,128 @@ fn foreign_turn_does_not_consume_a_later_same_text_submission() {
     mark.user(None, None);
     assert!(!mark.own);
 }
+#[tokio::test]
+async fn codex_interleaved_turns_keep_openers_and_completed_items() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("rollout.jsonl");
+    let mut out = fs::File::create(&path)?;
+    writeln!(out,"{}",json!({"type":"session_meta","payload":{"history_mode":"paginated","id":"s"}}))?;
+    let mut mark = None;
+    let db = crate::storage::Store::open(dir.path())?;
+    for payload in [
+        json!({"type":"task_started","turn_id":"a","started_at":100}),
+        json!({"type":"item_completed","turn_id":"a","item":{"type":"UserMessage","id":"u","text":"first"}}),
+        json!({"type":"item_completed","turn_id":"a","item":{"type":"AgentMessage","id":"m","text":"answer"}}),
+        json!({"type":"item_started","turn_id":"a","item":{"type":"CommandExecution","id":"c","command":["check"]}}),
+        json!({"type":"task_started","turn_id":"b","started_at":102}),
+        json!({"type":"item_completed","turn_id":"b","item":{"type":"UserMessage","id":"u","text":"second"}}),
+        json!({"type":"item_started","turn_id":"a","item":{"type":"AgentMessage","id":"m","text":"stale"}}),
+        json!({"type":"task_complete","turn_id":"a","completed_at":105}),
+        json!({"type":"item_started","turn_id":"a","item":{"type":"AgentMessage","id":"m","text":"late"}}),
+        json!({"type":"item_completed","turn_id":"a","item":{"type":"CommandExecution","id":"c","command":["check"],"exit_code":1,"aggregated_output":"error"}}),
+        json!({"type":"item_completed","item":{"type":"CommandExecution","id":"c","command":["pwd"]}}),
+        json!({"type":"task_failed","turn_id":"b","completed_at":109}),
+    ] {
+        writeln!(out,"{}",json!({"type":"event_msg","payload":payload}))?;
+        let news = read(&path,"codex",mark)?;
+        let delta = db.import("s",news.rows,json!(news.mark),news.replace).await?;
+        if matches!(payload["type"].as_str(),Some("task_complete"|"task_failed")) {
+            let delta = delta.expect("settling an older turn must not reset the page");
+            assert_eq!(delta.len(),1);
+            assert_eq!(delta[0]["kind"],"turnUpdate");
+            assert_eq!(delta[0]["text"],"");
+        }
+        mark = serde_json::from_value(db.get("native","s").await?)?;
+    }
+    let rows = read(&path,"codex",None)?.rows;
+    assert_eq!(show(&rows),["user:first","assistant:answer","tool:check","user:second","result:error","tool:pwd"]);
+    assert_eq!(rows[2]["status"], "failed");
+    assert_eq!(rows[4]["turn"]["id"],"a");
+    assert_eq!(rows[5]["turn"]["id"],"b");
+    for (i,status,ms) in [(0,"completed",5000),(2,"completed",5000),(4,"completed",5000),(3,"failed",7000)] {
+        assert_eq!(rows[i]["turn"]["status"],status);
+        assert_eq!(rows[i]["turn"]["durationMs"],ms);
+    }
+    drop(db);
+    let db = crate::storage::Store::open(dir.path())?;
+    assert_eq!(db.page("s",i64::MAX).await?.0,rows);
+    Ok(())
+}
+#[test]
+fn pi_receipt_is_scoped_to_the_submitted_branch() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("pi.jsonl");
+    let mut out = fs::File::create(&path)?;
+    writeln!(out,"{}",json!({"type":"session","version":3}))?;
+    writeln!(out,"{}",json!({"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"old"}}))?;
+    let mut mark = read(&path,"pi",None)?.mark;
+    mark.sent("submission",None);
+    writeln!(out,"{}",json!({"type":"message","id":"external","parentId":null,
+        "message":{"role":"user","timestamp":6,"content":"outside"}}))?;
+    let changed = read(&path,"pi",Some(mark))?;
+    assert_eq!(changed.mark.pi_leaf.as_deref(),Some("external"));
+    let mut mark: Mark = serde_json::from_value(json!(changed.mark))?;
+    mark.confirm("submission","pi:7".into());
+    writeln!(out,"{}",json!({"type":"message","id":"other","parentId":null,
+        "message":{"role":"user","timestamp":7,"content":"same"}}))?;
+    let news = read(&path,"pi",Some(mark))?;
+    assert!(news.replace && news.mark.unmatched);
+    assert_eq!(show(&news.rows),["user:same"]);
+    writeln!(out,"{}",json!({"type":"message","id":"mine","parentId":"a",
+        "message":{"role":"user","timestamp":7,"content":"same"}}))?;
+    let next = read(&path,"pi",Some(news.mark))?;
+    assert!(next.replace && !next.mark.unmatched);
+    assert_eq!(show(&next.rows),["user:old"]);
+    Ok(())
+}
+#[test]
+fn pi_discarded_branch_does_not_conflict_with_confirmed_entry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("pi.jsonl");
+    let mut out = fs::File::create(&path)?;
+    writeln!(out,"{}",json!({"type":"session","version":3}))?;
+    for id in ["discarded","confirmed"] {
+        writeln!(out,"{}",json!({"type":"message","id":id,"parentId":null,
+            "message":{"role":"user","timestamp":7,"content":"same"}}))?;
+    }
+    let mut mark = Mark::default();
+    mark.sent("submission",None);
+    mark.confirm("submission","pi:7".into());
+    let news = read(&path,"pi",Some(mark))?;
+    assert!(news.rows.is_empty());
+    assert_eq!(news.mark.pi_leaf.as_deref(),Some("confirmed"));
+    assert!(!news.mark.unmatched);
+    Ok(())
+}
+#[test]
+fn pi_same_stamp_preserves_confirmed_parent_across_rebuild() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("pi.jsonl");
+    let mut out = fs::File::create(&path)?;
+    writeln!(out, "{}", json!({"type":"session","version":3}))?;
+    writeln!(out, "{}", json!({"type":"message","id":"root","parentId":null,
+        "message":{"role":"assistant","content":"start","stopReason":"stop"}}))?;
+    let mut mark = read(&path, "pi", None)?.mark;
+    mark.sent("submission", None);
+    mark.confirm("submission", "pi:7".into());
+    for (id, parent) in [("mine", "root"), ("external", "mine")] {
+        writeln!(out, "{}", json!({"type":"message","id":id,"parentId":parent,
+            "message":{"role":"user","timestamp":7,"content":"same"}}))?;
+    }
+    writeln!(out, "{}", json!({"type":"message","id":"end","parentId":"external",
+        "message":{"role":"assistant","content":"done","stopReason":"stop"}}))?;
+    let delta = read(&path, "pi", Some(mark))?;
+    assert_eq!(show(&delta.rows), ["user:same", "assistant:done"]);
+    assert_eq!(delta.rows[0]["id"], "native:pi:external");
+    assert!(!delta.mark.unmatched);
+    let mut cached: Mark = serde_json::from_value(json!(delta.mark))?;
+    cached.version = 0;
+    let rebuilt = read(&path, "pi", Some(cached))?;
+    assert!(rebuilt.replace);
+    assert_eq!(rebuilt.rows[1..], delta.rows);
+    Ok(())
+}
+
 #[test]
 fn pi_ambiguous_user_stamp_does_not_consume_a_receipt() -> Result<()> {
     let dir=tempfile::tempdir()?;
@@ -343,25 +465,187 @@ fn late_helper_result_keeps_parent_after_reopen() -> Result<()> {
     assert_eq!(next.rows,read(&path,"codex",None)?.rows);
     Ok(())
 }
+#[tokio::test]
+async fn cursor_named_history_matches_acp_replay() -> Result<()> {
+    use crate::providers::orca_acp_replay::Replay;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("store.db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("CREATE TABLE blobs(data BLOB)")?;
+    let mut replay = Replay::default();
+    replay.begin(1, "s");
+    let mut mark = None;
+    let cache = tempfile::tempdir()?;
+    let importing = crate::storage::Store::open(cache.path())?;
+    let image = json!({"type":"image","mimeType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="});
+    for prompt in ["one", "two", "image-only", "wrapped"] {
+        for (role, update, message) in [("user", "user_message_chunk", "q"), ("assistant", "agent_message_chunk", "a")] {
+            let mut blocks = if role == "user" && prompt == "image-only" {
+                vec![image.clone(),image.clone()]
+            } else if role == "user" && prompt == "wrapped" {
+                vec![json!({"type":"text","text":"<summary><user_query>old</user_query></summary><transcript_location>internal</transcript_location><user_"}),
+                    json!({"type":"text","text":"query>same</user_query>"}),image.clone(),image.clone()]
+            } else if role == "user" {
+                vec![json!({"type":"text","text":"internal context","_meta":{"displayText":"sa"}}),
+                    json!({"type":"text","text":"me"}),image.clone(),image.clone()]
+            } else {
+                vec![json!({"type":"text","text":"first"}),json!({"type":"reasoning","text":"why"}),
+                    json!({"type":"text","text":" "}),json!({"type":"reasoning","text":"?"}),
+                    json!({"type":"resource","resource":{"uri":"file:///example","text":"inline "}}),json!({"type":"text","text":"last"}),
+                    image.clone(),json!({"type":"resource_link","name":"doc","uri":"https://example.org"})]
+            };
+            if prompt == "two" && role == "user" { blocks.rotate_right(2); }
+            let split = role == "assistant" && prompt == "wrapped";
+            let boundary = blocks.len();
+            if split { blocks.extend_from_within(boundary-2..); }
+            for (i,part) in blocks.chunks(if split || role == "user" { 1 } else { boundary }).enumerate() {
+                let content = if split && i == 0 { part[0]["text"].clone() } else { json!(part) };
+                let blob = json!({"role":role,"promptId":prompt,"messageId":message,"content":content});
+                db.execute("INSERT INTO blobs VALUES(?)", [blob.to_string()])?;
+                let news = read(&path, "cursor", mark)?;
+                importing.import("s",news.rows,json!(news.mark),news.replace).await?;
+                mark = serde_json::from_value(json!(news.mark))?;
+            }
+            for mut block in blocks {
+                let channel = if block["type"] == "reasoning" {
+                    block["type"] = json!("text");
+                    "agent_thought_chunk"
+                } else { update };
+                assert!(replay.route(&json!({"method":"session/update","params":{"sessionId":"s",
+                    "_meta":{"promptId":prompt},"update":{"sessionUpdate":channel,"messageId":message,"content":block}}})));
+            }
+        }
+    }
+    drop(importing);
+    let reopened = crate::storage::Store::open(cache.path())?;
+    let incremental = reopened.page("s",i64::MAX).await?.0;
+    assert_eq!(incremental.len(),30);
+    assert_eq!(incremental[0]["text"],"same");
+    assert_eq!(incremental[7]["text"],"same");
+    assert_eq!(incremental[21]["text"],"same");
+    assert_eq!(incremental[24]["text"],"first inline last");
+    assert_eq!(incremental[25]["text"],"why?");
+    assert_eq!(incremental,read(&path,"cursor",None)?.rows);
+    let rows = incremental.iter().cloned().map(serde_json::from_value::<tedr_protocol::timeline::Entry>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    assert_eq!(rows.len(),30);
+    assert_ne!(rows[26].id,rows[28].id);
+    assert_ne!(rows[27].id,rows[29].id);
+    for (i,turn) in rows.chunks_exact(7).enumerate() {
+        assert_eq!(turn[0].text,if i == 2 {""} else {"same"});
+        assert!(turn[1].image.is_some() && !turn[1].output_image());
+        assert_ne!(turn[1].id,turn[2].id);
+        assert_eq!(turn[3].text,"first inline last");
+        assert_eq!(turn[4].text,"why?");
+        assert!(turn[5].output_image());
+        assert_eq!(turn[6].kind,"resource");
+    }
+    let mut expected = replay.project()?;
+    assert_eq!(expected.len(),rows.len());
+    assert_eq!(expected[21].text,"same");
+    assert_eq!(rows,expected);
+    let mut plan = tedr_protocol::timeline::Entry { id:"step".into(), kind:"plan".into(), text:"steps".into(), ..Default::default() };
+    plan.turn.id = "one".into();
+    expected.insert(1,plan);
+    for row in &mut expected { row.turn.status = Some(tedr_protocol::timeline::TurnStatus::Completed); }
+    for first in [true,false] {
+        let root = tempfile::tempdir()?;
+        let store = crate::storage::Store::open(root.path())?;
+        if first { store.import("s",incremental.clone(),json!(mark),true).await?; }
+        store.catch_up("s",expected.clone()).await?;
+        store.import("s",incremental.clone(),json!(mark),true).await?;
+        drop(store);
+        let reopened = crate::storage::Store::open(root.path())?;
+        let saved = reopened.page("s",i64::MAX).await?.0.into_iter()
+            .map(serde_json::from_value::<tedr_protocol::timeline::Entry>).collect::<serde_json::Result<Vec<_>>>()?;
+        assert_eq!(saved,expected);
+    }
+    Ok(())
+}
+#[test]
+fn cursor_rechecks_prefix_when_tail_is_unchanged() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("store.db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("CREATE TABLE blobs(data BLOB)")?;
+    for (role, body) in [("user", "old"), ("assistant", "tail")] {
+        db.execute("INSERT INTO blobs VALUES(?)", [json!({"role":role,"content":body}).to_string()])?;
+    }
+    let first = read(&path, "cursor", None)?;
+    db.execute("UPDATE blobs SET data=? WHERE rowid=1", [json!({"role":"user","content":"new"}).to_string()])?;
+    let next = read(&path, "cursor", Some(first.mark))?;
+    assert!(next.replace);
+    assert_eq!(show(&next.rows), ["user:new", "assistant:tail"]);
+    assert_eq!(next.rows, read(&path, "cursor", None)?.rows);
+    assert!(read(&path, "cursor", Some(next.mark))?.rows.is_empty());
+    Ok(())
+}
 #[test]
 fn cursor_replacement_cannot_reuse_rowid_as_receipt() -> Result<()> {
     let dir=tempfile::tempdir()?;
     let path=dir.path().join("store.db");
     let db=rusqlite::Connection::open(&path)?;
     db.execute_batch("CREATE TABLE blobs(data BLOB)")?;
-    let user=|prompt| json!({"role":"user","content":"same","promptId":prompt}).to_string();
+    let user=|prompt| json!({"role":"user","content":"same","promptId":prompt,"messageId":"q"}).to_string();
     db.execute("INSERT INTO blobs VALUES(?)",[user("mine")])?;
     let mut mark=Mark::default();
     mark.sent("r",None);
     mark.confirm("r","mine".into());
     let first=read(&path,"cursor",Some(mark))?;
     assert!(first.rows.is_empty());
+    let photo=json!({"role":"user","promptId":"mine","messageId":"q","content":[{"type":"image","mimeType":"image/png","data":"AA=="}]});
+    db.execute("INSERT INTO blobs VALUES(?)",[photo.to_string()])?;
+    let next=read(&path,"cursor",Some(first.mark))?;
+    assert!(next.rows.is_empty());
+    db.execute("INSERT INTO blobs VALUES(?)",[user("second")])?;
+    db.execute("INSERT INTO blobs VALUES(?)",[photo.to_string()])?;
+    db.execute("INSERT INTO blobs VALUES(?)",[json!({"role":"assistant","content":"reply"}).to_string()])?;
+    let late=read(&path,"cursor",Some(next.mark))?;
+    assert_eq!(show(&late.rows),["user:same","assistant:reply"]);
+    assert!(late.rows.iter().all(|row| row["turn"]["id"] == "second"));
+    db.execute("DELETE FROM blobs WHERE rowid>1",[])?;
     db.execute("UPDATE blobs SET data=?",[user("external")])?;
-    let replaced=read(&path,"cursor",Some(first.mark))?;
+    let replaced=read(&path,"cursor",Some(late.mark))?;
     assert!(replaced.replace);
     assert_eq!(show(&replaced.rows),["user:same"]);
     Ok(())
 }
+#[tokio::test]
+async fn cursor_late_result_uses_prompt_without_switching_active_turn() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("store.db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("CREATE TABLE blobs(data BLOB)")?;
+    let add = |v: V| db.execute("INSERT INTO blobs VALUES(?)", [v.to_string().into_bytes()]);
+    for prompt in ["a", "b"] {
+        add(json!({"role":"user","promptId":prompt,"content":"same"}))?;
+        add(json!({"role":"assistant","content":[{"type":"tool-call","toolName":"Shell","toolCallId":"t"}]}))?;
+    }
+    let first = read(&path, "cursor", None)?;
+    add(json!({"role":"tool","_meta":{"promptId":"a"},"content":[{"type":"tool-result","toolCallId":"t","isError":true,"result":"failed"}]}))?;
+    add(json!({"role":"assistant","content":"done"}))?;
+    let full = read(&path, "cursor", None)?;
+    assert_eq!(full.rows[1]["status"], "failed");
+    assert_eq!(full.rows[3]["status"], "completed");
+    assert_eq!(full.rows.iter().map(|r| text(&r["turn"]["id"])).collect::<Vec<_>>(), ["a","a","b","b","a","b"]);
+    let root = tempfile::tempdir()?;
+    let store = crate::storage::Store::open(root.path())?;
+    store.import("s", first.rows, json!(first.mark), first.replace).await?;
+    let delta = read(&path, "cursor", serde_json::from_value(store.get("native", "s").await?)?)?;
+    assert_eq!(delta.rows[0]["id"], full.rows[1]["id"]);
+    assert_eq!(delta.rows[0]["updateOnly"], true);
+    assert_eq!(delta.rows[1..], full.rows[4..]);
+    let batch = store.import("s", delta.rows, json!(delta.mark), delta.replace).await?.unwrap();
+    let patch: tedr_protocol::timeline::Entry = serde_json::from_value(batch[0].clone())?;
+    assert!(patch.is_patch());
+    assert_eq!(patch.status.as_deref(), Some("failed"));
+    assert_eq!(patch.turn.id, "a");
+    drop(store);
+    let reopened = crate::storage::Store::open(root.path())?;
+    assert_eq!(reopened.page("s", i64::MAX).await?.0, full.rows);
+    Ok(())
+}
+
 #[test]
 fn cursor_record_reads_only_new_rows() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -391,6 +675,13 @@ fn cursor_record_reads_only_new_rows() -> Result<()> {
     let mark = foreign.mark;
     add(json!({"role":"user","promptId":"receipt","content":"<user_query>继续\nC:/a.png</user_query>"}))?;
     add(json!({"role":"assistant","content":[{"type":"text","text":"自己的"}]}))?;
-    assert!(read(&path, "cursor", Some(mark))?.rows.is_empty());
+    let local = read(&path, "cursor", Some(mark))?;
+    assert!(local.rows.is_empty());
+    add(json!({"role":"assistant","promptId":"other","content":"迟到的外部回复"}))?;
+    add(json!({"role":"user","promptId":"next","content":"下一轮"}))?;
+    add(json!({"role":"assistant","promptId":"receipt","content":"已保存的本地回复"}))?;
+    add(json!({"role":"assistant","content":"下一轮回复"}))?;
+    let late = read(&path, "cursor", Some(local.mark))?;
+    assert_eq!(show(&late.rows), ["assistant:迟到的外部回复", "user:下一轮", "assistant:下一轮回复"]);
     Ok(())
 }

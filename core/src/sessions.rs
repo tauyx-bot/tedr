@@ -2,14 +2,13 @@ use tedr_protocol::{
     DeliveryState, RequestId, SessionId, SessionStatus, WriteState, control::Action,
 };
 type Images = Vec<(PathBuf, String)>;
-#[derive(Clone)]
 struct Submission {
     id: String,
     text: String,
-    images: Images,
+    images: Vec<String>,
 }
 impl Submission {
-    fn new(request: Option<RequestId>, text: String, images: Images) -> Result<Self> {
+    fn new(request: Option<RequestId>, text: String, images: Vec<String>) -> Result<Self> {
         let id = request.ok_or_else(|| anyhow!("缺少请求 ID"))?.0;
         ensure!(!id.is_empty(), "缺少请求 ID");
         Ok(Self { id, text, images })
@@ -182,10 +181,10 @@ impl Live {
             }
         }
         self.row.view.capabilities = caps.into_iter().map(str::to_owned).collect();
-        let levels = core.levels(
+        let levels = self.agent.as_ref().and_then(Agent::session_levels).unwrap_or_else(|| core.levels(
             self.kind(),
             self.row.view.settings.model.as_deref().unwrap_or_default(),
-        );
+        ));
         self.row.view.settings.reasoning = levels;
         self.row.view.settings.confirmed = writable;
         core.patch(&self.row);
@@ -212,8 +211,13 @@ impl Live {
         if !self.turn.is_empty() && e.get("turn").is_none() {
             e["turn"] = json!({"id":self.stream.turn_id});
         }
-        core.db.upsert(self.id(), vec![e.clone()]).await?;
-        self.timeline(core, vec![e], own);
+        self.record_batch(core, vec![e], own).await
+    }
+    async fn record_batch(&self, core: &Core, rows: Vec<V>, own: Option<&str>) -> Result<()> {
+        if !rows.is_empty() {
+            let saved = core.db.upsert(self.id(), rows).await?;
+            self.timeline(core, saved, own);
+        }
         Ok(())
     }
     fn history_unmatched(&self, core: &Core) {
@@ -328,7 +332,7 @@ impl Live {
         let result = tokio::time::timeout(Duration::from_secs(timeout), async {
             let (mut a, events) = started?;
             a.open(&cwd, Some(&native)).await?;
-            let entries = a.pipe.take_replay().project()?;
+            let entries = a.restored_entries()?;
             Ok::<_, anyhow::Error>((a, events, entries))
         })
         .await
@@ -405,7 +409,7 @@ impl Live {
             .to_string();
         let plan = args[..args.len() - 1].iter().any(|v| v == "--plan");
         ensure!(core.has_model(&kind, &model), "请选择可用模型");
-        let r = Submission::new(request, message.clone(), images)?;
+        let r = Submission::new(request, message.clone(), images.into_iter().map(|(_, p)| p).collect())?;
         let (mut a, events) = core.startup(&kind, &cwd).await?;
         a.open(&cwd, None).await?;
         if a.settings.model.as_deref() != Some(model.as_str()) {
@@ -426,7 +430,7 @@ impl Live {
         let mut s = slot.lock().await;
         s.agent = Some(a);
         s.listen(core, &slot, events);
-        if let Err(e) = s.submit(core, r).await {
+        if let Err(e) = s.submit(core, &r).await {
             if s.turn.is_empty() {
                 s.invalidate();
                 core.discard_reservation(&id, &slot);
@@ -435,25 +439,15 @@ impl Live {
         }
         Ok(json!({"ok":true,"type":"run","sessionId":id}))
     }
-    async fn submit(&mut self, core: &Arc<Core>, r: Submission) -> Result<()> {
+    async fn submit(&mut self, core: &Arc<Core>, r: &Submission) -> Result<()> {
         let id = r.id.as_str();
         ensure!(!id.is_empty() && !self.sent.contains(id), "消息已提交");
-        let mut paths = vec![];
-        for (_, p) in &r.images {
-            ensure!(PathBuf::from(p).is_file(), "附件不可用");
-            paths.push(p.to_string());
-        }
         let message = r.text.as_str();
-        ensure!(!message.trim().is_empty() || !paths.is_empty());
-        let stop = self.stop.clone();
-        let result = self
-            .agent
-            .as_mut()
-            .ok_or_else(|| anyhow!("连接不可用"))?
-            .prompt(message, &paths, id, &stop)
-            .await;
-        if let Err(e) = result {
-            return Err(match AgentError::of(&e) {
+        ensure!(!message.trim().is_empty() || !r.images.is_empty());
+        let agent = self.agent.as_mut().ok_or_else(|| anyhow!("连接不可用"))?;
+        let images = match agent.prompt(message, &r.images, id, &self.stop).await {
+            Ok(images) => images,
+            Err(e) => return Err(match AgentError::of(&e) {
                 Some(AgentError::Timeout | AgentError::Disconnected | AgentError::Unconfirmed) => {
                     self.fail(core, &e).await;
                     AgentError::Unconfirmed.into()
@@ -463,17 +457,13 @@ impl Live {
                     e
                 }
                 _ => e,
-            });
-        }
+            }),
+        };
         self.last = Instant::now();
         self.turn = id.to_string();
         self.stream.started = Instant::now();
-        self.stream.turn_id = self
-            .agent
-            .as_ref()
-            .map(|a| a.turn.clone())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| id.to_owned());
+        let handled = agent.turn.is_empty();
+        self.stream.turn_id = if handled { id.into() } else { agent.turn.clone() };
         self.sent.insert(id.to_string());
         self.stopped = false;
         self.recent.push_back(id.to_owned());
@@ -486,11 +476,14 @@ impl Live {
         self.row.view.actions.clear();
         self.row.view.updated_at = now() as i64;
         self.publish(core);
-        let handled = self.agent.as_ref().is_some_and(|a| a.turn.is_empty());
-        if !handled { self.claim(core, &r).await?; }
+        if !handled { self.claim(core, r).await?; }
         let opener = json!({"kind":"user","id":id,"text":message,"turn":{"id":self.stream.turn_id,"status":"running"}});
         self.stream.opener = Some(opener.clone());
-        self.record(core, opener, Some(id)).await?;
+        let mut rows = vec![opener];
+        rows.extend(images.into_iter().enumerate().map(|(i, image)| json!({
+            "kind":"image","id":format!("{id}:image:{i}"),"text":"","image":image,"turn":{"id":self.stream.turn_id}
+        })));
+        self.record_batch(core, rows, Some(id)).await?;
         if handled { Box::pin(self.finish(core, "")).await } else { self.save(core).await }
     }
     pub async fn dispatch(
@@ -504,7 +497,7 @@ impl Live {
             return Ok(json!({"ok":true,"type":"check"}));
         }
         let slot = core.slot(&id.0)?;
-        if matches!(action,Action::Send{..}) {
+        if matches!(action,Action::Send{..} | Action::Resend{..}) {
             let _connected=slot.connecting.lock().await;
             Self::refresh(core,&id.0).await?;
         }
@@ -518,7 +511,12 @@ impl Live {
         );
         s.last = Instant::now();
         let op = match action {
-            Action::Send { text, images } => {
+            Action::Send { .. } | Action::Resend { .. } => {
+                let (text, images) = match action {
+                    Action::Send { text, images } => (text, images.into_iter().map(|(_, p)| p).collect()),
+                    Action::Resend { source } => core.db.prompt(&id.0, source).await?,
+                    _ => unreachable!(),
+                };
                 let r = Submission::new(request, text, images)?;
                 ensure!(s.ask.is_none(), "请先回答当前请求");
                 if s.row.view.status == SessionStatus::Working {
@@ -530,7 +528,7 @@ impl Live {
                     s.queue.push_back(r);
                     return Ok(json!({"ok":true,"type":"send","delivery":"queued"}));
                 }
-                s.submit(core, r).await?;
+                s.submit(core, &r).await?;
                 return Ok(json!({"ok":true,"type":"send","delivery":"submitted"}));
             }
             Action::Interrupt { .. } => {
@@ -547,9 +545,9 @@ impl Live {
                     .agent
                     .as_mut()
                     .ok_or_else(|| anyhow!("此会话不能更改设置"))?;
-                a.set(&op, &value).await?;
+                let result = a.set(&op, &value).await;
                 s.row.view.settings = a.settings.clone();
-                if op != "set_permission_mode" {
+                if result.is_ok() && op != "set_permission_mode" {
                     core.remember(
                         s.kind(),
                         s.row.view.settings.model.as_deref().unwrap_or_default(),
@@ -560,6 +558,7 @@ impl Live {
                 }
                 s.publish(core);
                 s.save(core).await?;
+                result?;
                 "setting"
             }
             Action::Queue { queue_id, op } => {
@@ -612,7 +611,7 @@ impl Live {
             && self.ask.is_none()
             && let Some(r) = self.queue.pop_front()
         {
-            match self.submit(core, r.clone()).await {
+            match self.submit(core, &r).await {
                 Ok(()) => self.delivery(core, &r, DeliveryState::Submitted),
                 Err(e) => {
                     // The rest of the queue waits for the user.

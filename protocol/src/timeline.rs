@@ -153,31 +153,63 @@ impl Entry {
     pub fn process_activity(&self) -> bool {
         !self.removed() && (self.tool_activity() || matches!(self.kind.as_str(), "thinking" | "plan"))
     }
+    pub fn is_patch(&self) -> bool {
+        matches!(self.kind.as_str(), "turnUpdate" | "toolUpdate")
+    }
+
+    /// The opener can be outside the loaded page. Never insert it as a new row.
+    pub fn settle_turn(&mut self, update: &Self) -> bool {
+        if self.turn.id.is_empty() || self.turn.id != update.turn.id
+            || (self.turn.status.is_some() && self.id != update.id)
+            || !update.settled()
+        {
+            return false;
+        }
+        self.turn.status = update.turn.status;
+        self.turn.duration_ms = update.turn.duration_ms;
+        true
+    }
+
+    pub fn same_item(&self, previous: &Self) -> bool {
+        self.id == previous.id && self.kind == previous.kind && self.turn.id == previous.turn.id
+            && self.turn.item_id == previous.turn.item_id && self.call_id == previous.call_id
+    }
+
+    pub fn terminal_status(status: Option<&str>) -> bool {
+        matches!(status, Some("completed" | "failed" | "interrupted"))
+    }
+
+    fn settled(&self) -> bool {
+        matches!(self.turn.status, Some(TurnStatus::Completed | TurnStatus::Interrupted | TurnStatus::Failed))
+    }
+
+    pub fn stale_replay(&self, previous: &Self) -> bool {
+        Self::stale_snapshot(previous.status.as_deref(), self.status.as_deref(), previous.settled(), self.settled())
+    }
+
+    pub fn stale_snapshot(old: Option<&str>, new: Option<&str>, was_settled: bool, settled: bool) -> bool {
+        old == Some("removed") || (new != Some("removed") && (
+            (was_settled && !settled) || (Self::terminal_status(old) && new == Some("running"))
+        ))
+    }
+
     /// Only an explicitly settled snapshot can shorten a streamed reply.
     pub fn reconcile_replay(&self, previous: &Self) -> Option<Self> {
-        if self.id != previous.id
-            || self.kind != previous.kind
-            || self.turn.id != previous.turn.id
-            || self.turn.item_id != previous.turn.item_id
-            || self.call_id != previous.call_id
-            || previous.removed()
-        {
+        if !self.same_item(previous) || self == previous || self.stale_replay(previous) {
             return None;
         }
-        let settled = |s| {
-            matches!(s, Some(TurnStatus::Completed | TurnStatus::Interrupted | TurnStatus::Failed))
-        };
         if self.removed() {
             return Some(self.clone());
         }
-        if settled(previous.turn.status) && !settled(self.turn.status) {
-            return None;
-        }
         let mut next = self.clone();
         match self.kind.as_str() {
+            "user" if self.settled() => {
+                next = previous.clone();
+                next.turn.status = self.turn.status;
+            }
             "assistant" | "thinking" => {
                 if self.text.is_empty()
-                    || (!settled(self.turn.status) && !self.text.starts_with(&previous.text))
+                    || (!self.settled() && !self.text.starts_with(&previous.text))
                 {
                     return None;
                 }

@@ -126,7 +126,21 @@ fn visible_commentary_is_copyable(){
     b.entries[0].turn.phase=tedr_protocol::timeline::MessagePhase::Commentary;
     let mut transcript=Transcript::default();
     transcript.apply(b);
-    assert_eq!(transcript.answer(transcript.rows.last().unwrap().answer.unwrap()),"用户追加前的答复");
+    assert_eq!(transcript.answer(transcript.rows.last().unwrap().answer.as_deref().unwrap()),"用户追加前的答复");
+}
+#[test]
+fn interleaved_answer_copies_only_its_own_parts() {
+    let mut b = batch("");
+    b.entries = [("a", "user"), ("a", "assistant"), ("b", "user"), ("b", "assistant"),
+        ("a", "assistant")].iter().enumerate().map(|(i,&(turn,kind))| {
+        let mut row = Entry { id:format!("r{i}"), kind:kind.into(), text:format!("part{i}"), ..Default::default() };
+        row.turn.id = turn.into();
+        row
+    }).collect();
+    let mut t = Transcript::default();
+    t.apply(b);
+    let answers = t.rows.iter().filter_map(|r| r.answer.as_deref().map(|a| t.answer(a))).collect::<Vec<_>>();
+    assert_eq!(answers, ["part3", "part1\n\npart4"]);
 }
 #[test]
 fn late_activity_keeps_one_disclosure_and_its_own_prompt() {
@@ -142,9 +156,9 @@ fn late_activity_keeps_one_disclosure_and_its_own_prompt() {
     assert_eq!(t.rows.iter().filter(|r| r.kind.as_ref()=="process").count(),1);
     let last=t.rows.last().unwrap();
     assert_eq!(last.prompt,Some(0));
-    assert_eq!(t.prompt(last.prompt.unwrap()),t.text(&t.rows[0]));
+    assert_eq!(t.prompt_id(last.prompt.unwrap()), t.rows[0].id.as_ref());
     assert_eq!(t.text(last),last.body.as_ref());
-    assert_eq!(t.answer(last.answer.unwrap()),"words5");
+    assert_eq!(t.answer(last.answer.as_deref().unwrap()),"words5");
     t.process("turn:a");
     assert_eq!(t.rows.iter().filter(|r| r.kind.as_ref()=="tools").count(),2);
     assert_eq!(t.rows.iter().filter(|r| r.kind.as_ref()=="assistant").map(|r|r.message).collect::<Vec<_>>(),[3,5]);
@@ -162,7 +176,7 @@ fn steer_keeps_previous_and_first_split_reply() {
     let mut t=Transcript::default();
     t.apply(b);
     assert_eq!(t.rows.iter().filter(|r|r.kind.as_ref()!="process").map(|r|r.message).collect::<Vec<_>>(),[0,1,4,3,6,8,12]);
-    assert_eq!(t.answer(t.rows.last().unwrap().answer.unwrap()),"part12");
+    assert_eq!(t.answer(t.rows.last().unwrap().answer.as_deref().unwrap()),"part12");
 }
 
 #[test]
@@ -196,7 +210,7 @@ fn whole_turn_is_one_disclosure_after_pagination_and_settle(){
     assert_eq!(t.rows.iter().filter(|r|r.kind.as_ref()=="tools").count(),2);
     let mut finished=batch("");let mut opener=t.messages[0].entry.clone();opener.turn.status=Some(TurnStatus::Completed);opener.turn.duration_ms=Some(86000);finished.entries=vec![opener];t.apply(finished);
     assert_eq!(t.rows.len(),4);assert_eq!(t.rows[1].title.as_ref(),"用时 1分钟26秒");
-    assert_eq!(t.answer(t.rows.last().unwrap().answer.unwrap()),"text-5\n\ntext-6");
+    assert_eq!(t.answer(t.rows.last().unwrap().answer.as_deref().unwrap()),"text-5\n\ntext-6");
     t.process("turn:native");assert_eq!(t.rows.last().unwrap().key,last);
     assert_eq!(t.rows.iter().filter(|r|r.answer.is_some()).count(),1);
     assert!(!t.rows.iter().any(|r|r.kind.as_ref()=="tool"));
@@ -235,6 +249,61 @@ fn markdown_tail_preserves_fenced_code_and_previous_identity() {
         t.rows.iter().map(|r| r.body.as_ref()).collect::<String>(),
         text + "新增"
     );
+}
+
+#[test]
+fn tool_status_patch_never_appends_an_unloaded_tool() {
+    let mut t = Transcript::default();
+    let mut page = batch("command");
+    page.has_more = Some(true);
+    let tool = &mut page.entries[0];
+    tool.kind = "tool".into();
+    tool.id = "loaded".into();
+    tool.turn.id = "a".into();
+    t.apply(page);
+    let mut patch = batch("");
+    patch.entries = ["older", "loaded"].map(|id| {
+        let mut e = batch("").entries.pop().unwrap();
+        e.kind = "toolUpdate".into();
+        e.id = id.into();
+        e.turn.id = "a".into();
+        e.status = Some("failed".into());
+        e
+    }).into();
+    t.apply(patch);
+    assert_eq!(t.messages.len(), 1);
+    assert_eq!(t.messages[0].entry.status.as_deref(), Some("failed"));
+    assert_eq!(t.messages[0].entry.text, "command");
+    assert!(t.has_more);
+}
+
+#[test]
+fn settle_without_loaded_opener_keeps_paginated_rows() {
+    let mut t = Transcript::default();
+    let mut page = batch("");
+    page.has_more = Some(true);
+    page.entries = (0..101).map(|i| {
+        let mut e = batch("answer").entries.pop().unwrap();
+        e.id = i.to_string();
+        e.turn.id = if i % 2 == 0 { "a" } else { "b" }.into();
+        e
+    }).collect();
+    t.apply(page);
+    let mut patch = batch("");
+    let e = &mut patch.entries[0];
+    e.kind = "turnUpdate".into();
+    e.id = "opener".into();
+    e.turn.id = "a".into();
+    e.turn.status = Some(tedr_protocol::timeline::TurnStatus::Completed);
+    e.turn.duration_ms = Some(5000);
+    t.apply(patch);
+    assert!(t.has_more);
+    assert_eq!(t.messages.len(),101);
+    for (i,m) in t.messages.iter().enumerate() {
+        assert_eq!(m.entry.id,i.to_string());
+        assert_eq!(m.entry.text,"answer");
+        assert_eq!(m.entry.turn.duration_ms,(i%2==0).then_some(5000));
+    }
 }
 
 fn batch(text: &str) -> Batch {
@@ -338,6 +407,22 @@ fn collapsed_summary_counts_files_once_even_when_result_arrives_first() {
     t.process("turn:part0");
     assert!(t.rows.iter().any(|r|r.title.as_ref()=="修改 1 个文件 · 1 项失败"));
 }
+#[test]
+fn image_only_input_has_no_empty_bubble_and_keeps_retry_target() {
+    for text in ["", "（图片）"] {
+        let mut b = batch(text);
+        b.entries[0].kind = "user".into();
+        let id = b.entries[0].id.clone();
+        b.entries.push(Entry { id:"photo".into(), kind:"image".into(), image:Some("data:image/png;base64,AA==".into()), ..Default::default() });
+        b.entries.push(Entry { id:"reply".into(), kind:"assistant".into(), text:"done".into(), ..Default::default() });
+        let mut t = Transcript::default();
+        t.apply(b);
+        let expected: &[&str] = if text.is_empty() { &["image", "assistant"] } else { &["image", "user", "assistant"] };
+        assert_eq!(t.rows.iter().map(|r| r.kind.as_ref()).collect::<Vec<_>>(), expected);
+        assert_eq!(t.prompt_id(t.rows.last().unwrap().prompt.unwrap()), id);
+    }
+}
+
 #[test]
 fn image_source_survives_prepend_and_counts_towards_bytes() {
     let mut data = Transcript::default();

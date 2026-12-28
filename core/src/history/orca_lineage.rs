@@ -217,11 +217,7 @@ impl Reader {
             let mut input = open(path)?.take(end.end_byte_offset);
             let mut line = Vec::new();
             let mut first = true;
-            let mut reader = Reader {
-                mark: Default::default(),
-                rows: vec![],
-                replace: false,
-            };
+            let mut reader = Reader::default();
             loop {
                 line.clear();
                 if rollout_line(&mut input, &mut line, LINE_LIMIT)? == 0 {

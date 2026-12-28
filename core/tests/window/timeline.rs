@@ -180,7 +180,7 @@ fn inject(root: &Path, name: &str, entry: V) -> Result<()> {
         .read(true)
         .write(true)
         .open(ep.path)?;
-    pipe.write_all(&frame(&json!({"method":"hello","token":ep.token})))?;
+    pipe.write_all(&frame(&json!({"method":"hello","token":ep.token,"testInject":true})))?;
     pipe.write_all(&frame(&json!({"method":"testEntry","id":77,"data":{"sessionId":format!("local:codex:{name}"),"entry":entry}})))?;
     loop {
         let mut header = [0; wire::HEADER];

@@ -279,12 +279,9 @@ impl Desk {
             self.start_action(key, Action::Send { text, images }, true, cx);
         }
     }
-    pub(crate) fn resend(&mut self, text: String, cx: &mut Context<Self>) {
-        if !self.can_chat() {
-            return;
-        }
+    pub(crate) fn resend(&mut self, source: String, cx: &mut Context<Self>) {
         if self.is_home()
-            || text.trim().is_empty()
+            || source.is_empty()
             || self.state.current.as_ref().is_none_or(|s| {
                 s.write_state != tedr_protocol::WriteState::Writable
                     || !s.capabilities.iter().any(|v| v == "send")
@@ -293,15 +290,7 @@ impl Desk {
             return;
         }
         if let Some(key) = current(&self.state) {
-            self.start_action(
-                key,
-                Action::Send {
-                    text,
-                    images: vec![],
-                },
-                false,
-                cx,
-            );
+            self.start_action(key, Action::Resend { source }, false, cx);
         }
     }
     fn interrupt(&mut self, confirmed: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -359,7 +348,7 @@ impl Desk {
         let cap = match &action {
             Action::Choose { .. } | Action::Answer { .. } => "choose",
             Action::Setting { .. } => "setting",
-            Action::Send { .. } | Action::Queue { .. } => "send",
+            Action::Send { .. } | Action::Resend { .. } | Action::Queue { .. } => "send",
             Action::Put { .. } => "put",
             Action::Interrupt { .. } => "interrupt",
             _ => return,

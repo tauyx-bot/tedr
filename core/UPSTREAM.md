@@ -29,7 +29,7 @@ Orca `bab3c9a4` 的 `src/main/pi/rpc/rpc-turns.ts`、`rpc-idle-check.ts`、`rpc-
 
 `src/main/acp/history/acp-history-replay.ts` → `core/src/providers/orca_acp_replay.rs`，局部移植 AcpLoadHistory 的同会话过滤、20,000 帧或 16 MiB 限额及重放内容归属。Rust 适配将控制响应作为边界，SQLite 按 256 行分批提交到同一事务。未移植完整 Journal Overlay。`src/shared/native-chat/native-chat-types.ts` 为内容块语义参考。许可与版本见下。
 
-新增局部 Rust 适配：`codex-local-history.ts`、`transcript-line-decoders-codex.ts` 的分页来源选择，`native-chat-turn-fold.ts` 的追加回复保留，`rpc-messages.ts` 的时间戳编号，`rpc-idle-check.ts` 的空闲确认，以及 `cursor-dialect.ts`、`acp-reply-notice-failure.ts` 的独立错误帧判断。原始路径、关联测试、差异见 [覆盖矩阵](../docs/PROTOCOL-COVERAGE.md)。
+局部 Rust 适配：`codex-local-history.ts`、`transcript-line-decoders-codex.ts` 的分页来源选择，`native-chat-turn-fold.ts` 的追加回复保留，`rpc-messages.ts` 的时间戳编号和文件变更（含 `provider-timeline-replacement-patch.ts` 的空旧文件分支），`rpc-idle-check.ts` 的空闲确认，以及 `cursor-dialect.ts`、`acp-reply-notice-failure.ts` 的独立错误帧判断。原始路径、关联测试、差异见 [覆盖矩阵](../docs/PROTOCOL-COVERAGE.md)。
 
 新增分支读取参考 `src/main/native-chat/agent-session-journal/history-import/journal-pi-active-branch.ts`，Rust 对应 `src/history/pi_branch.rs`，用文件偏移代替临时 SQLite 保存原始行，分支切换触发重投影。ACP 标准计划更新参考 `src/main/acp/timeline/acp-plan-update.ts`，Cursor 请求差异参考 `src/main/acp/acp-dialects/cursor-dialect.ts`。详见[覆盖与差异](../docs/PROTOCOL-COVERAGE.md)。
 
@@ -45,6 +45,8 @@ Orca `bab3c9a4` 的 `src/main/pi/rpc/rpc-turns.ts`、`rpc-idle-check.ts`、`rpc-
 - [ACP Rust SDK 5.10.0](https://docs.rs/agent-client-protocol/5.10.0/) 及其 [Schema 1.26.1](https://docs.rs/agent-client-protocol-schema/1.26.1/)（Apache-2.0）：直接用 `v1::schema` 和 `JsonRpcMessage`，不启用完整连接。SDK Lines 内部无界通道不提供 tedr 所需的回放总量与首帧确认边界。Pipe 是唯一 stdout 消费者和请求 ID 匹配者。
 - [pi-rpc 0.5.0](https://docs.rs/pi-rpc/0.5.0/)（Apache-2.0）：复用 JSONL、`v1_10::AssistantEvent` 兼容子集及 `ContentBlock`。本轮核对 crates.io 未见更高非撤回版本。本机 Pi 1.11.0 的 `dist/modes/rpc/rpc-mode.js` 中 `prompt` 可回报 `disposition: handled`，由宿主单独处理；未用旧版本冒充握手。`session_file` 的 v3 入口不替代旧格式、归档、分支和游标读取。
 - [Codex rust-v0.180.0 App Server v2](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/app-server-protocol/schema/json/v2)：核对 `TurnCompletedNotification` 的 `TurnStatus` 枚举，未复制源码。完整协议 crate 依赖 Codex 内部模块，暂未证明生成全量类型或额外客户端能减少维护量；仍用原生 JSON、现有 `TurnStatus` 和 `MessagePhase`。
+
+- [similar 2.7.0](https://docs.rs/similar/2.7.0/)（Apache-2.0）：Core 直接复用工作区锁定版的 `text` 功能生成 ACP 编辑 Diff。按 Orca `provider-timeline-bounded-patch.ts` 取 4 行上下文和 25 ms 搜索时限；使用 Rust 库近似回退，不保证与 jsdiff 逐字相同。
 
 ## 隔离 Release 测量
 

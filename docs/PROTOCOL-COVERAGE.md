@@ -26,7 +26,7 @@ Orca `bab3c9a4af65e9963174912a6e5bc40e41728bee`，源路径相对 `src/`，许�
 | main/acp/timeline/acp-session-update.ts → acp-turn-messages.ts、acp-tool-companion-events.ts | acp-turn-message-numbering.test.ts | providers/cursor、sessions/stream：文本、工具、资源、空增量过滤 | 未完成：完整消息编号和伴随事件 |
 | main/acp/timeline/acp-plan-update.ts | 本地 named_plan_replaces_and_clears_same_item | 标准计划与命名计划，按 ID 覆盖，清除帧隐藏 | 未完成：完整帧保留及重放 |
 | main/acp/acp-dialects/cursor-dialect.ts → acp-reply-notice-failure.ts | cursor-dialect.test.ts | transport_notice_after_work_or_recovery：部分输出、传输错误、恢复及引用 | 未完成：后台任务保留期限与原始错误详情 |
-| main/acp/history/acp-history-replay.ts → acp-history-turn-matching.ts、acp-history-journal-overlay.ts、acp-history-native-followups.ts | acp-history-catch-up-batches.test.ts；本地 acp_load_drains_before_response_and_reopens_once | providers/orca_acp_replay.rs、process.rs、storage.rs，按会话和响应边界收集，300 帧连续两次装载；SQLite 事务分批补入 | 未完成：仅空库和已知末行身份可补入；未移植全文候选匹配、未答请求与完整上游批次矩阵 |
+| main/acp/history/acp-history-replay.ts → acp-history-turn-matching.ts、acp-history-journal-overlay.ts、acp-history-native-followups.ts | acp-history-catch-up-batches.test.ts；本地 acp_load_drains_before_response_and_reopens_once、replay_fills_gaps_without_a_matching_tail_and_rejects_reordering | providers/orca_acp_replay.rs、process.rs、storage.rs：有界接收，按已确认的右侧记录补前缀和中间缺口；仅空库或末行身份匹配时追加尾部 | 未完成：未答请求与完整上游批次矩阵；无可靠位置时保留原记录，不按正文猜测 |
 | main/acp/options/acp-resume-cursor-sync.ts → cursor-model-catalog.ts | acp-resume-cursor-sync.test.ts | providers/cursor、models：模型目录与设置回读 | 未完成：完整恢复测试 |
 | shared/native-chat/transcript/folding/native-chat-turn-fold.ts → native-chat-repeated-bot-answer.ts、turns/native-chat-turn-grouping.ts | native-chat-turn-fold.test.ts、native-chat-turn-grouping.test.ts | protocol/src/timeline/fold.rs、orca_turns.rs：steer_keeps_previous_and_first_split_reply | 未完成：机器人重复回复、委派来源、hook 及跨轮细节 |
 | Cursor 终端启动、CLI 恢复 | 排除测试 excludes_terminal_history_and_respects_codex_writer | 无执行器 | 不适用于 tedr：仅支持 ACP |
@@ -38,8 +38,8 @@ Orca `bab3c9a4af65e9963174912a6e5bc40e41728bee`，源路径相对 `src/`，许�
 | 对象 | 身份、更新、展示及复制 | 状态 |
 |---|---|---|
 | Codex 分页输入 | 结构化输入负责正文；同轮镜像正文及图片槽位一致时补图；允许中间出现用量事件。`intervening_usage_does_not_detach_local_image` | 未完成：跨文件与生成图片 |
-| Pi 文本 | 缺失 contentIndex 时使用 0，消息终态替换对应块；工具切断前后匿名块。`three_protocols_preserve_turns_across_restart` | 未完成：重试、扩展与外部补入 |
-| 可见答复 | 同一投影范围选择和复制，不再二次排除已保留的 commentary。`visible_commentary_is_copyable` | 未完成：重新发送附件、引用与机器人边界 |
-| ACP 工具 | 按轮次与调用 ID 更新，不让缺字段覆盖名称、输入、退出码及终态。 | 未完成：结构化工具详情与后台任务 |
+| Pi 文本 | 缺失 contentIndex 时使用 0，消息终态替换对应块；历史重试由终态校正失败原因，保留部分答复。`pi_turn_failure_survives_until_settlement` | 未完成：扩展与外部补入的全部竞争场景 |
+| 可见答复 | 复制按原轮回复索引；重发按会话和用户消息 ID 恢复已保存图片，跨页不使用相邻正文匹配。 | 未完成：引用与机器人边界 |
+| ACP 工具 | SDK 解码调用、内容块和 Diff；按轮次与调用 ID 更新，文件变更按路径定位。显式空文本不回退到原始输出。 | 未完成：结构化工具详情与后台任务 |
 | ACP 计划 | 有序 PlanStep 列表，按计划 ID 替换，移除时写清除标记；可复制文本在阅读投影时生成 | 未完成：上游重放全量测试 |
 | 资源和异常 | Resource 保存名称和 URI；仅 HTTP(S) 使用链接。未支持行在选字前替换为固定提示。 | 未完成：完整资源内容与错误详情分类 |

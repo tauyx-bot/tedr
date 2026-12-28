@@ -73,14 +73,14 @@ impl Desk {
             self.chat_action(
                 format!("resend-u:{id}"),
                 IconName::RotateCcw,
-                "重新发送文字",
+                "重新发送",
                 22.,
                 cx,
                 move |desk, _, cx| {
                     if let Some(chat) = &desk.chat
                         && let Some(row) = chat.data.rows.iter().find(|r| r.id == id)
                     {
-                        desk.resend(chat.data.text(row).to_owned(), cx);
+                        desk.resend(row.id.to_string(), cx);
                     }
                 },
             )
@@ -164,11 +164,11 @@ impl Desk {
         };
         if retry {
             if let Some(prompt) = row.prompt {
-                let text = chat.data.prompt(prompt);
-                self.resend(text, cx);
+                let source = chat.data.prompt_id(prompt);
+                self.resend(source, cx);
             }
-        } else if let Some(range) = row.answer {
-            let text = chat.data.answer(range);
+        } else if let Some(parts) = row.answer.as_deref() {
+            let text = chat.data.answer(parts);
             self.copy_chat(format!("copy-a:{id}"), text, cx);
         }
         cx.notify();

@@ -117,8 +117,8 @@ impl Desk {
     pub(super) fn copy_last_answer(&mut self,cx:&mut Context<Self>){
         if let Some(chat)=&self.chat {
             let busy=self.state.current.as_ref().is_some_and(|s|matches!(s.status,tedr_protocol::SessionStatus::Working|tedr_protocol::SessionStatus::Blocked));
-            if let Some(range)=chat.data.rows.iter().rev().skip_while(|r|busy&&r.kind.as_ref()!="user").find_map(|r|r.answer){
-                self.copy_chat("last-answer".into(),chat.data.answer(range),cx);
+            if let Some(parts)=chat.data.rows.iter().rev().skip_while(|r|busy&&r.kind.as_ref()!="user").find_map(|r|r.answer.as_deref()){
+                self.copy_chat("last-answer".into(),chat.data.answer(parts),cx);
             }
         }
     }

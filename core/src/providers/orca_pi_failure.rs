@@ -2,6 +2,13 @@
 //! Copyright (c) 2026 Lovecast Inc., MIT. No credential inspection.
 use super::{V, events::Event, text};
 
+pub(crate) fn assistant_error(message: &V) -> Option<String> {
+    (message["stopReason"] == "error").then(|| {
+        message["errorMessage"].as_str().filter(|s| !s.is_empty())
+            .unwrap_or("Pi 请求失败").chars().take(512).collect()
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Failure {
     error: Option<String>,
@@ -15,15 +22,7 @@ impl Failure {
         match text(&raw["type"]) {
             "message_end" if message["role"] == "assistant" => {
                 self.aborted = message["stopReason"] == "aborted";
-                self.error = (message["stopReason"] == "error").then(|| {
-                    message["errorMessage"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Pi 请求失败")
-                        .chars()
-                        .take(512)
-                        .collect()
-                });
+                self.error = assistant_error(message);
             }
             "auto_retry_start" => {
                 self.retrying = true;

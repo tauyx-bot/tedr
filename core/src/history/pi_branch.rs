@@ -11,9 +11,9 @@ impl Reader {
             file.seek(SeekFrom::Start(offset))?;
             let mut index = HashMap::new();
             let mut compactions = HashMap::new();
-            let mut stamps = HashMap::new();
             let mut leaf = self.mark.pi_leaf.clone();
             let mut switched = false;
+            let mut continued = self.mark.offset != 0 && !self.mark.turn.is_empty();
             // Orca rpc-history-import.ts: completedPiHistory. Keep the first
             // unfinished record's cursor so later appends replay the entire turn.
             let mut pending = None;
@@ -35,9 +35,7 @@ impl Reader {
                     continue;
                 }
                 let legacy = !self.mark.pi_tree && v.get("parentId").is_none();
-                if v["message"]["role"] == "user" && let Some(ts) = v["message"]["timestamp"].as_u64() {
-                    *stamps.entry(ts).or_insert(0) += 1;
-                }
+                let stamp = (v["message"]["role"] == "user").then(|| v["message"]["timestamp"].as_u64()).flatten();
                 let fallback = format!("#{file_index}");
                 let id = if legacy {
                     fallback.as_str()
@@ -64,12 +62,15 @@ impl Reader {
                     };
                     compactions.insert(id.to_owned(), kept);
                 }
-                if self.mark.offset != 0 && (parent != leaf || !compactions.is_empty()) {
+                // A retry can replace a terminal error already committed with the opener.
+                let message = &v["message"];
+                if message["role"] == "user" { continued = false; }
+                if self.mark.offset != 0 && (parent != leaf || !compactions.is_empty()
+                    || continued && message["role"] == "assistant" && message["stopReason"].is_string() && message["stopReason"] != "toolUse") {
                     switched = true;
                     break;
                 }
                 if self.mark.offset != 0 && !legacy && v["type"] == "message" {
-                    let message = &v["message"];
                     match text(&message["role"]) {
                         "user" | "toolResult" => {
                             pending.get_or_insert_with(|| (at, file_index, leaf.clone()));
@@ -84,7 +85,7 @@ impl Reader {
                     }
                 }
                 anyhow::ensure!(
-                    index.insert(id.to_owned(), (parent, at)).is_none(),
+                    index.insert(id.to_owned(), (parent, at, stamp)).is_none(),
                     "Pi 分支 ID 重复"
                 );
                 leaf = Some(id.to_owned());
@@ -104,25 +105,31 @@ impl Reader {
             let mut branch = Vec::new();
             while current != self.mark.pi_leaf {
                 let Some(id) = current else { break };
-                let Some((parent, at)) = index.remove(&id) else {
+                let Some((parent, at, stamp)) = index.remove(&id) else {
                     anyhow::bail!("Pi 分支存在循环或缺失父节点");
                 };
-                branch.push((id, at));
+                branch.push((id, at, stamp));
                 current = parent;
             }
             branch.reverse();
             if let Some(pos) = branch
                 .iter()
-                .rposition(|(id, _)| compactions.contains_key(id))
+                .rposition(|(id, ..)| compactions.contains_key(id))
             {
                 let kept = compactions[&branch[pos].0]
                     .as_ref()
-                    .and_then(|key| branch[..pos].iter().position(|(id, _)| id == key))
+                    .and_then(|key| branch[..pos].iter().position(|(id, ..)| id == key))
                     .unwrap_or(pos);
                 branch[kept..=pos].rotate_right(1);
                 branch.drain(..kept);
             }
-            for (id, at) in branch {
+            let mut stamps = HashMap::new();
+            for ts in branch.iter().filter_map(|entry| entry.2) {
+                *stamps.entry(ts).or_insert(0) += 1;
+            }
+            let mut opener = None::<usize>;
+            let mut failure = None::<usize>;
+            for (id, at, stamp) in branch {
                 file.seek(SeekFrom::Start(at))?;
                 line.clear();
                 file.read_until(b'\n', &mut line)?;
@@ -131,16 +138,85 @@ impl Reader {
                     id.starts_with('#') || v["id"] == id,
                     "读取期间 Pi 文件已更改"
                 );
-                if v["message"]["role"] == "user" && v["message"]["timestamp"].as_u64().is_some_and(|ts| stamps[&ts] > 1) {
+                // A tree receipt includes the submitted parent. Only bare timestamps collide.
+                if !v["parentId"].is_string() && stamp.is_some_and(|ts| stamps[&ts] > 1) {
                     v["message"]["timestamp"] = V::Null;
                 }
-                self.pi(format!("native:pi:{id}"), &v);
+                let m = &v["message"];
+                let mut args = V::Null;
+                match text(&m["role"]) {
+                    "user" => self.mark.pi_files.clear(),
+                    "assistant" => for block in items(&m["content"]) {
+                        if block["type"] == "toolCall" && matches!(text(&block["name"]), "write" | "edit")
+                            && let Some(call) = block["id"].as_str() {
+                            self.mark.pi_files.insert(call.to_owned(), at);
+                        }
+                    },
+                    "toolResult" => {
+                        let call = text(&m["toolCallId"]);
+                        if let Some(pos) = self.mark.pi_files.remove(call) && m["isError"] != true {
+                            file.seek(SeekFrom::Start(pos))?;
+                            line.clear();
+                            file.read_until(b'\n', &mut line)?;
+                            let mut source = serde_json::from_slice::<V>(&line)?;
+                            if let Some(block) = source["message"]["content"].as_array_mut().and_then(|blocks|
+                                blocks.iter_mut().find(|b| b["type"] == "toolCall" && b["id"] == call && b["name"] == m["toolName"])) {
+                                args = block["arguments"].take();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let before = self.rows.len();
+                self.pi(format!("native:pi:{id}"), &v, &args);
+                if m["role"] == "user" {
+                    opener = (self.rows.len() > before).then_some(before);
+                    failure = None;
+                } else if m["role"] == "assistant" && !self.mark.own {
+                    let status = match text(&m["stopReason"]) {
+                        "error" => "failed",
+                        "aborted" => "interrupted",
+                        "stop" | "length" => "completed",
+                        _ => continue,
+                    };
+                    if let Some(i) = failure.take() { self.rows.remove(i); }
+                    if let Some(i) = opener { self.rows[i]["turn"]["status"] = json!(status); }
+                    if let Some(error) = crate::providers::pi::assistant_error(m) {
+                        failure = Some(self.rows.len());
+                        self.say(format!("native:pi:{id}:error"),"error",error);
+                    } else if status == "interrupted" && opener.is_none() {
+                        self.say(format!("native:pi:{id}:aborted"),"notice","已中断".into());
+                    }
+                }
             }
             self.mark.pi_leaf = leaf;
             self.mark.offset = offset;
             return Ok(());
         }
     }
+}
+
+#[test]
+fn pi_write_reopens_original_arguments_after_checkpoint() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("write.jsonl");
+    let body = "x".repeat(OUTPUT + 1);
+    let call = json!({"type":"toolCall","id":"w","name":"write","arguments":{"path":"b.rs","content":body}});
+    let start = json!({"type":"message","message":{"role":"assistant","content":[call]}});
+    let end = json!({"type":"message","message":{"role":"toolResult","toolCallId":"w","toolName":"write"}});
+    fs::write(&path, format!("{start}\n"))?;
+    let first = read(&path, "pi", None)?;
+    let checkpoint = json!(first.mark);
+    assert_eq!(checkpoint["pi_files"]["w"], 0);
+    assert!(!checkpoint.to_string().contains(&body));
+    fs::write(&path, format!("{start}\n{end}\n"))?;
+    let next = read(&path, "pi", serde_json::from_value(checkpoint)?)?;
+    assert!(next.mark.pi_files.is_empty());
+    assert_eq!(next.rows.len(), 1);
+    assert_eq!(next.rows[0]["kind"], "diff");
+    assert!(text(&next.rows[0]["text"]).contains(&body));
+    assert_eq!(next.rows, read(&path, "pi", None)?.rows[1..]);
+    Ok(())
 }
 
 #[test]
@@ -173,15 +249,46 @@ fn pi_blocks_keep_attachments_and_hide_extension_state() -> Result<()> {
             "attachment",
             "notice",
             "tool",
-            "result",
-            "notice"
+            "result"
         ]
     );
+    let entries = rows.iter().cloned().map(serde_json::from_value::<tedr_protocol::timeline::Entry>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let folds = tedr_protocol::timeline::project_turns(0,entries.len(),|i| &entries[i]);
+    assert_eq!(folds[0].notice,Some("已中断"));
     assert_eq!(rows[2]["text"], "@a.rs");
     assert_eq!(rows[4]["status"], "failed");
     assert_eq!(rows[4]["text"], " ls ");
     assert_eq!(rows[5]["text"], "  failed");
     assert!(!json!(rows).to_string().contains("PRIVATE"));
+    Ok(())
+}
+#[test]
+fn pi_retry_only_replaces_failure_at_settlement() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("retry.jsonl");
+    let mut lines = vec![
+        json!({"type":"session","version":3}),
+        json!({"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"try"}}),
+        json!({"type":"message","id":"a","parentId":"u","message":{"role":"assistant","stopReason":"error","errorMessage":"timeout"}}),
+    ];
+    let write = |records: &[V]| fs::write(&path, records.iter().map(|r| format!("{r}\n")).collect::<String>());
+    write(&lines)?;
+    let initial = read(&path,"pi",None)?;
+    lines.push(json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","stopReason":"toolUse","content":"retrying"}}));
+    write(&lines)?;
+    let pending = read(&path,"pi",Some(initial.mark))?;
+    assert!(pending.rows.is_empty());
+    let full = read(&path,"pi",None)?;
+    assert_eq!(full.rows[0]["turn"]["status"],"failed");
+    assert_eq!(full.rows[1]["text"],"timeout");
+    lines.push(json!({"type":"message","id":"c","parentId":"b","message":{"role":"assistant","stopReason":"stop","content":"done"}}));
+    write(&lines)?;
+    let final_rows = read(&path,"pi",Some(pending.mark))?;
+    assert!(final_rows.replace);
+    assert_eq!(final_rows.rows,read(&path,"pi",None)?.rows);
+    assert_eq!(final_rows.rows[0]["turn"]["status"],"completed");
+    assert!(final_rows.rows.iter().all(|r|r["kind"]!="error"));
     Ok(())
 }
 #[test]

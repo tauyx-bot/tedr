@@ -1,6 +1,6 @@
 //! Reads the records Agents keep themselves. Never writes to them.
 use crate::providers::{items, text};
-use crate::providers::events::{command_text, tool_input};
+use crate::providers::events::{command_text, tool_call, tool_input, tool_result, tool_status};
 use anyhow::Result;
 mod orca_codex;
 mod orca_lineage;
@@ -178,28 +178,43 @@ pub struct Mark {
     pi_leaf: Option<String>,
     pi_tree: bool,
     pi_index: usize,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pi_files: HashMap<String, u64>,
     journal: orca_codex::Journal,
+    suspended: HashMap<String, (orca_codex::Journal, Option<u64>, bool)>,
+    settled: HashMap<String, (tedr_protocol::timeline::TurnStatus, Option<u64>)>,
     helpers: crate::providers::orca_codex_helpers::Helpers,
     paginated: bool,
     segment: String,
     sent: Vec<Sent>,
     linked: HashMap<String, String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    cursor_media: HashMap<String, usize>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    cursor_parts: HashMap<String, Vec<i64>>,
     pub unmatched: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct Sent {
     id: String,
     turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pi_parent: Option<String>,
     #[serde(default)]
     receipt: Option<String>,
 }
 impl Mark {
     pub fn sent(&mut self, id: &str, turn: Option<&str>) {
-        self.sent.push(Sent { id: id.into(), turn: turn.map(str::to_owned), receipt: None });
+        self.sent.push(Sent {
+            id: id.into(), turn: turn.map(str::to_owned), receipt: None,
+            pi_parent: self.pi_leaf.clone().filter(|_| self.pi_tree),
+        });
     }
     pub fn confirm(&mut self, id: &str, receipt: String) {
         if let Some(s) = self.sent.iter_mut().find(|s| s.id == id && s.receipt.is_none()) {
-            s.receipt = Some(receipt);
+            s.receipt = Some(if let Some(parent) = s.pi_parent.take() {
+                format!("{receipt}:{parent}")
+            } else { receipt });
         }
     }
     fn rebuild(&mut self) {
@@ -292,7 +307,7 @@ pub(crate) fn tail_preview(path:&Path)->Result<Vec<V>> {
         let start=end-len;
         file.seek(SeekFrom::Start(start))?;
         let skip=file.by_ref().take(len).skip_until(b'\n')? as u64;
-        let mut reader=Reader{replace:false,mark:Default::default(),rows:vec![]};
+        let mut reader = Reader::default();
         reader.mark.offset=start+skip;
         reader.codex_lines(file.by_ref().take(len-skip))?;
         let n=reader.rows.len();
@@ -323,7 +338,7 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
             None => Box::new(fs::File::open(path)?),
         })
     };
-    let version = match agent { "codex" => 13, "pi" => 12, "cursor" => 7, _ => 3 };
+    let version = match agent { "codex" | "pi" => 19, "cursor" => 15, _ => 3 };
     let mut input = None;
     let mut digest = Sha256::new();
     let valid=match mark.as_ref() {
@@ -343,11 +358,7 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     };
     let mut mark=mark.unwrap_or_default();
     if !valid { mark.rebuild(); }
-    let mut reader = Reader {
-        replace: !valid,
-        mark,
-        rows: vec![],
-    };
+    let mut reader = Reader { replace: !valid, mark, ..Default::default() };
     if agent=="codex" && reader.mark.offset==0 {
         reader.ancestors(packed.as_deref().unwrap_or(path))?;
     }
@@ -386,6 +397,30 @@ fn blobs(path: &Path) -> Result<rusqlite::Connection> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?)
 }
+fn cursor_blob(raw: &[u8]) -> Option<V> {
+    if !raw.starts_with(&[0x28,0xb5,0x2f,0xfd]) { return serde_json::from_slice(raw).ok(); }
+    let mut decoded = Vec::new();
+    zstd::stream::read::Decoder::new(raw).ok()?.take(4194305).read_to_end(&mut decoded).ok()?;
+    if decoded.len() > 4194304 { return None; }
+    serde_json::from_slice(&decoded).ok()
+}
+fn cursor_blocks(content: &V) -> &[V] {
+    if content.is_string() { std::slice::from_ref(content) } else { items(content) }
+}
+fn cursor_input(content: &V, named: bool) -> String {
+    if let Some(s) = content.as_str() { return s.to_owned(); }
+    items(content).iter().filter_map(crate::providers::cursor::user_text)
+        .collect::<Vec<_>>().join(if named { "" } else { "\n" })
+}
+fn cursor_prose(block: &V) -> Option<(&'static str, &str)> {
+    if let Some(s) = block.as_str() { return Some(("assistant", s)); }
+    match text(&block["type"]) {
+        "text" => Some(("assistant", text(&block["text"]))),
+        "reasoning" => Some(("thinking", text(&block["text"]))),
+        "resource" => Some(("assistant", block["resource"]["text"].as_str()?)),
+        _ => None,
+    }
+}
 fn cut(mut s: String) -> String {
     if s.len() > OUTPUT {
         s.truncate(s.floor_char_boundary(OUTPUT));
@@ -400,7 +435,9 @@ fn signed(sign: char, body: &str) -> String {
         .join("\n")
 }
 
+#[derive(Default)]
 struct Reader {
+    positions: HashMap<String, usize>,
     rows: Vec<V>,
     mark: Mark,
     replace: bool,
@@ -414,6 +451,9 @@ impl Reader {
                 if row["callId"].is_string() {
                     row["id"]=json!(tedr_protocol::timeline::tool_row_id(&self.mark.turn,text(&row["id"])));
                 }
+                if self.mark.native_turn && (row["callId"].is_string() || matches!(text(&row["kind"]), "plan" | "thinking")) {
+                    return self.codex_snapshot(row);
+                }
             }
             self.rows.push(row);
         }
@@ -426,8 +466,8 @@ impl Reader {
     fn user(&mut self, id: String, client: Option<&str>, body: &str) {
         self.input(id, client, body, None);
     }
-    fn input(&mut self, id: String, client: Option<&str>, body: &str, receipt: Option<&str>) {
-        if !self.mark.native_turn{self.mark.turn=client.unwrap_or(&id).to_owned();}
+    fn begin_input(&mut self, id: &str, client: Option<&str>, receipt: Option<&str>) {
+        if !self.mark.native_turn{self.mark.turn=client.unwrap_or(id).to_owned();}
         let key = self.mark.link_key(client, receipt);
         if let Some(submission) = self.mark.linked.get(&key)
             && client.is_none_or(|c| c == submission) && !self.mark.own {
@@ -435,30 +475,17 @@ impl Reader {
             return;
         }
         self.mark.user(client, receipt);
-        let body = if body.trim().is_empty() {
-            "（图片）"
-        } else {
-            body
-        };
-        self.say(
-            client.map_or(id, str::to_owned),
-            "user",
-            body.trim().to_owned(),
-        );
     }
-    fn tool(&mut self, call: &str, name: &str, body: String, status: &str) {
-        self.tool_input(call, name, body, status, None, None);
+    fn input(&mut self, id: String, client: Option<&str>, body: &str, receipt: Option<&str>) {
+        self.begin_input(&id,client,receipt);
+        let id = client.map_or(id, str::to_owned);
+        self.push(json!({"id":id,"kind":"user","text":body.trim()}));
     }
-    fn tool_input(&mut self, call: &str, name: &str, body: String, status: &str, input: Option<String>, exit_code: Option<i64>) {
-        let block = tedr_protocol::timeline::ContentBlock::ToolCall {
-            name: name.into(), input: input.filter(|s|s != &body).map(cut), exit_code,
-        };
-        self.push(json!({"id":call,"callId":call,"kind":"tool","name":name,"text":cut(body),"status":status,"blocks":[block]}));
+    fn tool(&mut self, call: &str, name: &str, body: String, status: &str, input: Option<String>) {
+        self.push(json!(tool_call(call,name,cut(body),status,input.map(cut),None)));
     }
     fn result(&mut self, call: &str, body: String) {
-        if !body.is_empty() {
-            self.push(json!({"id":format!("{call}:result"),"callId":call,"kind":"result","text":cut(body)}));
-        }
+        if let Some(row) = tool_result(call,cut(body)) { self.push(json!(row)); }
     }
     fn diff(&mut self, call: &str, n: usize, path: &str, body: String) {
         self.push(json!({"id":format!("{call}:diff:{n}"),"callId":call,"kind":"diff","name":path,"text":cut(body)}));
@@ -484,36 +511,25 @@ impl Reader {
     fn item(&mut self, id: String, it: &V) {
         let call = it["id"].as_str().unwrap_or(&id).to_owned();
         let status = it["status"].as_str().unwrap_or("completed");
-        let lines = |v: &V| {
-            items(v)
-                .iter()
-                .filter_map(V::as_str)
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        };
         match text(&it["type"]) {
-            "Reasoning" => {
-                let summary = lines(&it["summary_text"]);
-                let body = if summary.is_empty() {
-                    lines(&it["raw_content"])
+            "Reasoning" | "reasoning" | "Plan" | "plan" => {
+                let (id, kind, body) = if matches!(text(&it["type"]), "Plan" | "plan") {
+                    (format!("{}:plan:{call}", self.mark.turn), "plan", text(&it["text"]).to_owned())
                 } else {
-                    summary
+                    (id, "thinking", crate::providers::codex::reasoning(it))
                 };
-                self.say(id, "thinking", body);
+                if !body.trim().is_empty() {
+                    self.push(json!({"id":id,"kind":kind,"text":body,"turn":{"itemId":it["id"].as_str()}}));
+                }
             }
-            "Plan" | "plan" => self.say(format!("{}:plan:{call}", self.mark.turn), "plan", text(&it["text"]).into()),
-            "CommandExecution" => {
-                let args = items(&it["command"]);
-                let command = match args {
-                    [_, .., flag, script] if matches!(text(flag), "-c" | "-lc" | "-Command" | "-command" | "/c") => text(script).to_owned(),
-                    _ => command_text(&it["command"]).unwrap_or_default(),
-                };
-                let exit = it["exit_code"].as_i64().or(it["exitCode"].as_i64());
-                self.tool_input(&call, "commandExecution", command, status, None, exit);
-                self.result(&call, text(&it["aggregated_output"]).into());
+            "CommandExecution" | "commandExecution" | "command_execution" => {
+                for mut row in crate::providers::codex::command(it, &call, status) {
+                    row.text = cut(row.text);
+                    self.push(json!(row));
+                }
             }
             "FileChange" => {
-                self.tool(&call, "fileChange", "fileChange".into(), status);
+                self.tool(&call, "fileChange", "fileChange".into(), status, None);
                 for (n, (path, change)) in it["changes"].as_object().into_iter().flatten().enumerate()
                 {
                     let body = match text(&change["type"]) {
@@ -530,10 +546,11 @@ impl Reader {
                     text(&it["tool"]),
                     it["arguments"].to_string(),
                     status,
+                    None,
                 );
                 self.result(&call, content(&it["result"]["content"]));
             }
-            "ImageView" => self.tool(&call, "imageView", text(&it["path"]).into(), status),
+            "ImageView" => self.tool(&call, "imageView", text(&it["path"]).into(), status, None),
             _ => {}
         }
     }
@@ -542,7 +559,7 @@ impl Reader {
         if output {row["blocks"]=json!([tedr_protocol::timeline::ContentBlock::OutputImage]);}
         self.push(row);
     }
-    fn pi(&mut self, id: String, v: &V) {
+    fn pi(&mut self, id: String, v: &V, args: &V) {
         if v["type"]=="custom_message" && v["display"]==true {
             self.say(id,"notice",content(&v["content"]));
             return;
@@ -558,7 +575,10 @@ impl Reader {
         let m = &v["message"];
         match text(&m["role"]) {
             "user" => {
-                let stamp = m["timestamp"].as_u64().map(|ts| format!("pi:{ts}"));
+                let stamp = m["timestamp"].as_u64().map(|ts| match v["parentId"].as_str() {
+                    Some(parent) => format!("pi:{ts}:{parent}"),
+                    None => format!("pi:{ts}"),
+                });
                 self.input(id.clone(), None, &content(&m["content"]), stamp.as_deref());
                 for (n,block) in items(&m["content"]).iter().enumerate() {
                     if let Some(("image",image))=crate::providers::pi::block(block) {self.pi_image(format!("{id}:image:{n}"),image,false);}
@@ -575,8 +595,8 @@ impl Reader {
             "bashExecution"|"pythonExecution" => {
                 let (name,source)=if m["role"]=="bashExecution" {("bash",text(&m["command"]))}else{("python",text(&m["code"]))};
                 let exit=m["exitCode"].as_i64();
-                let status=if m["cancelled"]==true {"interrupted"}else if exit.is_some_and(|code|code!=0){"failed"}else{"completed"};
-                self.push(json!({"id":id,"kind":"tool","callId":id,"name":name,"text":source,"status":status,"blocks":[tedr_protocol::timeline::ContentBlock::ToolCall{name:name.into(),input:Some(source.into()),exit_code:exit}]}));
+                let status=if m["cancelled"]==true {"interrupted"}else{tool_status("completed",exit,false)};
+                self.push(json!(tool_call(&id,name,source.into(),status,None,exit)));
                 self.result(&id,text(&m["output"]).into());
             }
             "assistant" if m["content"].is_string() => {
@@ -599,14 +619,12 @@ impl Reader {
                     self.failed(call);
                 }
                 self.result(call, content(&m["content"]));
-                if let Some(diff) = m["details"]["diff"].as_str() {
-                    self.diff(call, 0, text(&m["details"]["path"]), diff.into());
+                if let Some(mut diff) = crate::providers::pi::file_change(m, args, &m["details"]) {
+                    if m["toolName"] != "write" { diff.text = cut(diff.text); }
+                    self.push(json!(diff));
                 }
             }
             _ => {}
-        }
-        if m["role"]=="assistant" && m["stopReason"]=="aborted" {
-            self.say(format!("{id}:aborted"),"notice","已中断".into());
         }
     }
     fn call(&mut self, call: &str, name: &str, args: &V) {
@@ -614,86 +632,172 @@ impl Reader {
             .iter()
             .find_map(|k| command_text(&args[*k]))
             .unwrap_or_else(|| args.as_str().map_or_else(||args.to_string(),str::to_owned));
-        self.tool_input(call, name, body, "completed", tool_input(args), None);
+        self.tool(call, name, body, "completed", tool_input(args));
     }
     fn failed(&mut self, call: &str) {
+        if call.is_empty() { return; }
         if let Some(row) = self.rows.iter_mut().rev().find(|r| r["kind"] == "tool" && r["callId"] == call && r["turn"]["id"] == self.mark.turn) {
             row["status"] = json!("failed");
+        } else if !self.replace && !self.mark.turn.is_empty() {
+            self.push(json!({"id":call,"callId":call,"kind":"tool","status":"failed","updateOnly":true}));
         }
+    }
+    // Named ACP streams keep their first position. Only native rowids cross batches.
+    fn cursor_chunk(&mut self, db: &rusqlite::Connection, (turn,item): (&str,&str), kind: &str, n: i64, body: &str) -> Result<()> {
+        let key = crate::providers::orca_acp_replay::stream_key(turn,kind,item);
+        let parts = self.mark.cursor_parts.entry(key.clone()).or_default();
+        let pos = if let Some(&pos) = self.positions.get(&key) {
+            pos
+        } else {
+            let mut prior = String::new();
+            if !parts.is_empty() {
+                let mut query = db.prepare_cached("SELECT cast(data as blob) FROM blobs WHERE rowid=?")?;
+                for &part in parts.iter() {
+                    let old = query.query_row([part], |r| Ok(cursor_blob(r.get_ref(0)?.as_blob()?)))?
+                        .ok_or_else(|| anyhow::anyhow!("Cursor 历史片段不可读"))?;
+                    if kind == "user" {
+                        prior.push_str(&cursor_input(&old["content"],true));
+                        continue;
+                    }
+                    for (channel, chunk) in cursor_blocks(&old["content"]).iter().filter_map(cursor_prose) {
+                        if channel == kind { prior.push_str(chunk); }
+                    }
+                }
+            }
+            let pos = self.rows.len();
+            self.rows.push(json!({"id":format!("{key}:0"),"origin":"native","kind":kind,"text":prior,"turn":{"id":turn,"itemId":item}}));
+            self.positions.insert(key, pos);
+            pos
+        };
+        if parts.last() != Some(&n) { parts.push(n); }
+        if let V::String(s) = &mut self.rows[pos]["text"] { s.push_str(body); }
+        Ok(())
     }
     fn cursor(&mut self, path: &Path) -> Result<()> {
         let db = blobs(path)?;
         let db = db.unchecked_transaction()?;
+        let mut digest = Sha256::new();
+        let hash = |digest: &mut Sha256, n: i64, bytes: &[u8]| {
+            digest.update(n.to_le_bytes());
+            digest.update((bytes.len() as u64).to_le_bytes());
+            digest.update(bytes);
+        };
+        let mut q = db.prepare("SELECT rowid,cast(data as blob) FROM blobs WHERE rowid>? AND rowid<=? AND length(data)<=4194304 ORDER BY rowid")?;
         if self.mark.offset > 0 {
-            use rusqlite::OptionalExtension;
-            let checkpoint = db.query_row("SELECT cast(data as blob) FROM blobs WHERE rowid=? AND length(data)<=4194304",
-                [self.mark.offset as i64], |r| r.get::<_,Vec<u8>>(0)).optional()?.map(|bytes| Sha256::digest(bytes).into());
-            if checkpoint.is_none() || checkpoint != self.mark.checkpoint {
+            let mut prefix = q.query([0, self.mark.offset as i64])?;
+            while let Some(row) = prefix.next()? {
+                hash(&mut digest, row.get(0)?, row.get_ref(1)?.as_blob()?);
+            }
+            if Some(digest.clone().finalize().into()) != self.mark.checkpoint {
+                digest.reset();
                 self.mark.rebuild();
                 self.replace = true;
             }
         }
-        let mut q=db.prepare("SELECT rowid,cast(data as blob) FROM blobs WHERE rowid>? AND length(data)<=4194304 ORDER BY rowid")?;
-        let mut rows = q.query([self.mark.offset as i64])?;
+        let mut rows = q.query([self.mark.offset as i64, i64::MAX])?;
         while let Some(row) = rows.next()? {
             let n = row.get::<_, i64>(0)?;
             self.mark.offset = n as u64;
-            let Ok(mut raw) = row.get::<_, Vec<u8>>(1) else {
-                continue;
-            };
-            self.mark.checkpoint = Some(Sha256::digest(&raw).into());
-            if raw.starts_with(&[0x28,0xb5,0x2f,0xfd]){
-                let Ok(decoder)=zstd::stream::read::Decoder::new(raw.as_slice()) else{continue};
-                let mut decoded=Vec::new();
-                if decoder.take(4194305).read_to_end(&mut decoded).is_err() || decoded.len()>4194304{continue;}
-                raw=decoded;
-            }
-            let Ok(v) = serde_json::from_slice::<V>(&raw) else {
-                continue;
-            };
+            let raw = row.get_ref(1)?.as_blob()?;
+            hash(&mut digest, n, raw);
+            let Some(v) = cursor_blob(raw) else { continue; };
             let id = format!("cursor:{n}");
-            match text(&v["role"]) {
+            let prompt = v["promptId"].as_str().or(v["_meta"]["promptId"].as_str()).filter(|s| !s.is_empty());
+            let message = v["messageId"].as_str().filter(|s| !s.is_empty());
+            let named = prompt.zip(message);
+            let before = self.rows.len();
+            let role = text(&v["role"]);
+            let mut active = prompt.filter(|p| role != "user" && *p != self.mark.turn).map(|p| {
+                let turn = std::mem::replace(&mut self.mark.turn, p.to_owned());
+                // Cursor links are cursor:<rowid>:<promptId>; the prompt itself may contain ':'.
+                let linked = self.mark.linked.keys().any(|key| {
+                    key.strip_prefix("cursor:").and_then(|k| k.split_once(':'))
+                        .is_some_and(|(_, prompt)| prompt == p)
+                });
+                let own = std::mem::replace(&mut self.mark.own, linked);
+                (turn, own)
+            });
+            match role {
                 "user" => {
-                    let body = content(&v["content"]);
-                    let body = body.trim();
-                    // A compacted prompt may quote earlier user_query blocks inside its summary.
-                    let body = body.strip_prefix("<summary>")
-                        .and_then(|s| s.rsplit_once("</summary>"))
-                        .map(|(_,tail)|tail.trim_start())
-                        .filter(|s|s.starts_with("<transcript_location>") && s.contains("</transcript_location>"))
-                        .unwrap_or(body);
-                    let body = if let Some((context, tail)) = body.strip_prefix("<transcript_location>").and_then(|s|s.split_once("</transcript_location>"))
-                        && !context.is_empty() { tail.trim() } else {body};
-                    let query = body
-                        .split_once("<user_query>")
-                        .and_then(|(_, tail)| tail.split_once("</user_query>"))
-                        .map(|(message, _)| message.trim());
-                    let receipt = v["promptId"].as_str().or(v["_meta"]["promptId"].as_str());
-                    match query {
-                        Some(message) => self.input(id, None, message, receipt),
-                        None if body.trim_start().starts_with("<user_info>") || body.is_empty() => {}
-                        None => self.input(id, None, body, receipt),
+                    let body = cursor_input(&v["content"],named.is_some());
+                    let mut media = items(&v["content"]).iter().filter_map(crate::providers::cursor::media).peekable();
+                    if body.is_empty() && media.peek().is_none() { continue; }
+                    if let Some(scope @ (turn,item)) = named {
+                        let key = crate::providers::orca_acp_replay::stream_key(turn,"user",item);
+                        if let Some(first) = self.mark.cursor_parts.get(&key).and_then(|parts| parts.first()) {
+                            active = Some((std::mem::take(&mut self.mark.turn), self.mark.own));
+                            self.mark.own = self.mark.linked.contains_key(&format!("cursor:{first}:{turn}"));
+                        } else {
+                            self.begin_input(&id, None, prompt);
+                            if self.mark.own { self.mark.cursor_parts.insert(key, vec![n]); }
+                        }
+                        turn.clone_into(&mut self.mark.turn);
+                        if !self.mark.own { self.cursor_chunk(&db,scope,"user",n,&body)?; }
+                    } else {
+                        let Some(body) = crate::providers::cursor::visible_input(&body) else { continue; };
+                        if body.is_empty() && media.peek().is_none() { continue; }
+                        self.input(id.clone(), None, body, prompt);
+                        if let Some(prompt) = prompt {
+                            prompt.clone_into(&mut self.mark.turn);
+                            if let Some(user) = self.rows.get_mut(before) { user["turn"]["id"] = json!(prompt); }
+                        }
+                    }
+                    for (i,mut row) in media.enumerate() {
+                        if row.output_image() { row.blocks.clear(); }
+                        row.id = format!("{id}:media:{i}");
+                        self.push(json!(row));
                     }
                 }
-                "assistant" if v["content"].is_string() => {
-                    self.say(id, "assistant", content(&v["content"]))
-                }
                 "assistant" | "tool" => {
-                    for (i, b) in items(&v["content"]).iter().enumerate() {
-                        let id = format!("{id}:{i}");
+                    for (i, b) in cursor_blocks(&v["content"]).iter().enumerate() {
+                        let id = if v["content"].is_string() { id.clone() } else { format!("{id}:{i}") };
                         let call = text(&b["toolCallId"]);
+                        if let Some((kind, body)) = cursor_prose(b) {
+                            if let Some(scope) = named {
+                                if !body.is_empty() && !self.mark.own {
+                                    self.cursor_chunk(&db,scope,kind,n,body)?;
+                                }
+                            } else { self.say(id,kind,body.into()); }
+                            continue;
+                        }
                         match text(&b["type"]) {
-                            "text" => self.say(id, "assistant", text(&b["text"]).into()),
-                            "reasoning" => self.say(id, "thinking", text(&b["text"]).into()),
                             "tool-call" => self.call(call, text(&b["toolName"]), &b["args"]),
-                            "tool-result" => self.result(call, content(&b["result"])),
+                            "image" | "resource_link" | "resource" => {
+                                if let Some(mut row) = crate::providers::cursor::media(b) {
+                                    row.id = id;
+                                    self.push(json!(row));
+                                }
+                            }
+                            "tool-result" => {
+                                if b["isError"] == true { self.failed(call); }
+                                self.result(call, content(&b["result"]));
+                            }
                             _ => {}
                         }
                     }
                 }
                 _ => {}
             }
+            if let Some(previous) = active {
+                (self.mark.turn, self.mark.own) = previous;
+            }
+            if let Some((turn, item)) = named {
+                for row in &mut self.rows[before..] {
+                    let kind = text(&row["kind"]);
+                    if !matches!(kind,"image" | "resource") { continue; }
+                    row["id"] = json!(crate::providers::orca_acp_replay::message_id(&mut self.mark.cursor_media,turn,kind,item));
+                    row["turn"] = json!({"id":turn,"itemId":item});
+                }
+            }
         }
+        self.rows.retain_mut(|row| {
+            if row["kind"] != "user" || !row["turn"]["itemId"].is_string() { return true; }
+            let Some(body) = crate::providers::cursor::visible_input(text(&row["text"])) else { return false; };
+            if body.is_empty() && !text(&row["text"]).is_empty() { return false; }
+            row["text"] = json!(body);
+            true
+        });
+        self.mark.checkpoint = Some(digest.finalize().into());
         Ok(())
     }
 }

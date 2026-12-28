@@ -10,7 +10,7 @@ pub struct Fold {
     pub running: bool,
     pub process: Option<usize>,
     pub title: String,
-    pub answer: Option<(usize, usize)>,
+    pub answer: Option<std::sync::Arc<[usize]>>,
     pub notice: Option<&'static str>,
     replies: std::sync::Arc<HashSet<usize>>,
     pub start: usize,
@@ -55,10 +55,9 @@ pub fn project_turns<'a>(start: usize, len: usize, entry: impl Fn(usize) -> &'a 
         let status = rows().rev().find_map(|i| entry(i).turn.status);
         let running = matches!(status, Some(Running | Waiting));
         let replies = visible_replies(rows().map(&entry)).into_iter().map(|i|indices[i]).collect::<HashSet<_>>();
-        let answer = replies.iter().max().map(|&last| {
-            let first = (indices[0]..last).rev().take_while(|&i| entry(i).removed() || replies.contains(&i))
-                .filter(|i| replies.contains(i)).last().unwrap_or(last);
-            (first,last)
+        let answer = indices.iter().rposition(|i| replies.contains(i)).map(|last| {
+            let first = indices[..last].iter().rposition(|i| !replies.contains(i)).map_or(0, |i| i + 1);
+            std::sync::Arc::from(&indices[first..=last])
         });
         let process = rows().find(|&i| entry(i).process_activity() || (entry(i).kind=="assistant" && !replies.contains(&i)));
         let title = if running { "正在处理…".into() } else {

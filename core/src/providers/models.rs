@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::HashSet;
 
-fn levels(option: &V) -> Vec<String> {
+pub(super) fn levels(option: &V) -> Vec<String> {
     items(&option["options"])
         .iter()
         .flat_map(|v| {

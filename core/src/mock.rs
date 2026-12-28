@@ -60,8 +60,14 @@ pub fn run() -> Result<()> {
                 reply(json!({"models":[{"value":"fixture","name":"Fixture Cursor"},{"value":"reasoner","name":"Cursor Reasoner","configOptions":[{"category":"thought_level","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}]}))
             }
             "session/set_config_option" => {
-                let model = if p["configId"] == "model" && p["value"] == "reasoner" { "reasoner" } else { "fixture" };
-                reply(json!({"configOptions":[{"id":"model","category":"model","currentValue":model}]}));
+                if p["configId"] == "effort" || p["value"] == "reasoner" {
+                    let level = if p["configId"] == "effort" {text(&p["value"])} else {"medium"};
+                    reply(json!({"configOptions":[{"id":"model","category":"model","currentValue":"reasoner"},
+                        {"id":"effort","category":"thought_level","currentValue":level,"options":[
+                            {"value":"low"},{"value":"high"}]}]}));
+                } else {
+                    reply(json!({"configOptions":[{"id":"model","category":"model","currentValue":"fixture"}]}));
+                }
             }
             "set_thinking_level" => {
                 effort = text(&r["level"]).into();
@@ -73,14 +79,17 @@ pub fn run() -> Result<()> {
             }
             "get_state" => {
                 let resume=extension.take();
-                if let Some(restart)=resume {
-                    if restart { emit(json!({"type":"agent_start"})); }
+                if resume == Some("pi-compact") {
+                    emit(json!({"type":"auto_compaction_start"}));
+                    emit(json!({"type":"auto_compaction_end","willRetry":true,"result":{"summary":"short","tokensBefore":1200}}));
+                } else if let Some(restart)=resume {
+                    if restart == "pi-resume" { emit(json!({"type":"agent_start"})); }
                     for kind in ["message_start","message_end"] {
                         emit(json!({"type":kind,"message":{"role":"custom","customType":"note","content":"Indexed","display":true,"timestamp":7}}));
                     }
                 }
                 reply(json!({"sessionFile":native,"model":{"provider":"fixture","id":"deepseek-test"},"thinkingLevel":effort,"isStreaming":false,"isCompacting":false}));
-                if resume==Some(true) {
+                if resume==Some("pi-resume") {
                     std::thread::sleep(std::time::Duration::from_millis(80));
                     emit(json!({"type":"message_end","message":{"role":"assistant","content":"resumed"}}));
                     emit(json!({"type":"agent_settled"}));
@@ -98,6 +107,17 @@ pub fn run() -> Result<()> {
                         }}));
                     }
                     event("session/update",json!({"sessionId":"foreign","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"foreign"}}}));
+                    for (session, model) in [(native.as_str(),"reasoner"),("foreign","wrong")] {
+                        event("session/update",json!({"sessionId":session,"update":{"sessionUpdate":"config_option_update","configOptions":[
+                            {"id":"model","category":"model","currentValue":model},
+                            {"id":"effort","category":"thought_level","currentValue":"high","options":[]}]}}));
+                    }
+                    reply(json!({"sessionId":native}));
+                    continue;
+                }
+                if method == "session/load" {
+                    event("session/update",json!({"sessionId":native,"update":{"sessionUpdate":"config_option_update","configOptions":[
+                        {"id":"model","currentValue":"stale"},{"id":"thought_level","currentValue":"high"}]}}));
                 }
                 reply(json!({"sessionId":native,"models":{"currentModelId":"fixture"},"configOptions":[{"id":"model","category":"model","currentValue":"fixture"}]}));
             }
@@ -107,6 +127,16 @@ pub fn run() -> Result<()> {
                     .or(p["input"][0]["text"].as_str())
                     .unwrap_or(text(&p["prompt"][0]["text"]));
                 let codex = method == "turn/start";
+                if msg == "（图片）" {
+                    let ok = if codex {
+                        p["input"][1]["type"] == "localImage" || text(&p["input"][1]["url"]).starts_with("data:image/png;base64,iVBOR")
+                    } else {
+                        let image = if pi { &r["images"][0] } else { &p["prompt"][1] };
+                        image["type"] == "image" && image["mimeType"] == "image/png"
+                            && text(&image["data"]).starts_with("iVBOR")
+                    };
+                    assert!(ok, "missing prompt image");
+                }
                 if method == "session/prompt" && msg == "ask-permission" {
                     permission = Some(id.clone());
                     emit(json!({"jsonrpc":"2.0","id":911,"method":"session/request_permission","params":{
@@ -138,9 +168,12 @@ pub fn run() -> Result<()> {
                         emit(json!({"type":"message_start","message":{"role":"user","timestamp":9001}}));
                     }
                 }
-                if pi && matches!(msg,"pi-note"|"pi-resume") {
-                    extension=Some(msg=="pi-resume");
+                if pi && let Some(case) = ["pi-note","pi-resume","pi-compact"].into_iter().find(|s| *s == msg) {
+                    extension=Some(case);
                     emit(json!({"type":"agent_start"}));
+                    if case == "pi-compact" {
+                        emit(json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"context full"}}));
+                    }
                     emit(json!({"type":"agent_settled"}));
                     continue;
                 }
@@ -210,7 +243,10 @@ pub fn run() -> Result<()> {
                         event("item/reasoning/summaryTextDelta",json!({"itemId":"think","delta":"Thinking"}));
                     }
                     event("item/started",json!({"item":{"type":"agentMessage","id":"retry"}}));
-                    event("turn/completed",json!({"turn":{"status":"interrupted"}}));
+                    let end = if msg.ends_with("failed") {
+                        json!({"status":"failed","error":{"message":"retry exhausted"}})
+                    } else { json!({"status":"interrupted"}) };
+                    event("turn/completed",json!({"turn":end}));
                     continue;
                 }
                 if msg=="turn-contract" {
@@ -225,12 +261,17 @@ pub fn run() -> Result<()> {
                         event("thread/compacted",json!({}));
                         event("item/completed",json!({"item":{"type":"contextCompaction","id":"cc"}}));
                         event("thread/compacted",json!({}));
+                        event("item/reasoning/summaryTextDelta",json!({"itemId":"why","delta":"摘要草稿"}));
+                        event("item/completed",json!({"item":{"type":"reasoning","id":"why","summary":["检查输入"]}}));
+                        event("item/reasoning/summaryTextDelta",json!({"itemId":"why","delta":"迟到"}));
+                        event("item/reasoning/summaryTextDelta",json!({"itemId":"why2","delta":"检查输出"}));
+                        event("item/completed",json!({"item":{"type":"reasoning","id":"why2","summary":[]}}));
                         for (key,phase,body) in [("first","commentary","开始检查"),("last","final_answer","校验完成")]{
                             event("item/started",json!({"item":{"type":"agentMessage","id":key,"phase":phase}}));
                             event("item/agentMessage/delta",json!({"itemId":key,"delta":"待校正"}));
                             event("item/completed",json!({"item":{"type":"agentMessage","id":key,"phase":phase,"text":body}}));
                             event("item/agentMessage/delta",json!({"itemId":key,"delta":"迟到"}));
-                            if key=="first"{event("item/completed",json!({"item":{"type":"commandExecution","id":"inspect","command":"检查","exitCode":1}}));}
+                            if key=="first"{event("item/completed",json!({"item":{"type":"commandExecution","id":"inspect","command":"检查","exitCode":1,"aggregatedOutput":"未通过"}}));}
                         }
                         event("turn/completed",json!({"turn":{"status":"completed"}}));
                     }else if pi{
@@ -241,7 +282,15 @@ pub fn run() -> Result<()> {
                             emit(json!({"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":body}}));
                             emit(json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"迟到"}}));
                             emit(json!({"type":"message_end","message":{"role":"assistant","content":[]}}));
-                            if body=="开始检查"{emit(json!({"type":"tool_execution_end","toolCallId":"inspect","toolName":"bash","isError":true}));}
+                            if body == "开始检查" {
+                                emit(json!({"type":"tool_execution_start","toolCallId":"inspect","toolName":"bash","args":{"command":"检查"}}));
+                                emit(json!({"type":"tool_execution_end","toolCallId":"inspect","toolName":"bash","isError":true,"result":{"content":[{"type":"text","text":"未通过"}]}}));
+                                emit(json!({"type":"tool_execution_start","toolCallId":"fix","toolName":"edit","args":{"path":"a.rs"}}));
+                                emit(json!({"type":"tool_execution_end","toolCallId":"fix","toolName":"edit",
+                                    "result":{"details":{"patch":"-old\n+new"}}}));
+                                emit(json!({"type":"tool_execution_start","toolCallId":"add","toolName":"write","args":{"path":"b.rs","content":"one\ntwo"}}));
+                                emit(json!({"type":"tool_execution_end","toolCallId":"add","toolName":"write","result":{}}));
+                            }
                             emit(json!({"type":"turn_end"}));
                         }
                         emit(json!({"type":"agent_end"}));
@@ -249,7 +298,13 @@ pub fn run() -> Result<()> {
                         for status in ["in_progress","completed"] {
                             event("session/update",json!({"sessionId":native,"update":{"sessionUpdate":"plan","entries":[{"content":"检查并验证","status":status}]}}));
                         }
-                        for u in [json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"开始检查"}}),json!({"sessionUpdate":"tool_call","toolCallId":"inspect","kind":"execute","title":"检查","status":"in_progress"}),json!({"sessionUpdate":"tool_call_update","toolCallId":"inspect","status":"failed"}),json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"校验完成"}})]{event("session/update",json!({"sessionId":native,"update":u}));}
+                        for u in [
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"开始检查"}}),
+                            json!({"sessionUpdate":"tool_call","toolCallId":"inspect","kind":"execute","title":"检查","rawInput":{"command":"检查"},"status":"in_progress"}),
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"inspect","status":"failed","rawOutput":{"stderr":"未通过"}}),
+                            json!({"sessionUpdate":"tool_call","toolCallId":"inspect","title":"old","status":"pending","rawInput":{"command":"old"},"rawOutput":{"stdout":"old"}}),
+                            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"校验完成"}}),
+                        ] { event("session/update",json!({"sessionId":native,"update":u})); }
                         reply(json!({"stopReason":"end_turn"}));
                     }
                     continue;

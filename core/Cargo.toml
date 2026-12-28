@@ -13,6 +13,7 @@ tedr-protocol = {path="../protocol"}
 tokio = {workspace=true, features=["fs","process","signal","rt-multi-thread"]}
 serde.workspace=true
 serde_json.workspace=true
+similar={version="=2.7.0",default-features=false,features=["text"]}
 uuid.workspace=true
 rusqlite={version="0.38",features=["bundled"]}
 base64="0.22"

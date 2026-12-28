@@ -64,6 +64,7 @@ pub enum Action {
         images: Vec<(PathBuf, String)>,
         text: String,
     },
+    Resend { source: String },
     Interrupt {
         #[serde(default)]
         confirm_unknown: bool,

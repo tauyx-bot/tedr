@@ -1,4 +1,5 @@
 use super::{events::Event, *};
+pub(crate) use super::orca_pi_failure::assistant_error;
 use serde::Deserialize;
 
 pub(crate) fn block(block:&V)->Option<(&'static str,String)> {
@@ -71,9 +72,9 @@ impl Messages {
 #[test]
 fn missing_index_is_zero_but_invalid_index_is_not() {
     let mut frame = json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"valid"}});
-    assert!(matches!(event(&frame),Event::BlockDelta{index:0,..}));
+    assert!(matches!(event(&frame, |_| None),Event::BlockDelta{index:0,..}));
     frame["assistantMessageEvent"]["contentIndex"]=json!(-1);
-    assert!(matches!(event(&frame),Event::Ignore));
+    assert!(matches!(event(&frame, |_| None),Event::Ignore));
 }
 
 #[test]
@@ -82,7 +83,7 @@ fn redacted_blocks_never_replace_visible_content() {
         {"type":"thinking","redacted":true,"thinking":"hidden"},
         {"type":"unknown"}, {"type":"text","text":"answer"}
     ]}});
-    let Event::MessageEnd(blocks) = event(&frame) else {panic!()};
+    let Event::MessageEnd(blocks) = event(&frame, |_| None) else {panic!()};
     assert_eq!(blocks,[(2,"assistant","answer".to_owned())]);
 }
 
@@ -150,7 +151,49 @@ fn cancelled_compaction_is_not_a_failure() {
     assert_eq!(result.text,"上下文压缩 · 1200 → 约 400 tokens");
 }
 
-pub(super) fn event(v: &V) -> Event {
+// Orca rpc-messages.fileChange and provider-timeline-replacement-patch (empty old file).
+pub(crate) fn file_change(event: &V, args: &V, details: &V) -> Option<tedr_protocol::timeline::Entry> {
+    if event["isError"] == true { return None; }
+    let call = event["toolCallId"].as_str()?;
+    let path = args["path"].as_str().or(details["path"].as_str()).filter(|s| !s.is_empty());
+    let patch = match text(&event["toolName"]) {
+        "write" if args["content"].is_string() => {
+            let path = path?;
+            let body = text(&args["content"]);
+            if body.encode_utf16().nth(64 * 1024).is_some() || body.matches('\n').nth(16 * 1024).is_some() {
+                return None;
+            }
+            events::added_file(path, path, body)
+        }
+        "edit" if !text(&details["patch"]).is_empty() => text(&details["patch"]).to_owned(),
+        _ => details["diff"].as_str().filter(|s| !s.is_empty())?.to_owned(),
+    };
+    Some(tedr_protocol::timeline::Entry {
+        id: format!("{call}:diff:0"), kind: "diff".into(), call_id: Some(call.into()),
+        name: path.map(str::to_owned), text: patch, ..Default::default()
+    })
+}
+
+#[test]
+fn write_patch_limits_and_failures() {
+    let write = |content: &str, failed: bool| {
+        let v = json!({"type":"tool_execution_end","toolName":"write","toolCallId":"w",
+            "args":{"path":"a","content":content},"isError":failed});
+        let Event::Tool(rows) = event(&v, |_| None) else { panic!() };
+        assert_eq!(rows[0].status.as_deref(), Some(if failed { "failed" } else { "completed" }));
+        rows.into_iter().find(|r| r.kind == "diff").map(|r| r.text)
+    };
+    assert_eq!(write("", false).unwrap(), "--- a\n+++ a\n@@ -0,0 +0,0 @@\n");
+    assert_eq!(write("a\r\n\n", false).unwrap(), "--- a\n+++ a\n@@ -0,0 +1,2 @@\n+a\r\n+\n");
+    assert!(write("failed", true).is_none());
+    for mut body in ["\u{20000}".repeat(32768), "\n".repeat(16384)] {
+        assert!(write(&body, false).is_some());
+        body.push('\n');
+        assert!(write(&body, false).is_none());
+    }
+}
+
+pub(super) fn event<'a>(v: &V, tool: impl FnOnce(&str) -> Option<&'a tedr_protocol::timeline::Entry>) -> Event {
     let method = text(&v["type"]);
     match method {
         "extension_ui_request" => Event::interaction(method, &v["id"], v),
@@ -210,7 +253,14 @@ pub(super) fn event(v: &V) -> Event {
         ),
         "message_start" | "message_end" | "turn_end" => Event::Boundary,
         "tool_execution_start" | "tool_execution_update" | "tool_execution_end" => {
-            Event::tool(method, v)
+            let mut event = Event::tool(method, v);
+            if method == "tool_execution_end" && let Event::Tool(rows) = &mut event {
+                let previous = if v["args"].is_null() && matches!(text(&v["toolName"]), "edit" | "write") {
+                    tool(text(&v["toolCallId"])).and_then(|row| serde_json::from_str(row.detail_text()).ok())
+                } else { None };
+                rows.extend(file_change(v, previous.as_ref().unwrap_or(&v["args"]), &v["result"]["details"]));
+            }
+            event
         }
         _ => Event::Ignore,
     }
