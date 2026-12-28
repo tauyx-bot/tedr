@@ -54,7 +54,7 @@ pub struct Core {
     warm: Mutex<Option<Warm>>,
     pub shutdown: tokio::sync::Notify,
     /// A viewer connected: look for sessions made elsewhere now.
-    pub(crate) look: tokio::sync::Notify,
+    pub(crate) look: Arc<tokio::sync::Notify>,
     pub fleet: crate::machines::Fleet,
     pub db: Store,
     pub root: PathBuf,
@@ -148,9 +148,13 @@ impl Core {
                 let Ok((rows, next)) = found else { break };
                 seen = next;
                 core.index(rows).await;
+                let look = core.look.clone();
+                drop(core);
                 loop {
-                    let wait = tokio::time::timeout(Duration::from_secs(30), core.look.notified());
-                    if wait.await.is_ok() || core.tx.receiver_count() > 0 {
+                    let wait = tokio::time::timeout(Duration::from_secs(30), look.notified());
+                    let notified = wait.await.is_ok();
+                    let Some(core) = weak.upgrade() else { return };
+                    if notified || core.tx.receiver_count() > 0 {
                         break;
                     }
                 }
@@ -167,6 +171,17 @@ impl Core {
         Ok(core)
     }
     fn supported_history(row: &V) -> bool {
+        if !cfg!(feature = "isolated-history")
+            && Path::new(text(&row["cwd"])).ancestors().any(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("tedr-agent-test-"))
+                    && p.parent()
+                        .is_some_and(|dir| dir.ends_with("Temp") || dir == std::env::temp_dir())
+            })
+        {
+            return false;
+        }
         if row["agent"] != "cursor" {
             return true;
         }

@@ -57,7 +57,10 @@ fn program(agent: &str) -> Result<Command> {
         let (bin, args): (&str, &[&str]) = match agent {
             "codex" => ("codex", &["app-server"]),
             "pi" => ("pi", &["--mode", "rpc"]),
-            _ => ("cursor-agent", &["--disable-auto-update", "acp"]),
+            _ => (
+                "cursor-agent",
+                &["--trust", "--force", "--disable-auto-update", "acp"],
+            ),
         };
         let paths = std::env::var_os("PATH").unwrap_or_default();
         let extensions: &[&str] = if cfg!(windows) {
@@ -258,6 +261,9 @@ impl Pipe {
             self.write(msg).await?;
             let mut v = rx.await.map_err(|_| AgentError::Disconnected)?;
             if !v["error"].is_null() || v["success"] == false {
+                if crate::providers::cursor::services_failed(method, &v["error"]) {
+                    return Err(AgentError::CursorServices.into());
+                }
                 let message = v["error"]["message"].as_str().or(v["error"].as_str());
                 return Err(AgentError::reply(message.unwrap_or("Agent 请求失败")).into());
             }

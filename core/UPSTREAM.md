@@ -1,5 +1,7 @@
 # Rust Core 来源与验证
 
+Cursor ACP 参考 Orca `src/main/cursor/cursor-acp-workspace-trust.ts` 的启动参数位置。tedr 按个人项目约定，所有 Cursor ACP 进程默认 `--trust --force`，不维护目录授权表，不修改 Cursor 全局配置；明确拒绝的命令仍由 CLI 拦截。
+
 `protocol/src/timeline/orca_quote.rs` 局部移植 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/shared/native-chat/input/quotes/native-chat-quote-selection.ts` 的格式化与追加函数。测试复用 `input/commands/native-chat-side-chat-command.test.ts` 中的单段及连续引用输入与引用部分断言，不移植侧聊命令和 DOM 选区。
 
 `providers/orca_codex_helpers.rs` 局部移植 Orca `bab3c9a4` 的 `src/main/codex/structured/items/codex-collab-agent-tool-call.ts`（Lovecast Inc., MIT）：开始和完成事件接收者并集、notFound 过滤及 80 UTF-16 单元标题。tedr 将父线程快照与结构化通知投影到既有工具及结果行，尚未覆盖独立子线程的全部状态回填。

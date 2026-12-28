@@ -10,6 +10,9 @@ use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
+#[cfg(feature = "isolated-history")]
+#[path = "window/real.rs"]
+mod real;
 #[path = "window/timeline.rs"]
 mod timeline;
 

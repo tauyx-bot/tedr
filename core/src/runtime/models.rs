@@ -172,7 +172,7 @@ impl Core {
                     },
                 };
                 let models=Agent::models(&agent,&pipe).await?;
-                if agent=="codex"{
+                if agent=="codex" && !cfg!(feature="isolated-history"){
                     let this=this.clone();
                     tokio::spawn(async move {
                     if let Ok(v)=pipe.call("thread/list",json!({"limit":100,"sortKey":"updated_at"})).await{

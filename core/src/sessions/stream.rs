@@ -43,6 +43,7 @@ pub(super) struct Stream {
     pub turn_id: String,
     pub opener: Option<V>,
     pub receipts: VecDeque<String>,
+    pub cursor_window: Option<history::CursorWindow>,
     pub wake: Option<(String, Option<String>)>,
     pub started: Instant,
     pub phases: BTreeMap<String, tedr_protocol::timeline::MessagePhase>,
@@ -66,6 +67,7 @@ impl Default for Stream {
             turn_id: String::new(),
             opener: None,
             receipts: VecDeque::new(),
+            cursor_window: None,
             wake: None,
             started: now,
             phases: Default::default(),
@@ -324,6 +326,7 @@ impl Live {
         self.stream.block = 0;
         self.stream.messages = Default::default();
         self.stream.receipts.clear();
+        self.stream.cursor_window = None;
         self.stream.wake = None;
         self.stream.revision += 1;
         self.stream.settling = None;

@@ -442,6 +442,49 @@ fn cursor_blob(raw: &[u8]) -> Option<V> {
     }
     serde_json::from_slice(&decoded).ok()
 }
+fn cursor_request(v: &V) -> Option<&str> {
+    v["providerOptions"]["cursor"]["requestId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+}
+
+// Some Cursor versions emit no user_message_chunk. Bind only a single native
+// request written between submission and completion of this ACP prompt.
+pub(crate) struct CursorWindow(PathBuf, i64);
+impl CursorWindow {
+    pub async fn begin(path: PathBuf) -> Option<Self> {
+        tokio::task::spawn_blocking(move || {
+            let start = if path.try_exists().ok()? {
+                blobs(&path)
+                    .ok()?
+                    .query_row("SELECT coalesce(max(rowid),0) FROM blobs", [], |r| r.get(0))
+                    .ok()?
+            } else {
+                0
+            };
+            Some(Self(path, start))
+        })
+        .await
+        .ok()?
+    }
+    pub async fn receipt(self, expected: String) -> Option<String> {
+        tokio::task::spawn_blocking(move || {
+            let db=blobs(&self.0).ok()?;
+            let mut stmt=db.prepare("SELECT cast(data as blob) FROM blobs WHERE rowid>? AND length(data)<=4194304 ORDER BY rowid").ok()?;
+            let mut rows=stmt.query([self.1]).ok()?;
+            let mut found=None;
+            while let Some(row)=rows.next().ok()? {
+                let Some(v)=cursor_blob(row.get_ref(0).ok()?.as_blob().ok()?) else {continue};
+                if v["role"]!="user" {continue;}
+                let Some(request)=cursor_request(&v) else {continue};
+                let body=cursor_input(&v["content"],false);
+                if found.is_some() || crate::providers::cursor::visible_input(&body)!=Some(expected.trim()) {return None;}
+                found=Some(request.to_owned());
+            }
+            found
+        }).await.ok()?
+    }
+}
 fn cursor_blocks(content: &V) -> &[V] {
     if content.is_string() {
         std::slice::from_ref(content)
@@ -904,7 +947,12 @@ impl Reader {
                         if body.is_empty() && media.peek().is_none() {
                             continue;
                         }
-                        self.input(id.clone(), None, body, prompt);
+                        self.input(
+                            id.clone(),
+                            None,
+                            body,
+                            prompt.or_else(|| cursor_request(&v)),
+                        );
                         if let Some(prompt) = prompt {
                             prompt.clone_into(&mut self.mark.turn);
                             if let Some(user) = self.rows.get_mut(before) {

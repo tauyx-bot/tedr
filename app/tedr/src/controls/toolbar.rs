@@ -142,11 +142,13 @@ impl Desk {
             .items_center()
             .gap_1()
             .text_size(px(13.));
-        let checking = self
-            .state
-            .current
-            .as_ref()
-            .is_some_and(|s| s.write_state == tedr_protocol::WriteState::Checking);
+        let checking = !home
+            && (!online(&self.state, &key.0)
+                || self
+                    .state
+                    .current
+                    .as_ref()
+                    .is_none_or(|s| s.write_state != tedr_protocol::WriteState::Writable));
         if home || capable("put") || checking {
             row = row.child(
                 self.circle(
@@ -250,7 +252,7 @@ impl Desk {
             if checking {
                 send = send.child(self.circle(
                     "writer-checking",
-                    "正在连接，暂不能发送",
+                    "当前无法发送",
                     Glyph::ArrowUp,
                     false,
                     cx,
@@ -341,7 +343,7 @@ impl Desk {
                     "send",
                     label,
                     Glyph::ArrowUp,
-                    !busy && ready && allowed(&self.state, key, "send"),
+                    ready && self.action_enabled(key, "send"),
                     cx,
                 ));
             }

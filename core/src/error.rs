@@ -11,6 +11,11 @@ pub enum AgentError {
     /// The process ended or its pipe broke.
     Disconnected,
     Timeout,
+    HandshakeTimeout,
+    RestoreTimeout,
+    WorkspaceTrust,
+    CursorServices,
+    Identity,
     /// The message may have been accepted; it must not be sent again.
     Unconfirmed,
     Stopped,
@@ -25,6 +30,8 @@ impl AgentError {
             Self::Occupied
         } else if lower.starts_with("thread ") && lower.contains(" is closing") {
             Self::Closing
+        } else if has(&["workspace trust required"]) {
+            Self::WorkspaceTrust
         } else if has(&[
             "unauthorized",
             "login required",
@@ -49,6 +56,11 @@ impl fmt::Display for AgentError {
             Self::Login => "请先登录 Agent",
             Self::Disconnected => "Agent 连接已断开",
             Self::Timeout => "Agent 请求超时",
+            Self::HandshakeTimeout => "Agent 初始化超时，草稿已保留",
+            Self::RestoreTimeout => "Agent 恢复会话超时，草稿已保留",
+            Self::WorkspaceTrust => "Cursor 未接受当前工作区的信任设置",
+            Self::CursorServices => "Cursor 会话服务初始化失败，请检查网络和登录状态",
+            Self::Identity => "Agent 未确认会话身份，已阻止发送",
             // The desktop recognises this word (protocol/src/control.rs).
             Self::Unconfirmed => "unconfirmed",
             Self::Stopped => "已停止",

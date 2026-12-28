@@ -1,4 +1,5 @@
 use super::*;
+use gpui::prelude::FluentBuilder;
 impl Desk {
     pub(super) fn session_row(
         &self,
@@ -23,6 +24,11 @@ impl Desk {
             }
         );
         let (right, color) = self.session_marker(s);
+        let hint = if s.write_reason.is_empty() {
+            "会话发生错误".to_string()
+        } else {
+            s.write_reason.clone()
+        };
         let star = self.nav.pin_rank(s).map(|_| {
             let target = (mid.clone(), id.clone());
             let button = format!("unpin:{mid}:{id}");
@@ -73,6 +79,21 @@ impl Desk {
                     .flex_none()
                     .text_size(px(12.))
                     .text_color(rgb(color))
+                    .id(SharedString::from(format!("marker:{key}")))
+                    .when(right == "!", |el| {
+                        el.ml_1()
+                            .size(px(17.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(rgb(0xc62e38))
+                            .text_color(rgb(0xffffff))
+                            .font_weight(FontWeight::BOLD)
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
+                            })
+                    })
                     .child(right.to_owned()),
             )
             .children(star)

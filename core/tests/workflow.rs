@@ -183,6 +183,24 @@ async fn machine_crud_and_read_only_subscription() -> Result<()> {
 }
 
 #[tokio::test]
+async fn cursor_retries_services_before_send() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let id = "local:cursor:retry-services";
+    let db = Store::open(root)?;
+    let row =
+        tedr_core::runtime::fresh(&json!({"agent":"cursor","native":"retry-services","cwd":root}));
+    db.put("sessions", id, &row).await?;
+    let mut b = Backend::launch(root).await?;
+    b.call(json!({"type":"check","sessionId":id})).await?;
+    b.call(json!({"type":"send","sessionId":id,"text":"hello"}))
+        .await?;
+    let rows = db.page(id, i64::MAX).await?.0;
+    ensure!(rows.iter().filter(|r| r["kind"] == "user").count() == 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn excludes_terminal_history_and_respects_codex_writer() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

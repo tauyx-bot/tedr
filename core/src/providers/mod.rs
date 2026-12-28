@@ -59,14 +59,26 @@ impl Agent {
         let (pipe, events) = Pipe::spawn(kind, cwd)?;
         let kind: Provider = kind.parse().map_err(|_| anyhow::anyhow!("未知 Agent"))?;
         let info = json!({"name":"tedr","version":env!("CARGO_PKG_VERSION")});
-        let resume_method = match kind {
-            Provider::Codex => {
-                codex::initialize(&pipe, info).await?;
-                ""
-            }
-            Provider::Pi => "",
-            Provider::Cursor => cursor::initialize(&pipe, info).await?,
+        let handshake = async {
+            Ok::<_, anyhow::Error>(match kind {
+                Provider::Codex => {
+                    codex::initialize(&pipe, info).await?;
+                    ""
+                }
+                Provider::Pi => "",
+                Provider::Cursor => cursor::initialize(&pipe, info).await?,
+            })
         };
+        let resume_method = handshake.await.map_err(|e| {
+            if matches!(
+                crate::error::AgentError::of(&e),
+                Some(crate::error::AgentError::Timeout)
+            ) {
+                crate::error::AgentError::HandshakeTimeout.into()
+            } else {
+                e
+            }
+        })?;
         let init_us = start
             .elapsed()
             .as_micros()
@@ -100,7 +112,7 @@ impl Agent {
             !self.native.is_empty()
                 && self.native != "current"
                 && native.is_none_or(|n| n == self.native),
-            "Agent 未确认会话身份"
+            crate::error::AgentError::Identity
         );
         Ok(())
     }

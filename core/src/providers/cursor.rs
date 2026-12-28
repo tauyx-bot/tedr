@@ -790,11 +790,44 @@ fn foreign_questions_cannot_accept_or_block_the_current_prompt() {
     wait.try_recv().unwrap().unwrap();
 }
 
+// Cursor rejects these requests before allocating or loading a session.
+pub(crate) fn services_failed(method: &str, error: &V) -> bool {
+    error["code"] == -32603
+        && matches!(
+            (method, error["data"]["message"].as_str()),
+            (
+                "session/new" | "session/load",
+                Some("Failed to initialize session services")
+            ) | (
+                "cursor/list_available_models",
+                Some("Failed to initialize ACP services")
+            )
+        )
+}
+
+#[test]
+fn only_retry_before_session_creation() {
+    let e = json!({"code":-32603,"data":{"message":"Failed to initialize session services"}});
+    assert!(services_failed("session/new", &e));
+    assert!(!services_failed("session/prompt", &e));
+    assert!(!services_failed("session/load", &json!({"code":-32603})));
+}
+
+pub(super) async fn service_call(pipe: &Pipe, method: &str, params: V) -> Result<V> {
+    for _ in 0..2 {
+        match pipe.call(method, params.clone()).await {
+            Err(e) if matches!(AgentError::of(&e), Some(AgentError::CursorServices)) => continue,
+            result => return result,
+        }
+    }
+    pipe.call(method, params).await
+}
+
 async fn request(
     pipe: &Pipe,
     req: impl agent_client_protocol::JsonRpcRequest + serde::Serialize,
 ) -> Result<V> {
-    pipe.call(req.method(), serde_json::to_value(&req)?).await
+    service_call(pipe, req.method(), serde_json::to_value(&req)?).await
 }
 
 pub(super) async fn initialize(pipe: &Pipe, info: V) -> Result<&'static str> {

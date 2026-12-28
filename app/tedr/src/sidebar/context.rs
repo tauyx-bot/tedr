@@ -148,6 +148,7 @@ impl Desk {
         move |menu, _, cx| {
             let (rename, target, machine) = (desk.clone(), id.clone(), mid.clone());
             let (pin, key) = (desk.clone(), (mid.clone(), id.clone()));
+            let (remove, topic, label) = (desk.clone(), key.clone(), title.clone());
             menu.min_w(px(198.))
                 .item(command(
                     cx,
@@ -187,6 +188,59 @@ impl Desk {
                 .separator()
                 .item(copy(cx, "复制标题", "C", title.clone()))
                 .item(copy(cx, "复制会话 ID", "I", id.clone()))
+                .separator()
+                .item(
+                    PopupMenuItem::new("从 tedr 移除")
+                        .icon(Icon::new(Glyph::Trash))
+                        .on_click(move |_, w, cx| {
+                            let key = topic.clone();
+                            let _ = remove.update(cx, |_, cx| {
+                                Desk::confirm_risk(
+                                    &format!("移除话题「{label}」？"),
+                                    "此设备将不再显示该话题。保留 Agent 原始记录。",
+                                    "移除话题",
+                                    w,
+                                    cx,
+                                    move |d, w, cx| {
+                                        let Some(row) = d
+                                            .state
+                                            .sessions
+                                            .iter()
+                                            .find(|s| s.machine_id == key.0 && s.id == key.1)
+                                        else {
+                                            return;
+                                        };
+                                        if matches!(
+                                            row.status,
+                                            tedr_protocol::SessionStatus::Working
+                                                | tedr_protocol::SessionStatus::Blocked
+                                        ) {
+                                            d.nav.error = Some("请先结束当前任务".into());
+                                            cx.notify();
+                                            return;
+                                        }
+                                        let active = d.state.current.as_ref().is_some_and(|s| {
+                                            s.id == key.1 && s.machine_id == key.0
+                                        });
+                                        d.state.removed.insert(key.clone());
+                                        d.state.recent.retain(|k| k != &key);
+                                        d.nav.pinned.retain(|k| k != &key);
+                                        d.state.sessions.retain(|s| s.id != key.1);
+                                        d.state
+                                            .data
+                                            .sessions
+                                            .retain(|s| s.id != key.1 || s.machine_id != key.0);
+                                        if active {
+                                            d.new_page(None, w, cx);
+                                        } else {
+                                            d.save_preferences();
+                                            cx.notify();
+                                        }
+                                    },
+                                )
+                            });
+                        }),
+                )
         }
     }
 }

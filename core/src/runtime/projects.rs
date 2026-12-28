@@ -15,11 +15,13 @@ impl Core {
         ensure!(!raw.is_empty(), "请选择目录");
         let path = if machine == "local" && op == "add" {
             ensure!(tokio::fs::metadata(raw).await?.is_dir(), "目录不可用");
-            tokio::fs::canonicalize(raw)
-                .await?
-                .to_string_lossy()
-                .trim_start_matches(r"\\?\")
-                .to_string()
+            let dir = tokio::fs::canonicalize(raw).await?;
+            let path = dir.to_string_lossy();
+            if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{unc}")
+            } else {
+                path.trim_start_matches(r"\\?\").to_string()
+            }
         } else {
             raw.to_string()
         };

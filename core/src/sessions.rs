@@ -400,22 +400,36 @@ impl Live {
         let native = s.row.native.clone();
         let generation = s.generation;
         drop(s);
-        let timeout = if kind == "cursor" { 50 } else { 10 };
         let init = async {
-            ensure!(cwd.is_dir(), "原工作目录不可用");
-            tokio::time::timeout(Duration::from_secs(timeout), Agent::start(&kind, &cwd)).await?
+            ensure!(
+                !cwd.as_os_str().is_empty(),
+                "此会话未记录工作目录，仅可阅读历史"
+            );
+            match tokio::fs::metadata(&cwd).await {
+                Ok(info) if info.is_dir() => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    anyhow::bail!("原工作目录不存在，恢复目录后可重新打开会话")
+                }
+                _ => anyhow::bail!("无法访问原工作目录，请检查目录权限或网络连接"),
+            }
+            Agent::start(&kind, &cwd).await
         };
         let (started, history) = tokio::join!(init, Self::refresh(core, id));
-        let result = tokio::time::timeout(Duration::from_secs(timeout), async {
+        // Pipe::call owns the request deadline, including initialization.
+        let result = async {
             history?;
             let (mut a, events) = started?;
-            a.open(&cwd, Some(&native)).await?;
+            a.open(&cwd, Some(&native)).await.map_err(|e| {
+                if matches!(AgentError::of(&e), Some(AgentError::Timeout)) {
+                    AgentError::RestoreTimeout.into()
+                } else {
+                    e
+                }
+            })?;
             let entries = a.restored_entries();
             Ok::<_, anyhow::Error>((a, events, entries))
-        })
-        .await
-        .map_err(|_| anyhow!("会话连接超时"))
-        .and_then(|x| x);
+        }
+        .await;
         // Use refresh's lock order. A connection timeout must not detach an SQLite write.
         let _importing = slot.importing.lock().await;
         let mut s = slot.lock().await;
@@ -517,6 +531,18 @@ impl Live {
         let mut row = Record::from_history(
             &json!({"native":a.native,"agent":kind,"cwd":cwd,"title":message.chars().take(80).collect::<String>(),"updatedAt":now(),"settings":a.settings,"path":a.path}),
         );
+        if kind == "cursor" && Uuid::parse_str(&a.native).is_ok() {
+            let home = core.home.clone();
+            #[cfg(all(feature = "isolated-history", not(feature = "automation"), windows))]
+            let home = std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .unwrap_or(home);
+            row.path = Some(
+                home.join(".cursor/acp-sessions")
+                    .join(&a.native)
+                    .join("store.db"),
+            );
+        }
         let id = row.view.id.clone();
         row.view.write_state = WriteState::Writable;
         let slot = core.reserve(row)?;
@@ -541,6 +567,12 @@ impl Live {
         if steer {
             self.flush(core);
             self.store(core).await?;
+        }
+        if self.kind() == "cursor"
+            && !steer
+            && let Some(path) = self.row.path.clone()
+        {
+            self.stream.cursor_window = history::CursorWindow::begin(path).await;
         }
         let agent = self.agent.as_mut().ok_or_else(|| anyhow!("连接不可用"))?;
         let (images, handled) = match agent

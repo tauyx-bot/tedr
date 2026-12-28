@@ -62,6 +62,23 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 |S18|历史异常不阻断实时消息，实时增量不清错误，历史恢复后才清除|待补：同会话交错响应|提示不遮挡输入|隔离断线恢复|
 |S19|连续配置保持面板，子菜单 Esc 返回，再 Esc 聚焦输入|已有：`hidden_gpui` 关闭后直接退格编辑原草稿|父子浮层和焦点|中文组字回车|
 |S20|目录跳转、搜索折叠命中、滚动、退出恢复原锚点和手动展开|部分：`rail_search`，补折叠组合|命中与遮挡|嵌套滚动及 Esc|
+|S21|真实新建、发送、核对回复与入库次数|授权专项 `real_send`、`real::desktop_send` 前两轮|首条和流式过程|三 Agent 分列|
+|S22|重启桌面和 Core，原库恢复同一会话再发|`real::desktop_send` 第三轮核对侧栏、可见回复与 SQLite|恢复期间草稿|另验正式快捷方式|
+|S23|协议无响应和占用时编辑器、草稿、光标不丢|`timeout_keeps_editor`、`unavailable_keeps_editor`；待补握手无响应|可复制原因与输入框同屏|输入法选区|
+|S24|切换、悬停、滚动期间保留编辑器|部分：S23 含悬停和重开|排查闪烁|快速滚动切换|
+|S25|断开再连接只提交一次|待补提前退出、迟到回复及恢复组合|清除旧错误|实际断网恢复|
+|S26|按钮与 Enter 同时禁用或可用|部分：S23 验证 Enter；补按钮对照|禁用态与焦点|两种发送入口|
+|S27|正式启动和模拟启动差异|部分：非 automation 专项|检查错误分类|核对快捷方式环境、工作区信任、模型配置|
+
+Windows 真实桌面专项仅在获准使用真实模型时执行。先构建隐藏桌面，再单独构建使用正式 Provider 的隔离 Core。`isolated-history` 隔离 tedr 历史扫描并关闭 Codex 目录探测附带的 `thread/list`，不隔离 Agent 自己的登录和原生存储。每次使用全新临时项目，显式设置 `TEDR_REAL_AGENT` 为 `codex`、`cursor` 或 `pi`，执行最后一行。不可用 automation Core 替代 verified 产物。
+
+```powershell
+cargo build --release --locked --target-dir target/isolated -p tedr --features automation
+cargo build --release --locked --target-dir target/verified -p tedr-core --features isolated-history
+cargo test --release --locked --target-dir target/isolated -p tedr-core --features automation,isolated-history --test window -- real::desktop_send --ignored --nocapture
+```
+
+真实专项会消耗模型额度。仅在获授权后逐个设置 `TEDR_REAL_AGENT` 为 `codex`、`cursor` 或 `pi`，不启用 automation，运行 `cargo test --locked --release --target-dir target/verified -p tedr-core --test real_send -- --ignored --nocapture`。不得绕过工作区信任或执行审批。核对进程、协议、恢复、配置、确认、首响应及持久化时间，合并计时注明范围。Core 测试不代替桌面切换、选区和快捷方式实测。
 
 新轮次：本人发送确认后，提示行应位于可视区顶部 -2 到 +65 逻辑像素；短回复及完成时保持位置，长回复跟随，主动上滚后解除。失败、排队未执行、后台更新不触发定位。
 

@@ -1,5 +1,17 @@
 use tedr_protocol::{Session, Snapshot, Update};
 
+fn directory_key(path: &str) -> String {
+    if path.starts_with(r"\\") || path.as_bytes().get(1) == Some(&b':') {
+        let path = path.replace('/', "\\").to_lowercase();
+        let path = path.trim_end_matches('\\');
+        if let Some(unc) = path.strip_prefix(r"\\?\unc\") {
+            return format!(r"\\{unc}");
+        }
+        return path.strip_prefix(r"\\?\").unwrap_or(path).to_owned();
+    }
+    path.to_owned()
+}
+
 #[derive(PartialEq, Debug, Clone, Copy)]
 pub enum Link {
     Demo,
@@ -12,6 +24,7 @@ pub enum Link {
 pub struct State {
     pub deliveries: Vec<tedr_protocol::Delivery>,
     pub recent: Vec<(String, String)>,
+    pub removed: std::collections::HashSet<(String, String)>,
     pub project: Option<String>,
     pub font: u8,
     pub touched: bool,
@@ -27,6 +40,7 @@ impl State {
         let mut view = Self {
             deliveries: Vec::new(),
             recent: Vec::new(),
+            removed: Default::default(),
             project: None,
             font: 15,
             touched: false,
@@ -51,6 +65,18 @@ impl State {
         if before != self.machine {
             self.project = None;
         }
+        let projects = self
+            .data
+            .projects
+            .iter()
+            .filter(|p| Some(&p.machine) == self.machine.as_ref())
+            .map(|p| (directory_key(&p.path), &p.path))
+            .collect::<std::collections::HashMap<_, _>>();
+        if !self.removed.is_empty() {
+            self.data
+                .sessions
+                .retain(|s| !self.removed.contains(&(s.machine_id.clone(), s.id.clone())));
+        }
         self.sessions = self
             .data
             .sessions
@@ -58,6 +84,11 @@ impl State {
             .filter(|s| Some(&s.machine_id) == self.machine.as_ref())
             .cloned()
             .collect();
+        for s in &mut self.sessions {
+            if let Some(path) = projects.get(&directory_key(&s.cwd)) {
+                s.cwd.clone_from(path);
+            }
+        }
         self.sessions.sort_by(|a, b| {
             b.updated_at
                 .cmp(&a.updated_at)
@@ -113,7 +144,11 @@ impl State {
         items.into_iter().map(|p| p.path.clone()).collect()
     }
     pub fn restore(&mut self, prefs: tedr_protocol::drafts::Preferences) {
+        self.removed.extend(prefs.removed);
         if self.touched {
+            let machine = self.machine.clone();
+            let id = self.current.as_ref().map(|s| s.id.clone());
+            self.select(machine.as_deref(), id.as_deref());
             return;
         }
         if (13..=18).contains(&prefs.font) {
@@ -234,12 +269,12 @@ mod tests {
     #[test]
     fn recent_excludes_only_exact_project_matches_even_when_collapsed() {
         let mut data = fixture();
-        data.sessions[0].cwd = "one".into();
-        data.sessions[1].cwd = "one/sub".into();
+        data.sessions[0].cwd = r"\\?\C:\Project".into();
+        data.sessions[1].cwd = "C:/project/sub".into();
         data.sessions[2].cwd = "one".into();
         data.projects.push(tedr_protocol::drafts::Project {
             machine: "a".into(),
-            path: "one".into(),
+            path: "c:/project/".into(),
             name: "test".into(),
             favorite: false,
             collapsed: true,
@@ -253,6 +288,22 @@ mod tests {
         s.select(Some("a"), None);
         s.data.projects.clear();
         assert_eq!(s.recent_sessions().len(), 2);
+    }
+    #[test]
+    fn removed_topics_stay_removed_after_snapshot() {
+        let mut s = State::new(fixture(), Link::Live);
+        s.restore(tedr_protocol::drafts::Preferences {
+            removed: [("a".into(), "1".into())].into(),
+            ..Default::default()
+        });
+        s.apply(Update::Snapshot(fixture()));
+        assert_eq!(s.sessions.len(), 1);
+        assert_eq!(s.sessions[0].id, "2");
+        assert_eq!(
+            directory_key(r"\\?\UNC\Server\Share"),
+            directory_key(r"\\server\share")
+        );
+        assert_ne!(directory_key("/home/A"), directory_key("/home/a"));
     }
     #[test]
     fn pin_order_is_machine_scoped_and_outside_recent_pages() {

@@ -141,6 +141,7 @@ impl Reader {
             }
             let mut opener = None::<usize>;
             let mut failure = None::<usize>;
+            let mut startup = self.mark.pi_leaf.is_none() && self.mark.offset == 0;
             for (id, at, stamp) in branch {
                 file.seek(SeekFrom::Start(at))?;
                 line.clear();
@@ -150,8 +151,26 @@ impl Reader {
                     id.starts_with('#') || v["id"] == id,
                     "读取期间 Pi 文件已更改"
                 );
-                // A tree receipt includes the submitted parent. Only bare timestamps collide.
+                // The first RPC receipt precedes Pi's startup metadata and has no parent.
+                let first_input = startup && v["message"]["role"] == "user";
+                startup &= matches!(text(&v["type"]), "model_change" | "thinking_level_change")
+                    || (v["type"] == "message" && v["message"]["role"] == "system");
                 let receipt = stamp.and_then(|ts| match v["parentId"].as_str() {
+                    Some(_) if first_input && stamps[&ts] == 1 => {
+                        let bare = format!("pi:{ts}");
+                        if self
+                            .mark
+                            .sent
+                            .iter()
+                            .filter(|s| s.turn.is_none() && s.receipt.as_ref() == Some(&bare))
+                            .count()
+                            == 1
+                        {
+                            Some(bare)
+                        } else {
+                            Some(format!("pi:{ts}:{}", text(&v["parentId"])))
+                        }
+                    }
                     Some(parent) => Some(format!("pi:{ts}:{parent}")),
                     None if stamps[&ts] == 1 => Some(format!("pi:{ts}")),
                     None => None,
@@ -274,6 +293,30 @@ impl Reader {
             return Ok(());
         }
     }
+}
+
+#[test]
+fn pi_initial_system_prefix_keeps_first_receipt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("initial.jsonl");
+    let mut out = fs::File::create(&path)?;
+    for row in [
+        json!({"type":"session","version":3}),
+        json!({"type":"model_change","id":"m","parentId":null}),
+        json!({"type":"thinking_level_change","id":"t","parentId":"m"}),
+        json!({"type":"message","id":"s","parentId":"t","message":{"role":"system"}}),
+        json!({"type":"message","id":"u","parentId":"s","message":{"role":"user","timestamp":42,"content":"same"}}),
+        json!({"type":"message","id":"v","parentId":"u","message":{"role":"user","timestamp":43,"content":"same"}}),
+    ] {
+        writeln!(out, "{row}")?;
+    }
+    let mut mark = Mark::default();
+    mark.sent("first", None);
+    mark.confirm("first", "pi:42".into());
+    let news = read(&path, "pi", Some(mark))?;
+    assert!(news.mark.sent.is_empty());
+    assert_eq!(news.rows.len(), 1);
+    Ok(())
 }
 
 #[test]

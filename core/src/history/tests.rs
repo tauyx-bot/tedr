@@ -845,6 +845,34 @@ fn cursor_rechecks_prefix_when_tail_is_unchanged() -> Result<()> {
     Ok(())
 }
 #[test]
+fn cursor_request_receipt_keeps_identical_external_turns() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("store.db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("CREATE TABLE blobs(data BLOB)")?;
+    let append = |request: &str| -> Result<()> {
+        for v in [
+            json!({"role":"user","content":[{"type":"text","text":"<user_query>same</user_query>"}],"providerOptions":{"cursor":{"requestId":request}}}),
+            json!({"role":"assistant","content":[{"type":"text","text":"ok"}]}),
+        ] {
+            db.execute("INSERT INTO blobs VALUES(?)", [v.to_string()])?;
+        }
+        Ok(())
+    };
+    append("first")?;
+    let mut mark = read(&path, "cursor", None)?.mark;
+    mark.sent("local", None);
+    mark.confirm("local", "mine".into());
+    append("mine")?;
+    append("other")?;
+    let news = read(&path, "cursor", Some(mark))?;
+    assert_eq!(show(&news.rows), ["user:same", "assistant:ok"]);
+    assert_eq!(news.rows[0]["id"], "cursor:5");
+    assert!(news.mark.sent.is_empty());
+    Ok(())
+}
+
+#[test]
 fn cursor_replacement_cannot_reuse_rowid_as_receipt() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("store.db");

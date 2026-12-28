@@ -2,11 +2,9 @@ use super::*;
 use gpui::prelude::FluentBuilder;
 use gpui_base::{Slider, SliderIndicator, SliderThumb, SliderTrack};
 use gpui_component::{
-    IndexPath,
     input::{Input, InputEvent, InputState},
     list::ListItem,
     popover::Popover,
-    searchable_list::{SearchableListDelegate, SearchableVec},
     slider::{SliderEvent, SliderState},
 };
 
@@ -14,19 +12,6 @@ use gpui_component::{
 pub(super) struct ModelChoice {
     id: String,
     label: String,
-}
-impl gpui_component::searchable_list::SearchableListItem for ModelChoice {
-    type Value = String;
-    fn title(&self) -> SharedString {
-        self.label.clone().into()
-    }
-    fn value(&self) -> &String {
-        &self.id
-    }
-    fn matches(&self, query: &str) -> bool {
-        let q = query.to_lowercase();
-        self.id.to_lowercase().contains(&q) || self.label.to_lowercase().contains(&q)
-    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Menu {
@@ -173,23 +158,25 @@ impl Desk {
         let Some(catalog) = self.catalog() else {
             return;
         };
+        let query = field.read(cx).value().trim().to_lowercase();
         let ids: Vec<_> = catalog
             .models
             .iter()
+            .filter(|m| {
+                query.is_empty()
+                    || m.id.to_lowercase().contains(&query)
+                    || m.name.to_lowercase().contains(&query)
+            })
             .map(|m| ModelChoice {
                 id: m.id.clone(),
                 label: m.name.clone(),
             })
             .collect();
-        if self.controls.menu_ids == ids && self.controls.choices.is_some() {
+        if self.controls.choices.as_ref() == Some(&ids) {
             return;
         }
-        let mut items = SearchableVec::new(ids.clone());
-        items
-            .perform_search(field.read(cx).value().trim(), w, cx)
-            .detach();
-        self.controls.menu_ids = ids;
-        self.controls.choices = Some(items);
+        self.controls.model_scroll.scroll_to_item(0);
+        self.controls.choices = Some(ids);
         self.controls.model_cursor = 0;
     }
     pub(super) fn set_option(
@@ -339,22 +326,14 @@ impl Desk {
                     .default_value(model)
             });
             field.update(cx, |input, cx| input.focus(w, cx));
-            cx.subscribe_in(&field, w, |desk, field, event: &InputEvent, w, cx| {
+            cx.subscribe_in(&field, w, |_, _, event: &InputEvent, _, cx| {
                 if !matches!(event, InputEvent::Change) {
                     return;
-                }
-                desk.controls.model_cursor = 0;
-                desk.controls.model_scroll.scroll_to_item(0);
-                if let Some(items) = desk.controls.choices.as_mut() {
-                    items
-                        .perform_search(field.read(cx).value().trim(), w, cx)
-                        .detach();
                 }
                 cx.notify();
             })
             .detach();
             self.controls.model_input = Some(field);
-            self.controls.menu_ids.clear();
             self.controls.choices = None;
             self.sync_model_menu(w, cx);
             if self.catalog().is_none_or(|c| c.stale && !c.refreshing) {
@@ -596,11 +575,7 @@ impl Desk {
             }
             Menu::Model => {
                 let field = self.composer_model_input()?;
-                let count = self
-                    .controls
-                    .choices
-                    .as_ref()
-                    .map_or(0, |items| items.items_count(0));
+                let count = self.controls.choices.as_ref().map_or(0, Vec::len);
                 panel = panel
                     .w(px(316.))
                     .capture_action(cx.listener(
@@ -662,77 +637,57 @@ impl Desk {
                             }))
                             .max_h(px(232.))
                             .overflow_y_scroll()
-                            .children(
-                                self.controls
-                                    .choices
-                                    .iter()
-                                    .flat_map(|items| {
-                                        (0..items.items_count(0)).filter_map(move |i| {
-                                            items.item(IndexPath::new(i)).map(|name| (i, name))
-                                        })
-                                    })
-                                    .map(|(i, model)| {
-                                        let name = &model.id;
-                                        let value = name.clone();
-                                        let id = format!("model-option:{i}");
-                                        self.composer_node(
-                                            ListItem::new(SharedString::from(id.clone()))
-                                                .selected(self.controls.model_cursor == i)
-                                                .confirmed(
-                                                    self.selected_model() == Some(name.as_str()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .w_full()
-                                                        .min_w_0()
-                                                        .gap_2()
-                                                        .items_center()
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .truncate()
-                                                                .child(
-                                                                    model
-                                                                        .label
-                                                                        .split_once(" · ")
-                                                                        .map_or(
-                                                                            model.label.as_str(),
-                                                                            |v| v.0,
-                                                                        )
-                                                                        .to_owned(),
-                                                                ),
-                                                        )
-                                                        .when_some(
-                                                            model.label.split_once(" · "),
-                                                            |v, (_, provider)| {
-                                                                v.child(
-                                                                    div()
-                                                                        .text_size(px(13.))
-                                                                        .text_color(rgb(p.muted))
-                                                                        .max_w(px(100.))
-                                                                        .truncate()
-                                                                        .child(provider.to_owned()),
-                                                                )
-                                                            },
+                            .children(self.controls.choices.iter().flatten().enumerate().map(
+                                |(i, model)| {
+                                    let name = &model.id;
+                                    let value = name.clone();
+                                    let id = format!("model-option:{i}");
+                                    self.composer_node(
+                                        ListItem::new(SharedString::from(id.clone()))
+                                            .selected(self.controls.model_cursor == i)
+                                            .confirmed(self.selected_model() == Some(name.as_str()))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .gap_2()
+                                                    .items_center()
+                                                    .child(
+                                                        div().flex_1().min_w_0().truncate().child(
+                                                            model
+                                                                .label
+                                                                .split_once(" · ")
+                                                                .map_or(model.label.as_str(), |v| {
+                                                                    v.0
+                                                                })
+                                                                .to_owned(),
                                                         ),
-                                                )
-                                                .on_click(cx.listener(move |desk, _, w, cx| {
-                                                    desk.set_option(
-                                                        "set_model",
-                                                        value.clone(),
-                                                        w,
-                                                        cx,
-                                                    );
-                                                })),
-                                            &id,
-                                            "button",
-                                            name,
-                                            false,
-                                        )
-                                    }),
-                            ),
+                                                    )
+                                                    .when_some(
+                                                        model.label.split_once(" · "),
+                                                        |v, (_, provider)| {
+                                                            v.child(
+                                                                div()
+                                                                    .text_size(px(13.))
+                                                                    .text_color(rgb(p.muted))
+                                                                    .max_w(px(100.))
+                                                                    .truncate()
+                                                                    .child(provider.to_owned()),
+                                                            )
+                                                        },
+                                                    ),
+                                            )
+                                            .on_click(cx.listener(move |desk, _, w, cx| {
+                                                desk.set_option("set_model", value.clone(), w, cx);
+                                            })),
+                                        &id,
+                                        "button",
+                                        name,
+                                        false,
+                                    )
+                                },
+                            )),
                     );
             }
             Menu::Photo(i) => {
@@ -816,11 +771,7 @@ impl Desk {
         {
             return false;
         }
-        let count = self
-            .controls
-            .choices
-            .as_ref()
-            .map_or(0, |items| items.items_count(0));
+        let count = self.controls.choices.as_ref().map_or(0, Vec::len);
         let index = self.controls.model_cursor;
         match e.keystroke.key.as_str() {
             "escape" => self.leave_model_list(w, cx),
@@ -838,7 +789,7 @@ impl Desk {
                     .controls
                     .choices
                     .as_ref()
-                    .and_then(|items| items.item(IndexPath::new(index)))
+                    .and_then(|items| items.get(index))
                     .cloned()
                 {
                     self.set_option("set_model", value.id, w, cx);

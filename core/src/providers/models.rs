@@ -81,7 +81,9 @@ impl Agent {
                 }
             }
             _ => {
-                let data = pipe.call("cursor/list_available_models", json!({})).await?;
+                let data =
+                    super::cursor::service_call(pipe, "cursor/list_available_models", json!({}))
+                        .await?;
                 for m in items(&data["models"]) {
                     let id = text(&m["value"]);
                     if id.is_empty() {

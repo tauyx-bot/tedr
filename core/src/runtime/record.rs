@@ -46,6 +46,9 @@ impl Record {
         if idle && found.view.updated_at > self.view.updated_at {
             self.view.updated_at = found.view.updated_at;
             self.view.title.clone_from(&found.view.title);
+            changed = true;
+        }
+        if !found.view.cwd.is_empty() && (self.view.cwd.is_empty() || changed) {
             self.view.cwd.clone_from(&found.view.cwd);
             changed = true;
         }

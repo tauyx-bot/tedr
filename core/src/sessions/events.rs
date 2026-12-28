@@ -81,6 +81,18 @@ impl Live {
             return Ok(());
         }
         let wake = self.stream.wake.take();
+        if let Some(window) = self.stream.cursor_window.take()
+            && self.stream.receipts.front() == Some(&self.turn)
+            && let Some(text) = self
+                .stream
+                .opener
+                .as_ref()
+                .and_then(|row| row["text"].as_str())
+            && let Some(receipt) = window.receipt(text.to_owned()).await
+        {
+            self.confirm_receipt(core, &self.turn, None, receipt)
+                .await?;
+        }
         self.settle(core).await?;
         if let Some((parent, Some(receipt))) = wake
             && error.is_empty()

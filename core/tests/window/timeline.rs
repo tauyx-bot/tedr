@@ -59,6 +59,16 @@ fn own_turn_and_completion() -> Result<()> {
         w.wait(|t| t["status"] == "idle")?;
         pause(350);
         stable(origin, y(&w.call("tree", &[])?, id)?)?;
+        for _ in 0..3 {
+            w.call("scroll", &["timeline", "36"])?;
+            pause(180);
+            let moved = y(&w.call("tree", &[])?, id)?;
+            stable(36., w.call("reading", &[])?["gap"].as_f64().unwrap())?;
+            w.call("scroll", &["timeline", "-36"])?;
+            pause(180);
+            stable(origin, y(&w.call("tree", &[])?, id)?)?;
+            stable(origin + 36., moved)?;
+        }
         submit(w, "生成长回复")?;
         w.wait(|t| find_text(t, "最后一段").is_some())?;
         pause(400);
@@ -847,6 +857,76 @@ fn reading_and_questions() -> Result<()> {
         w.wait(|t| find_text(t, "已收到三项回答").is_some() && t["status"] == "idle")?;
         Ok(())
     })
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn unavailable_keeps_editor() -> Result<()> {
+    blocked_editor("occupied")
+}
+#[test]
+#[ignore = "hidden GPUI, full protocol deadline"]
+fn timeout_keeps_editor() -> Result<()> {
+    blocked_editor("silent-resume")
+}
+fn blocked_editor(native: &str) -> Result<()> {
+    let agent = "codex";
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let row = tedr_core::runtime::fresh(
+                &json!({"agent":agent,"native":native,"title":native,"cwd":root,"updatedAt":2}),
+            );
+            Store::open(root)?
+                .put("sessions", &format!("local:{agent}:{native}"), &row)
+                .await
+        })?;
+    let _backend = spawn(root, false)?;
+    for _ in 0..100 {
+        if root.join("endpoint.json").exists() {
+            break;
+        }
+        pause(25);
+    }
+    let mut w = Window::new(root)?;
+    let id = &format!("session:local:local:{agent}:{native}");
+    w.click(id)?;
+    w.call("type", &["composer", "abc"])?;
+    w.call("key", &["Left"])?;
+    let start = Instant::now();
+    let t = loop {
+        let t = w.call("tree", &[])?;
+        ensure!(node(&t, "composer").is_some_and(|n| n["text"] == "abc"));
+        if node(&t, "writer-mask").is_some() {
+            break t;
+        }
+        ensure!(
+            start.elapsed() < Duration::from_secs(35),
+            "missing connection error"
+        );
+        pause(100);
+    };
+    if native == "silent-resume" {
+        ensure!(
+            t.to_string().contains("恢复会话超时"),
+            "wrong timeout stage"
+        );
+    }
+    ensure!(
+        node(&t, "composer").is_some_and(|n| n["text"] == "abc" && n["focused"] == true),
+        "editor disappeared"
+    );
+    w.call("hover", &["writer-mask"])?;
+    w.call("key", &["Enter"])?;
+    w.call("key", &["Backspace"])?;
+    w.wait(|t| node(t, "composer").is_some_and(|n| n["text"] == "ac"))?;
+    w.shot(&format!("{native}-editor"))?;
+    w.click("new-session")?;
+    w.click(id)?;
+    w.wait(|t| node(t, "composer").is_some_and(|n| n["text"] == "ac"))?;
+    Ok(())
 }
 #[test]
 #[ignore = "hidden GPUI"]

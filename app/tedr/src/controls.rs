@@ -54,12 +54,11 @@ pub(super) struct Controls {
     selections: HashMap<(DraftKey, String), selection::Target>,
     effort_view: Option<(String, Vec<String>, Option<String>)>,
     effort_slider: Option<Entity<gpui_component::slider::SliderState>>,
-    menu_ids: Vec<menus::ModelChoice>,
     model_scroll: ScrollHandle,
     menu: Option<Menu>,
     pub(crate) agents: HashMap<String, String>,
     model_input: Option<Entity<gpui_component::input::InputState>>,
-    choices: Option<gpui_component::searchable_list::SearchableVec<menus::ModelChoice>>,
+    choices: Option<Vec<menus::ModelChoice>>,
     machine: Option<String>,
     files: HashMap<DraftKey, Vec<Attachment>>,
     selected: Option<DraftKey>,
@@ -248,18 +247,17 @@ impl Desk {
         if e.keystroke.key != "enter" || m.shift || m.alt || !input.read(cx).focus.is_focused(w) {
             return;
         }
-        if !self.is_home()
-            && !current(&self.state).is_some_and(|key| allowed(&self.state, &key, "send"))
-        {
-            cx.stop_propagation();
-            w.prevent_default();
-            return;
-        }
         cx.stop_propagation();
         w.prevent_default();
         if !e.is_held && self.controls.menu.is_none() && self.controls.confirm.is_none() {
             self.send_draft(cx);
         }
+    }
+    fn action_enabled(&self, key: &DraftKey, cap: &str) -> bool {
+        (matches!(cap, "choose" | "interrupt") || self.can_chat())
+            && allowed(&self.state, key, cap)
+            && !self.controls.busy(key)
+            && self.controls.pending.len() < 64
     }
     fn send_draft(&mut self, cx: &mut Context<Self>) {
         if !self.can_chat() {
@@ -353,14 +351,6 @@ impl Desk {
         consume: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_chat()
-            && !matches!(
-                &action,
-                Action::Choose { .. } | Action::Answer { .. } | Action::Interrupt { .. }
-            )
-        {
-            return;
-        }
         let cap = match &action {
             Action::Choose { .. } | Action::Answer { .. } => "choose",
             Action::Setting { .. } => "setting",
@@ -369,10 +359,7 @@ impl Desk {
             Action::Interrupt { .. } => "interrupt",
             _ => return,
         };
-        if !allowed(&self.state, &key, cap)
-            || self.controls.busy(&key)
-            || self.controls.pending.len() >= 64
-        {
+        if !self.action_enabled(&key, cap) {
             return;
         }
         let Some(field) = self.drafts.get(&key).cloned() else {

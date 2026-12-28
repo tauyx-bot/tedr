@@ -197,7 +197,7 @@ impl Desk {
     }
     pub(crate) fn composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
-        let root = div().w_full().min_w_0().flex().flex_col();
+        let mut root = div().w_full().min_w_0().flex().flex_col();
         let Some(key) = self.composer_key() else {
             return root;
         };
@@ -257,13 +257,13 @@ impl Desk {
             } else {
                 &s.write_reason
             };
-            let mask = self
+            let reason = self
                 .tracked(div(), "writer-mask", "status", label, false)
                 .w_full()
                 .px_3()
                 .py_2()
                 .child(crate::diagnostic("write-reason", label.to_owned()));
-            return root.child(mask);
+            root = root.child(reason);
         }
         let Some(input) = &self.input else {
             return root;
@@ -314,7 +314,6 @@ impl Desk {
         }
         .render(p)
         .capture_key_down(cx.listener(Self::send_shortcut));
-        let mut root = root;
         if let Some(s) = &self.state.current {
             if !s.actions.is_empty() {
                 let mut bar = div().flex().flex_wrap().justify_end().gap_2().py_2();

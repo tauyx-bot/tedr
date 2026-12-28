@@ -233,7 +233,7 @@ impl Desk {
             return serde_json::Value::Null;
         };
         let list = &c.data.feed.list;
-        serde_json::json!({"gap": f32::from(list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y),
+        serde_json::json!({"gap": f32::from(c.data.feed.gap()),
             "loaded":c.data.loaded,"stale":c.data.stale.is_some(),"follow":c.data.feed.following(),"more":c.data.has_more,
             "active":c.key.1,"top":list.logical_scroll_top().item_ix,"first":c.data.edge_id(-1),"last":c.data.edge_id(1)})
     }

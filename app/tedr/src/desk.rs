@@ -189,6 +189,7 @@ impl Desk {
                 agents: self.controls.agents.clone(),
                 titles: self.nav.titles.clone(),
                 pinned: self.nav.pinned.clone(),
+                removed: self.state.removed.clone(),
                 collapsed: self.nav.collapsed,
                 home: self.is_home(),
                 project: self.state.project.clone(),

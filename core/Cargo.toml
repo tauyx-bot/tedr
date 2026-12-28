@@ -6,6 +6,7 @@ publish = false
 
 [features]
 automation = []
+isolated-history = []
 
 [dependencies]
 chrono={version="0.4",default-features=false,features=["std"]}

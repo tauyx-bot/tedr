@@ -3,7 +3,7 @@
     windows_subsystem = "windows"
 )]
 use anyhow::{Result, ensure};
-#[cfg(not(feature = "automation"))]
+#[cfg(not(any(feature = "automation", feature = "isolated-history")))]
 use std::path::PathBuf;
 use std::{env, fs, sync::Arc};
 use tedr_core::{runtime::Core, transport::serve};
@@ -38,6 +38,11 @@ fn main() -> Result<()> {
         .block_on(run())
 }
 async fn run() -> Result<()> {
+    #[cfg(feature = "isolated-history")]
+    ensure!(
+        env::var_os("TEDR_RUST_HOME").is_some(),
+        "isolated test directory required"
+    );
     let dir = root();
     ensure!(dir.is_absolute());
     fs::create_dir_all(&dir)?;
@@ -69,9 +74,9 @@ async fn run() -> Result<()> {
         .open(dir.join("core.lock"))?;
     lock.try_lock()?;
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    #[cfg(feature = "automation")]
+    #[cfg(any(feature = "automation", feature = "isolated-history"))]
     let home = dir.clone();
-    #[cfg(not(feature = "automation"))]
+    #[cfg(not(any(feature = "automation", feature = "isolated-history")))]
     let home = PathBuf::from(
         env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .ok_or_else(|| anyhow::anyhow!("home not found"))?,

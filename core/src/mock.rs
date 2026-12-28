@@ -12,6 +12,7 @@ pub fn run() -> Result<()> {
     let mut effort = "medium".to_string();
     let mut extension = None;
     let mut permission = None;
+    let mut service_failures = 0;
     for line in io::stdin().lock().lines() {
         let r: V = serde_json::from_str(&line?)?;
         let p = &r["params"];
@@ -46,6 +47,9 @@ pub fn run() -> Result<()> {
                 }
                 if native == "slow" {
                     std::thread::sleep(std::time::Duration::from_secs(4));
+                }
+                if native == "silent-resume" {
+                    continue;
                 }
                 if native == "occupied" {
                     emit(
@@ -165,6 +169,13 @@ pub fn run() -> Result<()> {
             "session/new" | "session/load" => {
                 if let Some(id) = p["sessionId"].as_str() {
                     native = id.to_owned();
+                }
+                if native == "retry-services" && service_failures < 2 {
+                    service_failures += 1;
+                    emit(
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Internal error","data":{"message":"Failed to initialize session services"}}}),
+                    );
+                    continue;
                 }
                 if native == "anonymous-history" {
                     for id in [Some("before"), None] {

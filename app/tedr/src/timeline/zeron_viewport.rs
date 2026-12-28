@@ -184,6 +184,19 @@ impl Default for Viewport {
     }
 }
 impl Viewport {
+    // GPUI excludes list padding from max_offset_for_scrollbar.
+    fn tail_gap(list: &ListState, runway: Pixels) -> Pixels {
+        if runway > px(0.)
+            && let Some(last) = list.bounds_for_item(list.item_count().saturating_sub(1))
+        {
+            return (last.bottom() + runway - list.viewport_bounds().bottom()).max(px(0.));
+        }
+        (list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y + runway)
+            .max(px(0.))
+    }
+    pub fn gap(&self) -> Pixels {
+        Self::tail_gap(&self.list, self.runway())
+    }
     pub fn on_own_send(&self, id: EntryId) {
         if self.own_turn.get() == Some(id) {
             return;
@@ -243,14 +256,10 @@ impl Viewport {
     }
     pub fn hold(&self) {
         self.motion.set(Motion::default());
-        self.own_turn.set(None);
-        self.runway.set(0.);
         self.pinned.set(false);
         self.input.set(false);
     }
     pub fn jump(&self) {
-        self.own_turn.set(None);
-        self.runway.set(0.);
         self.pinned.set(true);
         self.input.set(false);
         self.motion.set(Motion::default());
@@ -262,9 +271,7 @@ impl Viewport {
         }
     }
     pub fn away(&self) -> bool {
-        !self.following()
-            && self.list.max_offset_for_scrollbar().y + self.list.scroll_px_offset_for_scrollbar().y
-                > px(1.)
+        !self.following() && self.gap() > px(1.)
     }
     pub fn waiting(&self) -> bool {
         let m = self.motion.take();
@@ -293,12 +300,10 @@ impl Viewport {
             move |_, window, _| {
                 let mut m = motion.take();
                 let pos = -f32::from(list.scroll_px_offset_for_scrollbar().y);
-                let target = f32::from(list.max_offset_for_scrollbar().y);
-                let distance = (target - pos).max(0.);
+                let distance = f32::from(Self::tail_gap(&list, px(runway.get())));
+                let target = pos + distance;
                 if input.replace(false) || list.is_scrollbar_dragging() {
-                    if own.take().is_some() {
-                        runway.set(0.);
-                    }
+                    // Scrolling cancels motion, not the space below the latest turn.
                     pinned.set(distance <= 0.5);
                     m.spring.reset();
                     m.last = None;
@@ -326,6 +331,11 @@ impl Viewport {
                 }
                 // Zeron step_own_turn: glide to the submitted question, then let reply
                 // growth consume the remaining viewport before following the tail.
+                if own.get().is_some() && anchor.is_none() {
+                    own.set(None);
+                    runway.set(0.);
+                    window.request_animation_frame();
+                }
                 if !held
                     && own.get().is_some()
                     && let Some(ix) = anchor
@@ -342,7 +352,7 @@ impl Viewport {
                         if (runway.replace(remaining) - remaining).abs() > 0.5 {
                             window.request_animation_frame();
                         }
-                        if remaining > 0.5 {
+                        if remaining > 0.5 && pinned.get() {
                             let error = f32::from(prompt.top() - viewport.top()) - inset;
                             if error.abs() > 0.5 {
                                 let now = Instant::now();
@@ -364,7 +374,9 @@ impl Viewport {
                             motion.set(m);
                             return;
                         }
-                        own.set(None);
+                        if remaining <= 0.5 {
+                            own.set(None);
+                        }
                     } else if list.logical_scroll_top().item_ix > ix {
                         own.set(None);
                         runway.set(0.);
