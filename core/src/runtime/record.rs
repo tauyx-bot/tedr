@@ -134,13 +134,11 @@ impl Record {
             && self.view.write_state != WriteState::Writable
             && self.view.agent == "codex"
             && self.path == found.path
-            && (self.view.external_turn != found.view.external_turn
-                || self.view.external_turn_id != found.view.external_turn_id)
+            && self.view.external_turn != found.view.external_turn
         {
-            self.view.external_turn = found.view.external_turn;
             self.view
-                .external_turn_id
-                .clone_from(&found.view.external_turn_id);
+                .external_turn
+                .clone_from(&found.view.external_turn);
             changed = true;
         }
         if let Some(mut next) = found.view.relation.clone() {

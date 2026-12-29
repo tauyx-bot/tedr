@@ -286,9 +286,6 @@ impl Desk {
                 .is_some_and(|items| !items.is_empty())
     }
     fn send_draft(&mut self, cx: &mut Context<Self>) {
-        if !self.can_chat() {
-            return;
-        }
         if self.is_home() {
             self.start_home(cx);
             return;

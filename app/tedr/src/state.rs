@@ -250,7 +250,6 @@ mod tests {
             sessions: [("a", "1"), ("a", "2"), ("b", "1")]
                 .map(|(machine, id)| Session {
                     external_turn: None,
-                    external_turn_id: String::new(),
                     relation: None,
                     updated_at: 0,
                     questionnaire: None,

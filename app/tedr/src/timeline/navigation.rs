@@ -78,8 +78,7 @@ impl SearchAnchor {
 struct Origin {
     browsing: bool,
     anchor: Option<SearchAnchor>,
-    groups: HashSet<String>,
-    expanded: HashSet<String>,
+    folds: super::model::Folds,
     window: Option<Transcript>,
     older: bool,
     newer: bool,
@@ -110,6 +109,15 @@ pub(super) struct Navigator {
 }
 
 impl Chat {
+    pub(super) fn external_activity(&mut self, id: Option<&str>) -> bool {
+        if let Some(live) = &mut self.live {
+            live.external_activity(id);
+        }
+        if let Some(saved) = self.nav.origin.as_mut().and_then(|o| o.window.as_mut()) {
+            saved.external_activity(id);
+        }
+        self.data.external_activity(id)
+    }
     pub(super) fn toggle_detail(&mut self, id: &str, group: bool) {
         if group {
             self.data.process(id);
@@ -117,24 +125,24 @@ impl Chat {
             self.data.toggle(id);
         }
         if let Some(origin) = &mut self.nav.origin {
-            let (current, saved) = if group {
-                (&self.data.groups, &mut origin.groups)
+            let saved = &mut origin.folds;
+            if group {
+                if let Some(&open) = self.data.folds.groups.get(id) {
+                    saved.groups.insert(id.to_owned(), open);
+                } else {
+                    saved.groups.remove(id);
+                }
+            } else if self.data.folds.details.contains(id) {
+                saved.details.insert(id.to_owned());
             } else {
-                (&self.data.expanded, &mut origin.expanded)
-            };
-            if current.contains(id) {
-                saved.insert(id.to_owned());
-            } else {
-                saved.remove(id);
+                saved.details.remove(id);
             }
         }
     }
     pub(super) fn leave_navigation(&mut self) {
         self.resume_live();
         if let Some(origin) = self.nav.origin.take() {
-            self.data.groups = origin.groups;
-            self.data.expanded = origin.expanded;
-            self.data.restore_folds();
+            self.data.restore_folds(origin.folds);
         }
     }
     pub(super) fn enter_history(&mut self, older: bool) {
@@ -278,9 +286,7 @@ impl ChatView {
             }
             c.nav.older = origin.older;
             c.nav.newer = origin.newer;
-            c.data.groups = origin.groups;
-            c.data.expanded = origin.expanded;
-            c.data.restore_folds();
+            c.data.restore_folds(origin.folds);
             if !origin.anchor.is_some_and(|a| a.restore(&mut c.data)) {
                 c.data.feed.jump();
             }
@@ -562,8 +568,7 @@ impl ChatView {
                     c.nav.origin = Some(Origin {
                         browsing: c.live.is_some(),
                         anchor: SearchAnchor::bookmark(&c.data),
-                        groups: c.data.groups.clone(),
-                        expanded: c.data.expanded.clone(),
+                        folds: c.data.folds.clone(),
                         window: None,
                         older: c.nav.older,
                         newer: c.nav.newer,

@@ -135,6 +135,13 @@ impl ChatView {
             .children(retry)
             .child(copy)
     }
+    fn allows_answer(&self, action: AnswerAction) -> bool {
+        match action {
+            AnswerAction::Copy => true,
+            AnswerAction::Quote => self.mode == tedr_protocol::WatchMode::Interactive,
+            AnswerAction::Retry => self.can_resend(),
+        }
+    }
     fn answer_action(
         &mut self,
         id: &str,
@@ -179,16 +186,18 @@ impl ChatView {
         let view = cx.weak_entity();
         let instance = self.chat.as_ref().map(|c| c.local_id);
         let id = row.id.clone();
-        let retry = row.prompt.is_some() && self.can_resend();
-        let writable = self.mode == tedr_protocol::WatchMode::Interactive;
-        move |mut menu, _, _| {
+        let has_prompt = row.prompt.is_some();
+        move |mut menu, _, cx| {
+            let Some(reader) = view.upgrade() else {
+                return menu;
+            };
             for (label, action) in [
                 ("复制 Markdown", AnswerAction::Copy),
                 ("引用回答", AnswerAction::Quote),
                 ("重新生成", AnswerAction::Retry),
             ] {
-                if !matches!(action, AnswerAction::Copy)
-                    && (!writable || matches!(action, AnswerAction::Retry) && !retry)
+                if !reader.read(cx).allows_answer(action)
+                    || matches!(action, AnswerAction::Retry) && !has_prompt
                 {
                     continue;
                 }
@@ -198,10 +207,7 @@ impl ChatView {
                     move |_, w, cx| {
                         let _ = view.update(cx, |d, cx| {
                             if d.chat.as_ref().map(|c| c.local_id) == instance
-                                && (matches!(action, AnswerAction::Copy)
-                                    || d.mode == tedr_protocol::WatchMode::Interactive
-                                        && (!matches!(action, AnswerAction::Retry)
-                                            || d.can_resend()))
+                                && d.allows_answer(action)
                             {
                                 d.answer_action(&id, action, w, cx);
                             }

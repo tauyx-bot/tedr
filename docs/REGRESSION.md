@@ -52,6 +52,29 @@
 | S141–S142 | `wheel_reversal_and_return_to_latest`：行输入 1/1.25/1.5，像素 1/8/36，反向；另验物理滚轮、触控板和分页边界 |
 | S143–S144 | 双栏隔离；连续模拟发送、过程、完成、浏览、选择、搜索和返回最新，三轮检查过程帧和稳定帧 |
 
+### S145–S160 内部重构验收
+
+下表为验收入口；组件测试不能代替完整连续流程。仅用隔离数据、模拟协议和 TestAppContext。
+
+| 编号 | 核对内容与入口 |
+|---|---|
+| S145 | `reading_replay_external_identity_and_late_delta`：原生轮次隔离、终态优先，Core 快照往返保留身份 |
+| S146 | `cached_native_issue_survives_poll_and_recovers_independently`：历史异常、写入和外部活动互不覆盖 |
+| S147 | `reading_replay_search_restores_manual_close_and_ignores_repeat_settlement`：主动收起、搜索、退出、重复终态；另验书签重开 |
+| S148 | `appended_text_equals_whole_text_and_gaps_are_noticed`：增量和整段结果一致，历史行身份不变 |
+| S149 | `headless_read_only_watch_resumes_once_after_disconnect`：右栏重连只恢复一次 |
+| S150 | `headless_tabs_reuse_readers_and_drop_closed_views`、`headless_tabs_share_bounded_history`：关闭和预算淘汰 |
+| S151 | 编辑或打开回答菜单后撤销权限，发送和重试均不写入；只读标签禁止重试 |
+| S152 | `refresh_and_preference_rules`、`catalog_failure_keeps_last_confirmed_preference`；另验乱序确认 |
+| S153 | `workflow` 原生会话重启与恢复，重放不重复消息或附件 |
+| S154 | `late_delta_cannot_reopen_a_settled_turn` 和四协议中断、重连工作流 |
+| S155 | `inline_formulas_and_table_share_the_selection_document`：可见正文与选区内容一致，折叠详情不参与 |
+| S156 | `headless_shared_parse_survives_closed_initiator`、`headless_png_decode_preview_and_reopen_are_instance_scoped` |
+| S157 | 同一隔离库跨版本核对消息 ID、会话、草稿和文件关联，禁止正式库 |
+| S158 | 长历史前插、过程开合、跨页搜索和退出，锚点误差 ≤2px |
+| S159 | 同输入比较投影次数、解析任务和缓存预算；分开统计直接依赖、重复版本和搬移代码 |
+| S160 | 三轮模拟发送、流式中上滚、完成、搜索、切换子任务、重启恢复；核对每个阶段 |
+
 外部 Codex 使用已有发现周期与打开会话的历史变化通知读取增量。仅验证带轮次身份的新增 JSONL 事件；首次发现的既有内容作为基线。Cursor、Pi、Claude 无明确外部执行信号时不从历史文本、时间或占用推断运行。模拟测试不证明真实 GPU 动画或外部客户端同步延迟。
 
 多阅读器基准：`cargo test --release --locked --target-dir target/timeline-check -p tedr --bins -- right:: --nocapture`，GPUI TestAppContext，主区和右栏各 60 条模拟消息。`d5ba7b5` 的 48 次滚动 / 20 次切换 P95 为 2.3427 / 2.9318 ms；独立 ChatView 的一次复测为 2.1127 / 2.4622 ms。计时包含内存窗口绘制，不包含原生显示、GPU 或冷读取。重构后额外验证上滚 36px 的位置恢复，切换前状态与旧基线有差异，不能据此推断加速比例。

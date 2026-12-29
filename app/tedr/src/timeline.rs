@@ -51,8 +51,7 @@ struct Display {
 pub(crate) struct Bookmark {
     anchor: Option<navigation::SearchAnchor>,
     view: Option<Box<(Transcript, sheprd_pictures::Pictures)>>,
-    groups: HashSet<String>,
-    expanded: HashSet<String>,
+    folds: model::Folds,
     display: Display,
 }
 
@@ -488,8 +487,7 @@ impl ChatView {
             } else {
                 navigation::SearchAnchor::bookmark(&chat.data)
             },
-            groups: chat.data.groups.clone(),
-            expanded: chat.data.expanded.clone(),
+            folds: chat.data.folds.clone(),
             display: chat.display,
             view: if cacheable {
                 Some(Box::new((chat.data, chat.pictures)))
@@ -541,9 +539,6 @@ impl ChatView {
             "active":c.key.1,"top":list.logical_scroll_top().item_ix,"first":c.data.edge_id(-1),"last":c.data.edge_id(1)})
     }
 
-    pub(super) fn pause_reader(&mut self, cx: &mut Context<Self>) {
-        self.remember_chat(cx);
-    }
     pub(super) fn sync_chat(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &self.session else {
             if let Some(key) = self.draft.clone() {
@@ -562,9 +557,6 @@ impl ChatView {
             return;
         };
         let key = (s.machine_id.clone(), s.id.clone());
-        let external = (s.external_turn == Some(tedr_protocol::timeline::TurnStatus::Running)
-            && !s.external_turn_id.is_empty())
-        .then(|| s.external_turn_id.clone());
         let capable = s.capabilities.iter().any(|v| v == "timeline");
         let mode = self.mode;
         if self.chat.as_ref().is_some_and(|c| c.key != key) {
@@ -593,7 +585,7 @@ impl ChatView {
             if let Some(chat) = &mut self.chat {
                 chat.poll = None;
                 chat.active = false;
-                if chat.data.external_activity(None) {
+                if chat.external_activity(None) {
                     chat.sync_reading(&self.rich);
                 }
                 use tedr_protocol::timeline::HistoryIssue;
@@ -608,7 +600,13 @@ impl ChatView {
         let chat = self
             .chat
             .get_or_insert_with(|| Chat::new(key.clone(), Phase::Active, cx));
-        if chat.data.external_activity(external.as_deref()) {
+        let external = self
+            .session
+            .as_ref()
+            .and_then(|s| s.external_turn.as_ref())
+            .filter(|t| t.status == tedr_protocol::timeline::TurnStatus::Running)
+            .map(|t| t.id.as_str());
+        if chat.external_activity(external) {
             chat.sync_reading(&self.rich);
             cx.notify();
         }
@@ -702,8 +700,7 @@ impl ChatView {
                                 std::time::Instant::now(),
                             );
                             if let Some(mark) = chat.restore.as_mut() {
-                                chat.data.groups.clone_from(&mark.groups);
-                                chat.data.expanded.clone_from(&mark.expanded);
+                                chat.data.folds.clone_from(&mark.folds);
                             }
                             if batch.prepend && chat.data.exceeds_window(&batch.entries) {
                                 chat.enter_history(batch.has_more.unwrap_or(false));

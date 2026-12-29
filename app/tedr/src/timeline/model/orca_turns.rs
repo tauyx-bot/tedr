@@ -5,11 +5,12 @@ use tedr_protocol::timeline::project_turns;
 
 impl Transcript {
     pub fn process(&mut self, key: &str) {
-        if self.groups.remove(key) || self.auto_open.remove(key) {
-            self.manual_closed.insert(key.into());
-        } else {
-            self.manual_closed.remove(key);
-            self.groups.insert(key.into());
+        if self.folds.groups.remove(key).is_none() {
+            let open = self
+                .rows
+                .iter()
+                .any(|r| r.id == key && r.kind == "process" && r.expanded);
+            self.folds.groups.insert(key.into(), !open);
         }
         self.prepare(false);
     }
@@ -26,8 +27,6 @@ impl Transcript {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         self.generation = NEXT.fetch_add(1, Ordering::Relaxed);
         let mut rows = Vec::new();
-        let mut active = HashSet::new();
-        let mut headers = HashSet::new();
         let entry = |i: usize| &self.messages[i].entry;
         self.tail = (0, 0);
         for turn in project_turns(first_message, self.messages.len(), entry) {
@@ -43,16 +42,12 @@ impl Transcript {
                     && self.external_running.as_ref().is_some_and(|id| {
                         !id.is_empty() && (start..end).any(|i| entry(i).turn.id == *id)
                     }));
-            let key = turn.key.clone();
+            let key = &turn.key;
             let mut prompt = turn.prompt;
-            let mut open = false;
-            if process.is_some() {
-                headers.insert(key.clone());
-                if running && !self.manual_closed.contains(&key) && !self.groups.contains(&key) {
-                    active.insert(key.clone());
-                }
-                open = active.contains(&key) || self.groups.contains(&key);
+            if self.folds.groups.get(key) == Some(&running) {
+                self.folds.groups.remove(key);
             }
+            let open = self.folds.groups.get(key).copied().unwrap_or(running);
             let mut i = start;
             let mut header = None;
             while i < end {
@@ -85,7 +80,7 @@ impl Transcript {
                         turn.title.clone()
                     };
                     header = Some(rows.len());
-                    rows.push(self.header(i, &key, "process", title, open, !running));
+                    rows.push(self.header(i, key, "process", title, open, !running));
                 }
                 if turn.folds(i, entry(i)) {
                     if !open {
@@ -132,19 +127,20 @@ impl Transcript {
                 i += 1;
             }
             if let Some(label) = turn.notice {
-                let mut r = self.header(start, &key, "notice", label.into(), false, true);
+                let mut r = self.header(start, key, "notice", label.into(), false, true);
                 r.body = label.into();
                 rows.push(r);
             }
         }
-        if first_message == 0 {
-            self.groups
-                .retain(|id| !id.starts_with("turn:") || headers.contains(id));
-            self.manual_closed.retain(|id| headers.contains(id));
-            self.auto_open = active;
-        } else {
-            self.auto_open.retain(|id| !headers.contains(id));
-            self.auto_open.extend(active);
+        if first_message == 0 && !self.folds.groups.is_empty() {
+            let headers: HashSet<&str> = rows
+                .iter()
+                .filter(|r| r.kind == "process")
+                .map(|r| r.id.as_ref())
+                .collect();
+            self.folds
+                .groups
+                .retain(|id, _| !id.starts_with("turn:") || headers.contains(id.as_str()));
         }
         let keys: Vec<_> = self.rows[first_row..]
             .iter()
@@ -224,7 +220,7 @@ impl Transcript {
                 return;
             };
             let key = &self.messages[owner].entry.id;
-            let open = self.groups.contains(key);
+            let open = self.folds.groups.contains_key(key);
             let mut header = self.header(first, key, "tools", group.summary, open, group.done);
             header.failed = group.failed;
             rows.push(header);
@@ -237,7 +233,7 @@ impl Transcript {
             let id = &entry.id;
             let first = rows.len();
             self.push(rows, i, Placement::Activity(done), None, None);
-            if self.expanded.contains(id)
+            if self.folds.details.contains(id)
                 && let Some(children) = group.linked.get(&i)
             {
                 if entry.tool_class() == tedr_protocol::timeline::ToolClass::SubAgent

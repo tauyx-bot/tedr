@@ -298,22 +298,27 @@ impl Live {
             }
             return Ok(());
         }
-        rows.retain(|row| !self.stream.tools.get(&row.id).is_some_and(Entry::removed));
-        for row in rows.iter_mut().filter(|r| {
-            r.turn.id == self.stream.turn_id
-                && (matches!(r.kind.as_str(), "tool" | "compaction") || r.removed())
-        }) {
-            let id = row.id.clone();
+        let mut batch = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            let first = self.stream.tools.get(&row.id);
+            if first.is_some_and(Entry::removed) {
+                continue;
+            }
+            let track = row.turn.id == self.stream.turn_id
+                && (matches!(row.kind.as_str(), "tool" | "compaction") || row.removed());
             // Later updates may leave out what the first one said.
-            if row.kind == "tool"
-                && let Some(first) = self.stream.tools.get(&id)
+            if track
+                && row.kind == "tool"
+                && let Some(first) = first
             {
                 row.inherit_tool(first);
             }
-            self.stream.tools.insert(id, row.clone());
+            batch.push(json!(row));
+            if track {
+                self.stream.tools.insert(row.id.clone(), row);
+            }
         }
-        self.record_batch(core, rows.into_iter().map(|r| json!(r)).collect(), None)
-            .await
+        self.record_batch(core, batch, None).await
     }
     /// Ends the reply: everything written so far is stored and nothing is left "running".
     pub(super) async fn settle(&mut self, core: &Core) -> Result<()> {

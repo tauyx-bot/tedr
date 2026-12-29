@@ -429,8 +429,20 @@ fn activity(s: &Session, online: bool) -> Option<Marker> {
     match s.status {
         Working if occupied => Some(Marker::External),
         Working => Some(Marker::Local),
-        _ if s.external_turn == Some(TurnStatus::Running) => Some(Marker::External),
-        _ if s.external_turn == Some(TurnStatus::Failed) => Some(Marker::Failed),
+        _ if s
+            .external_turn
+            .as_ref()
+            .is_some_and(|t| t.status == TurnStatus::Running) =>
+        {
+            Some(Marker::External)
+        }
+        _ if s
+            .external_turn
+            .as_ref()
+            .is_some_and(|t| t.status == TurnStatus::Failed) =>
+        {
+            Some(Marker::Failed)
+        }
         _ if occupied => Some(Marker::Occupied),
         Error => Some(Marker::Failed),
         _ => None,

@@ -57,6 +57,11 @@ pub enum TurnStatus {
     Failed,
     Unconfirmed,
 }
+impl TurnStatus {
+    fn settled(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Interrupted)
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TurnMeta {
@@ -179,6 +184,10 @@ impl Entry {
             || self.turn.id != update.turn.id
             || (self.turn.status.is_some() && self.id != update.id)
             || !update.settled()
+            || (self.settled()
+                && (self.turn.status != update.turn.status
+                    || self.turn.duration_ms.is_some()
+                    || update.turn.duration_ms.is_none()))
         {
             return false;
         }
@@ -200,10 +209,7 @@ impl Entry {
     }
 
     fn settled(&self) -> bool {
-        matches!(
-            self.turn.status,
-            Some(TurnStatus::Completed | TurnStatus::Interrupted | TurnStatus::Failed)
-        )
+        self.turn.status.is_some_and(TurnStatus::settled)
     }
 
     pub fn stale_replay(&self, previous: &Self) -> bool {

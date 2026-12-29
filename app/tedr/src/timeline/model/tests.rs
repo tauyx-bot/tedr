@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn reading_replay_search_restores_manual_close_and_ignores_repeat_settlement() {
+    use tedr_protocol::timeline::TurnStatus;
+    let mut t = Transcript::default();
+    let mut b = batch("thought");
+    let entry = &mut b.entries[0];
+    entry.kind = "thinking".into();
+    entry.turn.id = "native".into();
+    entry.turn.status = Some(TurnStatus::Running);
+    let mut update = entry.clone();
+    t.apply(b);
+    assert!(t.rows[0].expanded);
+    t.process("turn:native");
+    let origin = t.folds.clone();
+    assert!(!t.rows[0].expanded);
+    assert!(t.reveal("same", "thought"));
+    t.restore_folds(origin);
+    assert!(!t.rows[0].expanded);
+    update.kind = "turnUpdate".into();
+    update.turn.status = Some(TurnStatus::Completed);
+    let mut end = batch("");
+    end.entries = vec![update.clone()];
+    t.apply(end);
+    assert!(t.folds.groups.is_empty());
+    let generation = t.generation;
+    for status in [TurnStatus::Completed, TurnStatus::Failed] {
+        update.turn.status = Some(status);
+        let mut late = batch("");
+        late.entries = vec![update.clone()];
+        t.apply(late);
+        assert_eq!(t.generation, generation);
+        assert_eq!(t.messages[0].entry.turn.status, Some(TurnStatus::Completed));
+    }
+}
+
+#[test]
 fn reading_replay_external_identity_and_late_delta() {
     use tedr_protocol::timeline::TurnStatus;
     let mut t = Transcript::default();

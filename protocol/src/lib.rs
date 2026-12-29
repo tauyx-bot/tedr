@@ -99,14 +99,20 @@ pub struct ApprovalChange {
     pub path: String,
     pub diff: String,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalTurn {
+    #[serde(rename = "externalTurnId")]
+    pub id: String,
+    #[serde(rename = "externalTurn")]
+    pub status: timeline::TurnStatus,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     /// Native execution is independent of tedr's writer and must not block history imports.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external_turn: Option<timeline::TurnStatus>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub external_turn_id: String,
+    #[serde(flatten)]
+    pub external_turn: Option<ExternalTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relation: Option<SessionRelation>,
     #[serde(default)]

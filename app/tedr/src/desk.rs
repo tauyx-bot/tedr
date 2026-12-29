@@ -98,7 +98,7 @@ impl Desk {
     pub(super) fn workspace(state: State, p: Palette, cx: &mut Context<Self>) -> Self {
         Self {
             right: Default::default(),
-            reader: Self::new_reader(p, cx),
+            reader: Self::new_reader(p, None, cx),
             settings: Default::default(),
             nav: Default::default(),
             preferences: None,

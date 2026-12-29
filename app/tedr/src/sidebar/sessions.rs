@@ -148,7 +148,10 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(activity(&remote, true), Some(Marker::Occupied));
-            remote.external_turn = Some(TurnStatus::Running);
+            remote.external_turn = Some(tedr_protocol::ExternalTurn {
+                id: "native".into(),
+                status: TurnStatus::Running,
+            });
             assert_eq!(activity(&remote, true), Some(Marker::External));
             assert_eq!(activity(&local, true), Some(Marker::Local));
             assert_eq!(activity(&remote, false), None);
@@ -166,10 +169,10 @@ mod tests {
             assert_eq!(activity(&remote, true), Some(Marker::Pending));
             remote.questionnaire = None;
             for status in [TurnStatus::Completed, TurnStatus::Interrupted] {
-                remote.external_turn = Some(status);
+                remote.external_turn.as_mut().unwrap().status = status;
                 assert_eq!(activity(&remote, true), Some(Marker::Occupied));
             }
-            remote.external_turn = Some(TurnStatus::Failed);
+            remote.external_turn.as_mut().unwrap().status = TurnStatus::Failed;
             assert_eq!(activity(&remote, true), Some(Marker::Failed));
         }
     }

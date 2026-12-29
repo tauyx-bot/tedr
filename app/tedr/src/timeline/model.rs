@@ -47,6 +47,13 @@ pub(super) struct Row {
 }
 
 impl Row {
+    pub(super) fn rich_text(&self) -> bool {
+        matches!(
+            self.kind.as_ref(),
+            "assistant" | "user" | "plan" | "compaction" | "thinking"
+        ) && !self.collapsed()
+            && !self.body.is_empty()
+    }
     pub(super) fn disclosure(&self) -> bool {
         match self.kind.as_ref() {
             "user" | "error" => !self.title.is_empty(),
@@ -69,12 +76,9 @@ pub(super) struct Transcript {
     tail: (usize, usize),
     messages: Vec<Message>,
     helpers: std::collections::HashMap<String, usize>,
-    pub expanded: HashSet<String>,
-    pub groups: HashSet<String>,
+    pub folds: Folds,
     pub preserve_reading: bool,
-    auto_open: HashSet<String>,
     external_running: Option<String>,
-    manual_closed: HashSet<String>,
     pub feed: Viewport,
     pub rows: Vec<Row>,
     pub stale: Option<tedr_protocol::timeline::HistoryIssue>,
@@ -82,6 +86,12 @@ pub(super) struct Transcript {
     pub has_more: bool,
     /// An update did not continue what is shown; the session has to be read again.
     pub gap: bool,
+}
+
+#[derive(Default, Clone, PartialEq, Eq)]
+pub(super) struct Folds {
+    pub groups: HashMap<String, bool>,
+    pub details: HashSet<String>,
 }
 
 fn blocks(text: &str) -> Vec<SharedString> {
@@ -273,9 +283,8 @@ impl Transcript {
     pub(super) fn latest_page(&self) -> Self {
         let mut tail = Self::default();
         let start = self.messages.len().saturating_sub(100);
-        tail.groups.clone_from(&self.groups);
+        tail.folds.clone_from(&self.folds);
         tail.external_running.clone_from(&self.external_running);
-        tail.expanded.clone_from(&self.expanded);
         tail.apply(Batch {
             entries: self.messages[start..]
                 .iter()
@@ -290,8 +299,11 @@ impl Transcript {
         });
         tail
     }
-    pub fn restore_folds(&mut self) {
-        self.prepare(false);
+    pub fn restore_folds(&mut self, folds: Folds) {
+        if self.folds != folds {
+            self.folds = folds;
+            self.prepare(false);
+        }
     }
     pub fn reveal(&mut self, id: &str, query: &str) -> bool {
         let Some(index) = self.messages.iter().position(|m| m.entry.id == id) else {
@@ -425,6 +437,9 @@ impl Transcript {
         }
         let reset = batch.reset && !batch.stale;
         let prepend = batch.prepend && !reset;
+        if !reset && batch.entries.is_empty() {
+            return;
+        }
         if !reset
             && !prepend
             && !batch.stale
@@ -564,10 +579,13 @@ impl Transcript {
         }
         self.size = total;
         self.helpers.clear();
-        let mut live = HashSet::with_capacity(self.messages.len());
+        let prune = !self.folds.details.is_empty() || !self.folds.groups.is_empty();
+        let mut live = HashSet::new();
         for (i, m) in self.messages.iter().enumerate() {
             let e = &m.entry;
-            live.insert(e.id.as_str());
+            if prune {
+                live.insert(e.id.as_str());
+            }
             if e.name.as_deref() == Some("subagent")
                 && let Some(native) = e.call_id.as_deref().and_then(|s| s.strip_prefix("helper:"))
                 && !self.helpers.get(native).is_some_and(|&old| {
@@ -584,14 +602,15 @@ impl Transcript {
                 self.helpers.insert(native.to_owned(), i);
             }
         }
-        self.expanded.retain(|id| live.contains(id.as_str()));
-        self.groups
-            .retain(|id| id.starts_with("turn:") || live.contains(id.as_str()));
+        self.folds.details.retain(|id| live.contains(id.as_str()));
+        self.folds
+            .groups
+            .retain(|id, _| id.starts_with("turn:") || live.contains(id.as_str()));
         self.prepare(reset);
     }
     pub fn toggle(&mut self, id: &str) {
-        if !self.expanded.remove(id) {
-            self.expanded.insert(id.to_owned());
+        if !self.folds.details.remove(id) {
+            self.folds.details.insert(id.to_owned());
         }
         self.prepare(false);
     }
@@ -610,7 +629,7 @@ impl Transcript {
         let m = &self.messages[message];
         let e = &m.entry;
         let expanded = matches!(place, Placement::Linked)
-            || (self.expanded.contains(&e.id) != (e.kind == "plan"))
+            || (self.folds.details.contains(&e.id) != (e.kind == "plan"))
             || nested && e.kind == "thinking";
         let failure = e.failure_parts().map(|(title, _)| title);
         let fold = failure.is_some()

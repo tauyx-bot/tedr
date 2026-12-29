@@ -6,8 +6,7 @@ use tedr_protocol::timeline::TurnStatus;
 #[derive(Default)]
 pub(crate) struct ActivityCursor {
     offset: u64,
-    turn: String,
-    status: Option<TurnStatus>,
+    turn: Option<tedr_protocol::ExternalTurn>,
 }
 
 impl ActivityCursor {
@@ -42,16 +41,19 @@ impl ActivityCursor {
                 .or(p["turnId"].as_str())
                 .unwrap_or_default();
             if status == TurnStatus::Running {
-                if id.is_empty() || id == self.turn {
+                if id.is_empty() || self.turn.as_ref().is_some_and(|t| t.id == id) {
                     continue;
                 }
-                id.clone_into(&mut self.turn);
-            } else if self.status != Some(TurnStatus::Running)
-                || (!id.is_empty() && id != self.turn)
+                self.turn = Some(tedr_protocol::ExternalTurn {
+                    id: id.into(),
+                    status,
+                });
+            } else if let Some(turn) = &mut self.turn
+                && turn.status == TurnStatus::Running
+                && (id.is_empty() || id == turn.id)
             {
-                continue;
+                turn.status = status;
             }
-            self.status = Some(status);
         }
     }
 }
@@ -86,8 +88,10 @@ pub(crate) fn observe_codex(rows: &mut [V], cursors: &mut HashMap<PathBuf, Activ
                 ..Default::default()
             };
         }
-        row["externalTurn"] = json!(cursor.status);
-        row["externalTurnId"] = json!(cursor.turn);
+        if let Some(turn) = &cursor.turn {
+            row["externalTurn"] = json!(turn.status);
+            row["externalTurnId"] = json!(turn.id);
+        }
         next.insert(path, cursor);
     }
     *cursors = next;

@@ -107,9 +107,14 @@ impl Render for ChatView {
 }
 
 impl Desk {
-    pub(crate) fn new_reader(p: Palette, cx: &mut Context<Self>) -> Entity<ChatView> {
+    pub(crate) fn new_reader(
+        p: Palette,
+        parent: Option<&Entity<ChatView>>,
+        cx: &mut Context<Self>,
+    ) -> Entity<ChatView> {
         let view = cx.new(|cx: &mut Context<ChatView>| {
             cx.on_release(|v, cx| v.release_chat_images(cx)).detach();
+            let main = parent.map(|v| v.read(cx));
             ChatView {
                 chat: None,
                 p,
@@ -120,9 +125,12 @@ impl Desk {
                 online: false,
                 children: Default::default(),
                 resend: false,
-                rich: Default::default(),
-                bookmarks: Default::default(),
-                primary: true,
+                rich: crate::rich::Cache {
+                    docs: main.map(|v| v.rich.docs.clone()).unwrap_or_default(),
+                    ..Default::default()
+                },
+                bookmarks: main.map(|v| v.bookmarks.clone()).unwrap_or_default(),
+                primary: main.is_none(),
                 #[cfg(feature = "automation")]
                 layout: None,
             }
@@ -204,12 +212,6 @@ impl Desk {
         #[cfg(feature = "automation")]
         let interactive = interactive && std::env::var_os("TEDR_AUDIT_READ_ONLY").is_none();
         view.update(cx, |v, cx| {
-            v.primary = primary;
-            if !primary {
-                let main = self.reader.read(cx);
-                v.bookmarks = main.bookmarks.clone();
-                v.rich.docs = main.rich.docs.clone();
-            }
             v.session = s.cloned();
             v.update_font(self.state.font, cx);
             v.online = self.state.link == Link::Live

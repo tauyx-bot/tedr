@@ -499,7 +499,6 @@ impl Live {
                 s.agent = Some(a);
                 s.row.view.write_state = WriteState::Writable;
                 s.row.view.external_turn = None;
-                s.row.view.external_turn_id.clear();
                 s.row.view.status = SessionStatus::Idle;
                 if let Err(e) = s.save(core).await {
                     s.fail(core, &e).await;

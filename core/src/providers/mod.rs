@@ -146,9 +146,6 @@ pub struct Agent {
     pub resume_method: &'static str,
 }
 impl Agent {
-    pub async fn start(kind: &str, cwd: &Path) -> Result<(Self, crate::process::Notifications)> {
-        Self::start_session(kind, cwd, None).await
-    }
     pub async fn start_session(
         kind: &str,
         cwd: &Path,

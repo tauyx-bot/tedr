@@ -5,6 +5,12 @@ use crate::timeline::ChatView;
 use gpui::{prelude::*, *};
 use gpui_component::button::Button;
 
+impl Job {
+    fn matches(&self, row: &super::model::Row) -> bool {
+        row.rich_text() && row.body == self.text && (row.kind == "user") == self.user
+    }
+}
+
 impl ChatView {
     pub(crate) fn rich_jobs(&mut self) -> Option<(u64, Vec<Job>)> {
         let chat = self.chat.as_ref()?;
@@ -25,12 +31,7 @@ impl ChatView {
             .take(88)
             .chain(data.rows[top.saturating_sub(8)..top].iter().rev())
         {
-            if !matches!(
-                row.kind.as_ref(),
-                "assistant" | "user" | "plan" | "compaction" | "thinking"
-            ) || row.collapsed()
-                || row.body.is_empty()
-            {
+            if !row.rich_text() {
                 continue;
             }
             let job = Job {
@@ -51,10 +52,7 @@ impl ChatView {
     }
     pub(crate) fn rich_target(&self, local: u64, job: &Job) -> bool {
         self.chat.as_ref().is_some_and(|chat| {
-            chat.local_id == local
-                && chat.data.rows.iter().any(|r| {
-                    !r.collapsed() && r.body == job.text && (r.kind.as_ref() == "user") == job.user
-                })
+            chat.local_id == local && chat.data.rows.iter().any(|r| job.matches(r))
         })
     }
     pub(crate) fn remeasure_rich(&self, job: &Job) {
@@ -68,16 +66,7 @@ impl ChatView {
             .skip(top.saturating_sub(10))
             .take(100)
         {
-            if row.body == job.text
-                && (if job.user {
-                    row.kind.as_ref() == "user"
-                } else {
-                    matches!(
-                        row.kind.as_ref(),
-                        "assistant" | "plan" | "compaction" | "thinking"
-                    )
-                })
-            {
+            if job.matches(row) {
                 chat_list::glide::splice_in_place(&chat.data.feed.list, i..i + 1, 1);
             }
         }
@@ -478,7 +467,7 @@ impl ChatView {
                         .child(scope.plain(row.body.clone()))
                 }
                 "image" => body = body.child(self.thumbnail(row, cx)),
-                "assistant" | "user" | "plan" | "compaction" | "thinking" => {
+                _ if row.rich_text() => {
                     if k == "thinking" {
                         body = body.text_color(rgb(p.muted)).text_size(px(13.));
                     }

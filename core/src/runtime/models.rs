@@ -167,7 +167,7 @@ impl Core {
                 let pipe=match connected {
                     Some(pipe)=>pipe,
                     None=>{
-                        let (query,mut notifications)=Agent::start(&agent,&dir).await?;
+                        let (query,mut notifications)=Agent::start_session(&agent,&dir,None).await?;
                         // A catalog-only process has no session event consumer.
                         tokio::spawn(async move {while notifications.recv().await.is_some() {}});
                         query.pipe

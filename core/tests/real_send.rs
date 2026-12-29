@@ -22,7 +22,7 @@ fn real_send() -> Result<()> {
     };
     let model=runtime()?.block_on(async {
     let start=Instant::now();
-    let (agent,mut ev)=timeout(Duration::from_secs(55),Agent::start(&kind,cwd.path())).await??;
+    let (agent,mut ev)=timeout(Duration::from_secs(55),Agent::start_session(&kind,cwd.path(),None)).await??;
     eprintln!("{kind} startup {:?}, spawn us {:?}",start.elapsed(),agent.pipe.spawn_us);
     tokio::spawn(async move {while ev.recv().await.is_some(){}});
     let models=match Agent::models(&kind,&agent.pipe).await {

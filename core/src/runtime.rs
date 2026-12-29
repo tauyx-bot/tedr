@@ -78,7 +78,7 @@ impl Core {
         {
             return Ok((agent, events));
         }
-        Agent::start(kind, cwd).await
+        Agent::start_session(kind, cwd, None).await
     }
     pub async fn start(root: PathBuf, home: PathBuf) -> Result<Arc<Self>> {
         let db = Store::open(&root)?;
@@ -242,23 +242,16 @@ impl Core {
             let open = {
                 let book = self.state.read().unwrap();
                 // A provider catalog response carries metadata, not journal activity.
-                row.view.external_turn_id = if record.get("externalTurn").is_some() {
-                    record["externalTurnId"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned()
-                } else {
-                    book.sessions
-                        .get(&id)
-                        .map(|old| old.view.external_turn_id.clone())
-                        .unwrap_or_default()
-                };
                 row.view.external_turn = match record.get("externalTurn") {
-                    Some(status) => serde_json::from_value(status.clone()).ok(),
+                    Some(_) => {
+                        <tedr_protocol::ExternalTurn as serde::Deserialize>::deserialize(&record)
+                            .ok()
+                            .filter(|t| !t.id.is_empty())
+                    }
                     None => book
                         .sessions
                         .get(&id)
-                        .and_then(|old| old.view.external_turn),
+                        .and_then(|old| old.view.external_turn.clone()),
                 };
                 book.live.get(&id).cloned()
             };
@@ -489,7 +482,7 @@ impl Core {
                     tokio::spawn(async move {
                         let result = tokio::select! {
                             _=tx.closed()=>return,
-                            r=tokio::time::timeout(Duration::from_secs(12),Agent::start(&provider,&cwd))=>r,
+                            r=tokio::time::timeout(Duration::from_secs(12),Agent::start_session(&provider,&cwd,None))=>r,
                         };
                         if let Ok(Ok(pair)) = result {
                             if tx.send(pair).is_ok() {
@@ -653,6 +646,14 @@ mod lifecycle_tests {
                 .find(|v| v["id"] == "local:codex:external")
                 .unwrap();
             assert_eq!(s["externalTurn"], expected, "{event} {turn}");
+            let session: tedr_protocol::Session = serde_json::from_value(s.clone())?;
+            assert_eq!(
+                json!(session.external_turn.as_ref().map(|t| t.status)),
+                expected
+            );
+            if let Some(t) = session.external_turn {
+                assert_eq!(t.id, s["externalTurnId"]);
+            }
             assert_ne!(s["status"], "working");
         }
         Ok(())

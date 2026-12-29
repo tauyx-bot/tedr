@@ -79,7 +79,7 @@ pub fn project_turns<'a>(
         let mut status = None;
         for next in rows().filter_map(|i| entry(i).turn.status) {
             status = Some(next);
-            if matches!(next, Completed | Failed | Interrupted) {
+            if next.settled() {
                 break;
             }
         }
