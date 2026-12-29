@@ -129,6 +129,11 @@ impl Glide {
         self.scrolled.set(true);
     }
 
+    /// Read-only for the prompt rail; only layout consumes the scroll signal.
+    pub fn scroll_pending(&self) -> bool {
+        self.scrolled.get()
+    }
+
     /// Whether the user left the list, or is leaving it, above its end.
     pub fn stopped(&self) -> bool {
         self.scrolled.get() || !self.following.get()

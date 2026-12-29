@@ -97,7 +97,8 @@ pub(super) struct Navigator {
     expanded: bool,
     hover: u64,
     scroll: UniformListScrollHandle,
-    shown: Option<(usize, bool)>,
+    active_prompt: Option<SharedString>,
+    shown: Option<(SharedString, bool)>,
     request: Option<Task<()>>,
     search: Option<Task<()>>,
     pub(super) locate: Option<Task<()>>,
@@ -174,6 +175,79 @@ impl Chat {
         if let Some(live) = self.live.take() {
             self.data = live;
         }
+    }
+}
+
+impl Navigator {
+    fn active_mark(&mut self, data: &Transcript, live: bool) -> Option<usize> {
+        let feed = &data.feed;
+        if live && feed.following() {
+            let (index, (_, id, _)) = self.outline.iter().enumerate().next_back()?;
+            if self.active_prompt.as_deref() != Some(id.as_str()) {
+                self.active_prompt = Some(id.clone().into());
+            }
+            return Some(index);
+        }
+        // Only input or navigation changes the reading turn. A remeasure can
+        // move the logical top across a prompt without the reader scrolling.
+        if feed.glide.scroll_pending() || self.active_prompt.is_none() {
+            let end = feed
+                .list
+                .logical_scroll_top()
+                .item_ix
+                .saturating_add(1)
+                .min(data.rows.len());
+            if let Some(row) = data.rows[..end].iter().rev().find(|r| r.kind == "user") {
+                self.active_prompt = Some(row.id.clone());
+            }
+        }
+        let id = self.active_prompt.as_deref()?;
+        self.outline.iter().position(|hit| hit.1 == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Navigator, Transcript};
+    #[test]
+    fn headless_prompt_rail_tracks_identity_across_reflow_and_prepend() {
+        use tedr_protocol::timeline::{Batch, Entry};
+        let mut data = Transcript::default();
+        let mut nav = Navigator::default();
+        let entries: Vec<Entry> = ["90", "2", "11"]
+            .into_iter()
+            .map(|id| {
+                nav.outline.push((0, id.into(), "same".into()));
+                Entry {
+                    id: id.into(),
+                    text: "same".into(),
+                    kind: "user".into(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let batch = || Batch {
+            entries: entries.clone(),
+            reset: true,
+            stale: false,
+            has_more: None,
+            own_turn: None,
+            reason: None,
+            prepend: false,
+        };
+        data.apply(batch());
+        assert_eq!(nav.active_mark(&data, true), Some(2));
+        assert!(data.reveal("2", ""));
+        assert_eq!(nav.active_mark(&data, true), Some(1));
+        // Layout has settled at a different top in a bounded history window.
+        let mut data = Transcript::default();
+        data.apply(batch());
+        assert_eq!(nav.active_mark(&data, false), Some(1));
+        nav.outline.insert(0, (0, "a".into(), "same".into()));
+        assert_eq!(nav.active_mark(&data, false), Some(2));
+        assert_eq!(nav.active_prompt.as_deref(), Some("2"));
+        assert!(data.reveal("90", ""));
+        assert_eq!(nav.active_mark(&data, false), Some(1));
     }
 }
 
@@ -534,31 +608,20 @@ impl ChatView {
         };
         let nav = &mut c.nav;
         let n = nav.outline.len();
-        let top = c
-            .data
-            .feed
-            .list
-            .logical_scroll_top()
-            .item_ix
-            .min(c.data.rows.len().saturating_sub(1));
         if n >= 2 && !c.data.rows.is_empty() && !c.pictures.opened() {
-            let active = if c.data.feed.following() {
-                Some(n - 1)
-            } else {
-                c.data.rows[..=top]
-                    .iter()
-                    .rev()
-                    .find(|r| r.kind.as_ref() == "user")
-                    .and_then(|r| nav.outline.iter().position(|v| v.1 == r.id.as_ref()))
-            };
+            let active = nav.active_mark(&c.data, c.live.is_none());
             let open = nav.expanded;
             let pitch = if open { 32. } else { 24. };
             if let Some(i) = active
-                && nav.shown != Some((i, open))
+                && let Some(id) = nav.active_prompt.as_ref()
+                && nav
+                    .shown
+                    .as_ref()
+                    .is_none_or(|(prev, expanded)| prev != id || *expanded != open)
                 && (!open || nav.shown.is_none())
             {
                 nav.scroll.scroll_to_item(i, ScrollStrategy::Center);
-                nav.shown = Some((i, open));
+                nav.shown = Some((id.clone(), open));
             }
             let rail = uniform_list(
                 "turn-list",
@@ -580,7 +643,7 @@ impl ChatView {
                                     label.clone(),
                                     current,
                                 )
-                                .id(("turn-mark", i))
+                                .id(SharedString::from(format!("turn-mark:{id}")))
                                 .when(open && hint.chars().count() > 17, |v| {
                                     v.tooltip(move |w, cx| {
                                         gpui_component::tooltip::Tooltip::new(hint.clone())
@@ -710,6 +773,10 @@ impl ChatView {
         }
         let page = if c.live.is_some() && nav.locate.is_none() && nav.error.is_none() {
             let list = &c.data.feed.list;
+            let top = list
+                .logical_scroll_top()
+                .item_ix
+                .min(c.data.rows.len().saturating_sub(1));
             let near_end = list
                 .bounds_for_item(c.data.rows.len().saturating_sub(1))
                 .is_some_and(|b| b.bottom() < list.viewport_bounds().bottom() + px(640.));
