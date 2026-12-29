@@ -573,11 +573,8 @@ impl ChatView {
         }
         if k == "user"
             && index + 1 == chat.data.rows.len()
-            && (self.engaging()
-                || self.session.as_ref().is_some_and(|s| {
-                    s.status == tedr_protocol::SessionStatus::Working
-                        && s.write_state == tedr_protocol::WriteState::Writable
-                }))
+            && self.engaging()
+            && self.session.is_none()
             && chat.data.stale.is_none()
         {
             use gpui::AnimationExt;
@@ -587,11 +584,7 @@ impl ChatView {
                     .pt_3()
                     .text_size(px(13.))
                     .text_color(rgb(p.muted))
-                    .child(if self.engaging() && self.session.is_none() {
-                        "正在启动…"
-                    } else {
-                        "正在处理…"
-                    })
+                    .child("正在启动…")
                     .with_animation(
                         "turn-wait",
                         Animation::new(std::time::Duration::from_millis(1400)).repeat(),

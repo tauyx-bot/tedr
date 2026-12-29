@@ -79,7 +79,7 @@ impl Controls {
     }
 }
 
-fn online(state: &State, machine: &str) -> bool {
+pub(crate) fn online(state: &State, machine: &str) -> bool {
     state.link == Link::Live
         && state
             .data
