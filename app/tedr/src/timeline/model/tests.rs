@@ -1,6 +1,92 @@
 use super::*;
 
 #[test]
+fn reading_replay_external_identity_and_late_delta() {
+    use tedr_protocol::timeline::TurnStatus;
+    let mut t = Transcript::default();
+    let mut b = batch("");
+    b.entries = ["user", "tool", "assistant", "user", "tool", "assistant"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let mut e = Entry {
+                id: format!("external{i}"),
+                kind: k.into(),
+                text: format!("body{i}"),
+                ..Default::default()
+            };
+            e.turn.id = if i < 3 { "old" } else { "new" }.into();
+            e
+        })
+        .collect();
+    let mut end = batch("");
+    end.entries.clone_from(&b.entries);
+    t.apply(b);
+    t.external_activity(Some("new"));
+    assert_eq!(
+        t.rows
+            .iter()
+            .filter(|r| r.kind == "tools")
+            .map(|r| r.message)
+            .collect::<Vec<_>>(),
+        vec![4]
+    );
+    end.entries[3].turn.status = Some(TurnStatus::Completed);
+    end.entries[5].turn.status = Some(TurnStatus::Running);
+    end.reset = true;
+    t.apply(end);
+    assert!(!t.rows.iter().any(|r| r.kind == "tools"));
+    assert_eq!(t.rows.iter().filter(|r| r.kind == "assistant").count(), 2);
+}
+
+#[test]
+fn reading_replay_mixed_activity() {
+    use tedr_protocol::timeline::TurnStatus;
+    let mut t = Transcript::default();
+    let mut b = batch("");
+    b.entries = [
+        "user",
+        "tool",
+        "thinking",
+        "tool",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, k)| {
+        let mut e = Entry {
+            id: format!("r{i}"),
+            kind: k.into(),
+            text: format!("text{i}"),
+            ..Default::default()
+        };
+        e.turn.id = "native".into();
+        if k == "tool" {
+            e.name = Some(if i == 3 { "read" } else { "command" }.into());
+            e.call_id = Some(e.id.clone());
+        }
+        e
+    })
+    .collect();
+    b.entries[0].turn.status = Some(TurnStatus::Running);
+    let mut opener = b.entries[0].clone();
+    t.apply(b);
+    assert_eq!(t.rows.iter().filter(|r| r.kind == "tools").count(), 2);
+    assert!(!t.rows.iter().any(|r| r.kind == "thinking"));
+    assert!(t.reveal("r2", "text2"));
+    assert!(t.rows.iter().any(|r| r.kind == "thinking"));
+    let mut end = batch("");
+    opener.turn.status = Some(TurnStatus::Completed);
+    end.entries = vec![opener];
+    t.apply(end);
+    assert_eq!(t.rows.iter().filter(|r| r.kind == "process").count(), 1);
+    assert!(t.rows.iter().any(|r| r.id == "r7"));
+}
+
+#[test]
 fn single_helper_exposes_direct_entry_and_linked_output() {
     let mut t = Transcript::default();
     let mut b = batch("");
@@ -669,7 +755,7 @@ fn process_never_overtakes_an_answer_or_new_prompt() {
     let visible = t
         .rows
         .iter()
-        .filter(|r| !matches!(r.kind.as_ref(), "process" | "process-end"))
+        .filter(|r| r.kind != "process")
         .map(|r| r.message)
         .collect::<Vec<_>>();
     assert_eq!(visible, (0..9).collect::<Vec<_>>());
@@ -876,7 +962,7 @@ fn collapsed_summary_counts_files_once_even_when_result_arrives_first() {
     assert!(
         t.rows
             .iter()
-            .any(|r| r.title.as_ref() == "修改 1 个文件 · 1 项失败")
+            .any(|r| r.title.as_ref() == "已编辑 1 个文件 · 1 项失败")
     );
 }
 #[test]

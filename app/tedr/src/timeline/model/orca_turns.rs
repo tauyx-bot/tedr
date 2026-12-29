@@ -37,18 +37,18 @@ impl Transcript {
             } else {
                 (start, first_row + rows.len())
             };
-            let (end, running, process) = (turn.end, turn.running, turn.process);
+            let (end, process) = (turn.end, turn.process);
+            let running = turn.running
+                || (turn.status.is_none()
+                    && self.external_running.as_ref().is_some_and(|id| {
+                        !id.is_empty() && (start..end).any(|i| entry(i).turn.id == *id)
+                    }));
             let key = turn.key.clone();
-            let boundary = turn.answer.as_ref().map_or(end, |parts| parts[0]);
             let mut prompt = turn.prompt;
             let mut open = false;
             if process.is_some() {
                 headers.insert(key.clone());
-                let keep = self.auto_open.contains(&key) && self.preserve_reading;
-                if (running || keep)
-                    && !self.manual_closed.contains(&key)
-                    && !self.groups.contains(&key)
-                {
+                if running && !self.manual_closed.contains(&key) && !self.groups.contains(&key) {
                     active.insert(key.clone());
                 }
                 open = active.contains(&key) || self.groups.contains(&key);
@@ -79,20 +79,13 @@ impl Transcript {
                     continue;
                 }
                 if process == Some(i) {
-                    let title = turn.title.clone();
+                    let title = if running {
+                        "执行过程".into()
+                    } else {
+                        turn.title.clone()
+                    };
                     header = Some(rows.len());
                     rows.push(self.header(i, &key, "process", title, open, !running));
-                }
-                if i == boundary
-                    && open
-                    && !running
-                    && let Some(h) = header
-                    && (rows.len() - h > 7
-                        || rows[h + 1..]
-                            .iter()
-                            .any(|r| r.kind.as_ref() == "tools" && r.expanded))
-                {
-                    Self::close_row(&mut rows, h);
                 }
                 if turn.folds(i, entry(i)) {
                     if !open {
@@ -100,16 +93,22 @@ impl Transcript {
                         continue;
                     }
                     let first = rows.len();
-                    if entry(i).tool_activity() {
+                    let activity = |j| entry(j).tool_activity() || entry(j).kind == "thinking";
+                    if activity(i) {
                         let begin = i;
-                        let mut class = None;
-                        while i < end && !entry(i).removed() && entry(i).tool_activity() {
-                            if entry(i).kind == "tool" {
-                                let next = entry(i).tool_class();
-                                if class.is_some_and(|c| c != next) {
-                                    break;
-                                }
-                                class = Some(next);
+                        let helper = |j| {
+                            entry(j).tool_class() == tedr_protocol::timeline::ToolClass::SubAgent
+                        };
+                        while i < end
+                            && !entry(i).removed()
+                            && activity(i)
+                            && turn.folds(i, entry(i))
+                        {
+                            if i != begin
+                                && (entry(i).kind == "tool" || entry(i).kind == "thinking")
+                                && helper(begin) != helper(i)
+                            {
+                                break;
                             }
                             i += 1;
                         }
@@ -131,14 +130,6 @@ impl Transcript {
                     self.push(&mut rows, i, Placement::Body, range, prompt);
                 }
                 i += 1;
-            }
-            if open
-                && !running
-                && boundary == end
-                && let Some(h) = header
-                && rows.len() - h > 7
-            {
-                Self::close_row(&mut rows, h);
             }
             if let Some(label) = turn.notice {
                 let mut r = self.header(start, &key, "notice", label.into(), false, true);
@@ -212,13 +203,6 @@ impl Transcript {
             expanded,
         }
     }
-    fn close_row(rows: &mut Vec<Row>, h: usize) {
-        let mut r = rows[h].clone();
-        r.kind = "process-end".into();
-        r.key = EntryId(r.key.0 + 1);
-        r.title = "收起过程".into();
-        rows.push(r);
-    }
     fn tool_rows(&self, rows: &mut Vec<Row>, range: std::ops::Range<usize>, done: bool) {
         let Some(group) = super::super::zeron_groups::rows_for_entry(&self.messages, range, done)
         else {
@@ -229,7 +213,17 @@ impl Transcript {
         };
         let first_entry = &self.messages[first].entry;
         if group.visible.len() != 1 || first_entry.name.as_deref() != Some("subagent") {
-            let key = &first_entry.id;
+            let Some(&owner) = group
+                .visible
+                .iter()
+                .find(|&&i| self.messages[i].entry.kind != "thinking")
+            else {
+                for i in group.visible {
+                    self.push(rows, i, Placement::Activity(done), None, None);
+                }
+                return;
+            };
+            let key = &self.messages[owner].entry.id;
             let open = self.groups.contains(key);
             let mut header = self.header(first, key, "tools", group.summary, open, group.done);
             header.failed = group.failed;

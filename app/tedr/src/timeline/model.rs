@@ -73,6 +73,7 @@ pub(super) struct Transcript {
     pub groups: HashSet<String>,
     pub preserve_reading: bool,
     auto_open: HashSet<String>,
+    external_running: Option<String>,
     manual_closed: HashSet<String>,
     pub feed: Viewport,
     pub rows: Vec<Row>,
@@ -200,6 +201,17 @@ impl Transcript {
             .status
             .as_deref()
     }
+    pub(super) fn tool_class(&self, row: &Row) -> tedr_protocol::timeline::ToolClass<'_> {
+        self.messages[row.message].entry.tool_class()
+    }
+    pub(super) fn external_activity(&mut self, id: Option<&str>) -> bool {
+        if self.external_running.as_deref() == id {
+            return false;
+        }
+        self.external_running = id.map(str::to_owned);
+        self.prepare(false);
+        true
+    }
     pub(super) fn task_row_status(&self, row: &Row) -> Option<&str> {
         let e = &self.messages.get(row.message)?.entry;
         let latest = self
@@ -262,6 +274,7 @@ impl Transcript {
         let mut tail = Self::default();
         let start = self.messages.len().saturating_sub(100);
         tail.groups.clone_from(&self.groups);
+        tail.external_running.clone_from(&self.external_running);
         tail.expanded.clone_from(&self.expanded);
         tail.apply(Batch {
             entries: self.messages[start..]
@@ -289,10 +302,7 @@ impl Transcript {
         let content = |r: &Row| {
             r.message == index
                 && r.id.as_ref() == id
-                && !matches!(
-                    r.kind.as_ref(),
-                    "process" | "process-end" | "tools" | "notice"
-                )
+                && !matches!(r.kind.as_ref(), "process" | "tools" | "notice")
         };
         for kind in ["process", "tools"] {
             if self.rows.iter().any(content) {
@@ -302,7 +312,8 @@ impl Transcript {
                 .rows
                 .iter()
                 .rev()
-                .find(|r| r.message <= index && r.kind.as_ref() == kind && !r.expanded)
+                .find(|r| r.message <= index && r.kind.as_ref() == kind)
+                .filter(|r| !r.expanded)
             {
                 let key = row.id.to_string();
                 self.process(&key);

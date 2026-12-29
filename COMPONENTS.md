@@ -1,5 +1,7 @@
 # tedr 组件来源表
 
+回答菜单：GPUI Component ContextMenu / PopupMenu；富文本链接：Sheprd Rich + GPUI InteractiveText；混合执行摘要：Orca 轮次边界和 Zeron 分类统计。主、子会话共享 ChatView。
+
 只读子会话面板参考 Zeron `b0e62255` 的 `shell.rs`、`shell/tabs.rs`、`shell/side_chats.rs`，适配标题栏开关、标签拖动、最近访问回退与任务入口；不引入文件面板或旁聊写入。主区和右栏独立实例化 `ChatView`，共用 Sheprd ListState/Glide 实现、文档缓存和书签预算。仅主区通过 Request 请求桌面编辑草稿。隐藏标签暂停订阅，热书签保留列表，不保存拖动和预览。
 
 会话书签使用 `hashlink::LinkedHashMap`，按机器与会话联合键直接取回。宿主保留 32 个书签、最近 6 个视图和 48 MiB 估算预算，并在替换或淘汰时释放图片。
@@ -13,6 +15,8 @@
 排队消息的同轮追加复用队列 Toolbar、Button 与 gpui-kit-assets Send 图标，按 Core 的 `steer` 能力显示。
 
 桌面诊断文本复用 gpui-component `Label::selectable`（GPUI `SelectableText`），由 `diagnostic` 统一启用选字。聊天正文继续使用 Sheprd 选区。
+
+会话标题栏和侧栏共用 `session_marker`，运行图标直接使用 gpui-component 1.1.0 `Spinner` 和 `Tooltip`，不修改上游动画。按机器、会话及位置隔离控件身份。蓝色表示 tedr 执行，黄色表示外部执行；仅占用时显示静态黄圈。外部活动不改变写入权限或 tedr 的工作状态。
 
 ## 消息组件映射（Orca bab3c9a4）
 

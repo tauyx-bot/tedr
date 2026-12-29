@@ -29,6 +29,7 @@ use visual::{Drawn, Source, VisualId, Visuals};
 const RASTER_SIZE: f32 = 14.;
 #[derive(Clone, Copy)]
 struct RichContext<'a> {
+    cwd: &'a str,
     window: &'a Window,
     message: f32,
 }
@@ -253,6 +254,56 @@ impl Document {
             .mb(px(rise.margin_bottom))
             .child(picture.absolute().top(px(rise.top)).left(px(0.)))
     }
+    fn linked(
+        text: StyledText,
+        fragment: Option<Fragment>,
+        targets: Vec<(Range<usize>, String)>,
+        cwd: &str,
+        index: usize,
+    ) -> AnyElement {
+        if targets.is_empty() {
+            return text.into_any_element();
+        }
+        let targets: Vec<_> = targets
+            .into_iter()
+            .map(|(range, url)| {
+                let web = url.starts_with("https://") || url.starts_with("http://");
+                let target = if web
+                    || cwd.is_empty()
+                    || url.starts_with('/')
+                    || url.as_bytes().get(1) == Some(&b':')
+                {
+                    url
+                } else {
+                    format!("{}/{}", cwd.trim_end_matches(['/', '\\']), url)
+                };
+                (range, target, web)
+            })
+            .collect();
+        let ranges = targets.iter().map(|(range, _, _)| range.clone()).collect();
+        let tips = targets.clone();
+        InteractiveText::new(("rich-link", index), text)
+            .tooltip(move |offset, w, cx| {
+                let (_, url, web) = tips.iter().find(|(range, _, _)| range.contains(&offset))?;
+                let tip = if *web {
+                    url.clone()
+                } else {
+                    format!("复制路径：{url}")
+                };
+                Some(gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
+            })
+            .on_click(ranges, move |i, _, cx| {
+                if fragment.as_ref().is_none_or(Fragment::allows_link) {
+                    let (_, url, web) = &targets[i];
+                    if *web {
+                        cx.open_url(url);
+                    } else {
+                        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                    }
+                }
+            })
+            .into_any_element()
+    }
     fn rich_inline(
         &self,
         content: &[Inline],
@@ -276,11 +327,15 @@ impl Document {
                 .debug_selector(|| "chat-prose".into())
                 .w_full()
                 .min_w_0();
-            return match fragment {
+            let targets = spans
+                .iter()
+                .filter_map(|(range, s)| Some((range.clone(), s.link.clone()?)))
+                .collect();
+            return match &fragment {
                 Some(f) => f.attach(view, Some(text.layout().clone())),
                 None => view,
             }
-            .child(text);
+            .child(Self::linked(text, fragment, targets, context.cwd, 0));
         }
         let mut runs = Runs::default();
         let mut offset = 0;
@@ -304,11 +359,21 @@ impl Document {
                                     .line_height(relative(s.line_height()))
                             })
                             .when(style.code, |d| d.font_family("Consolas"));
-                        let item = match part {
+                        let item = match &part {
                             Some(f) => f.attach(item, Some(run.layout().clone())),
                             None => item,
                         }
-                        .child(run);
+                        .child(Self::linked(
+                            run,
+                            part,
+                            style
+                                .link
+                                .iter()
+                                .map(|url| (0..word.len(), url.clone()))
+                                .collect(),
+                            context.cwd,
+                            offset,
+                        ));
                         runs.push(
                             Piece::Word {
                                 spaced: word.ends_with(char::is_whitespace),
@@ -481,6 +546,7 @@ impl Document {
         window: &Window,
         message: f32,
         scope: Option<&Selectable<'_>>,
+        cwd: &str,
         mut card: impl FnMut(
             usize,
             &str,
@@ -488,7 +554,11 @@ impl Document {
             &dyn Fn(bool, usize, f32) -> Div,
         ) -> AnyElement,
     ) -> Div {
-        let context = RichContext { window, message };
+        let context = RichContext {
+            window,
+            message,
+            cwd,
+        };
         div()
             .flex()
             .flex_col()

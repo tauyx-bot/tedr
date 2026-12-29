@@ -518,9 +518,51 @@ fn push_text(content: &mut Vec<Inline>, text: &str, style: &Style) {
 /// What a link to `destination` opens, as a click passes it to the pane's
 /// link policy: a web address, a file, a `sheprd://` screen, or a shared
 /// file. `None` for any other scheme, which stays visible but inert.
+#[test]
+fn reading_replay_links() {
+    for target in [
+        "https://example.org",
+        "http://localhost",
+        "/home/t/report.md",
+        "C:/目录/a (1).rs:8",
+        "./src/main.rs#L8",
+        "docs/README.md",
+    ] {
+        assert_eq!(link_target(target).as_deref(), Some(target));
+    }
+    for target in [
+        "javascript:alert(1)",
+        "data:text/plain,hi",
+        "file://server/share",
+        "//server/share",
+    ] {
+        assert_eq!(link_target(target), None);
+    }
+}
+
 pub(in crate::chat) fn link_target(destination: &str) -> Option<String> {
-    (destination.starts_with("https://") || destination.starts_with("http://"))
-        .then(|| destination.to_owned())
+    if destination.is_empty()
+        || destination.contains(char::is_control)
+        || destination.starts_with("//")
+        || destination.starts_with("\\\\")
+    {
+        return None;
+    }
+    if destination.starts_with("https://") || destination.starts_with("http://") {
+        return Some(destination.to_owned());
+    }
+    let path = destination.split('#').next()?;
+    let drive = matches!(
+        path.as_bytes(),
+        [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..]
+    );
+    if !drive
+        && let Some((_, suffix)) = path.split_once(':')
+        && !suffix.split(':').all(|s| s.parse::<u32>().is_ok())
+    {
+        return None;
+    }
+    (path.contains(['/', '\\', '.']) && !path.contains("://")).then(|| destination.to_owned())
 }
 fn push_linked_text(content: &mut Vec<Inline>, text: &str, style: &Style) {
     push_text(content, text, style);

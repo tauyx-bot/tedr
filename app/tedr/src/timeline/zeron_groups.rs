@@ -63,6 +63,7 @@ pub(super) fn rows_for_entry(
     ) = (0, 0, 0, 0, 0, 0, 0, 0, 0);
     let mut edited = HashSet::new();
     let mut running = None;
+    let mut counted = HashSet::new();
     for &i in &visible {
         let e = entry(i);
         let children = linked.get(&i).into_iter().flatten().map(|&j| entry(j));
@@ -75,6 +76,12 @@ pub(super) fn rows_for_entry(
             .any(|v| matches!(v.status.as_deref(), Some("failed" | "error")))
         {
             failed += 1;
+        }
+        if e.kind == "tool"
+            && let Some(call) = e.call_id.as_deref().filter(|s| !s.is_empty())
+            && !counted.insert(call)
+        {
+            continue;
         }
         let paths = children
             .filter(|v| v.kind == "diff")
@@ -163,7 +170,7 @@ pub(super) fn rows_for_entry(
         }
         other = 0;
     }
-    if thoughts > 0 {
+    if thoughts == visible.len() {
         segments.push("思考过程".to_owned());
     }
     if notes > 0 {
@@ -173,13 +180,13 @@ pub(super) fn rows_for_entry(
         segments.push(format!("已运行 {commands} 条命令"));
     }
     if !edited.is_empty() {
-        segments.push(format!("修改 {} 个文件", edited.len()));
+        segments.push(format!("已编辑 {} 个文件", edited.len()));
     }
     if reads > 0 {
-        segments.push(format!("读取 {reads} 个文件"));
+        segments.push(format!("已读取 {reads} 个文件"));
     }
     if searches > 0 {
-        segments.push(format!("搜索 {searches} 次"));
+        segments.push(format!("已搜索 {searches} 次"));
     }
     if fetches > 0 {
         segments.push(format!("获取 {fetches} 个页面"));
@@ -188,7 +195,7 @@ pub(super) fn rows_for_entry(
         segments.push("更新任务".into());
     }
     if other > 0 {
-        segments.push(format!("调用 {other} 次工具"));
+        segments.push(format!("工具操作 {other} 项"));
     }
     if failed > 0 && !helpers {
         segments.push(format!("{failed} 项失败"));

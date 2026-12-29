@@ -286,11 +286,23 @@ impl ChatView {
             .text_size(px(13.))
             .line_height(px(20.))
             .text_color(rgb(p.muted))
-            .children(summary.then(|| icon(arrow, 13.)))
+            .children((r.kind == "process").then(|| icon(arrow, 13.)))
+            .children((r.kind == "tools").then(|| {
+                icon(
+                    match self.chat.as_ref().map(|c| c.data.tool_class(r)) {
+                        Some(ToolClass::Read) => IconName::FileText,
+                        Some(ToolClass::Edit) => IconName::Pencil,
+                        Some(ToolClass::Search | ToolClass::Fetch) => IconName::Search,
+                        _ => IconName::Terminal,
+                    },
+                    13.,
+                )
+            }))
             .children((!summary && r.kind.as_ref() != "thinking").then(|| icon(symbol, 13.)))
             .child(
                 div()
-                    .when(!plan, |v| v.flex_none())
+                    .when(!plan && !summary, |v| v.flex_none())
+                    .when(summary, |v| v.min_w_0())
                     .when(plan, |v| v.min_w_0().truncate().text_color(rgb(p.text)))
                     .when(r.failed && !summary, |v| v.text_color(rgb(p.warning)))
                     .child(label.clone()),

@@ -8,6 +8,7 @@ pub struct Fold {
     pub key: String,
     pub end: usize,
     pub running: bool,
+    pub status: Option<TurnStatus>,
     pub process: Option<usize>,
     pub title: String,
     pub answer: Option<std::sync::Arc<[usize]>>,
@@ -75,7 +76,13 @@ pub fn project_turns<'a>(
     let mut folds = std::collections::HashMap::new();
     for (key, indices) in groups {
         let rows = || indices.iter().copied();
-        let status = rows().rev().find_map(|i| entry(i).turn.status);
+        let mut status = None;
+        for next in rows().filter_map(|i| entry(i).turn.status) {
+            status = Some(next);
+            if matches!(next, Completed | Failed | Interrupted) {
+                break;
+            }
+        }
         let running = matches!(status, Some(Running | Waiting));
         let mut replies = visible_replies(rows().map(&entry))
             .into_iter()
@@ -105,7 +112,7 @@ pub fn project_turns<'a>(
             });
         let process = rows().find(|&i| is_activity(entry(i), replies.contains(&i)));
         let title = if running {
-            "正在处理…".into()
+            "执行过程".into()
         } else {
             rows()
                 .rev()
@@ -135,6 +142,7 @@ pub fn project_turns<'a>(
                     end: 0,
                     process,
                     running,
+                    status,
                     title,
                     answer,
                     notice,

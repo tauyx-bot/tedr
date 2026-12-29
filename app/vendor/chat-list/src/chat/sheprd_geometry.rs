@@ -13,6 +13,7 @@ pub(crate) struct Geometry(Rc<RefCell<GeometryState>>);
 
 #[derive(Default)]
 struct GeometryState {
+    link_press: Option<(Caret, Point<Pixels>)>,
     frame: u64,
     targets: Vec<Hit>,
     matched: Option<(EntryId, Bounds<Pixels>)>,
@@ -153,6 +154,21 @@ impl Geometry {
             .map(|target| target.caret(position))
     }
 
+    pub(super) fn link_press(&self, press: Option<(Caret, Point<Pixels>)>) {
+        self.0.borrow_mut().link_press = press;
+    }
+    pub(super) fn moved(&self, position: Point<Pixels>, caret: Option<Caret>) {
+        let mut state = self.0.borrow_mut();
+        if let Some((start, origin)) = state.link_press {
+            let delta = position - origin;
+            if Some(start) != caret
+                || f32::from(delta.x).abs() > 3.
+                || f32::from(delta.y).abs() > 3.
+            {
+                state.link_press = None;
+            }
+        }
+    }
     pub(super) fn start(&self, position: Point<Pixels>) -> Option<Caret> {
         self.0
             .borrow()
@@ -177,6 +193,13 @@ pub(crate) struct Fragment {
 }
 
 impl Fragment {
+    pub(crate) fn allows_link(&self) -> bool {
+        self.geometry
+            .0
+            .borrow()
+            .link_press
+            .is_some_and(|(caret, _)| caret.key == self.key)
+    }
     /// GPUI 0.3.6 positions aligned glyphs correctly, but ends their background
     /// runs at an unaligned x. Paint those marks from the same shaped rows.
     pub(crate) fn aligned(mut self) -> Self {

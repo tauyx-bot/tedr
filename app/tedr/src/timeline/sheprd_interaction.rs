@@ -19,12 +19,15 @@ impl Chat {
                 } else {
                     r.body.as_ref()
                 };
-                let document =
-                    if !hidden && matches!(kind, "user" | "assistant" | "plan" | "compaction") {
-                        rich.get(&r.body, kind == "user")
-                    } else {
-                        None
-                    };
+                let document = if !hidden
+                    && matches!(
+                        kind,
+                        "user" | "assistant" | "plan" | "compaction" | "thinking"
+                    ) {
+                    rich.get(&r.body, kind == "user")
+                } else {
+                    None
+                };
                 (r.key, r.revision, text, document, !r.first)
             }),
         );

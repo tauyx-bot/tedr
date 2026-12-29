@@ -3,7 +3,7 @@ use super::Paging;
 use crate::rich::Job;
 use crate::timeline::ChatView;
 use gpui::{prelude::*, *};
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::Button;
 
 impl ChatView {
     pub(crate) fn rich_jobs(&mut self) -> Option<(u64, Vec<Job>)> {
@@ -27,7 +27,7 @@ impl ChatView {
         {
             if !matches!(
                 row.kind.as_ref(),
-                "assistant" | "user" | "plan" | "compaction"
+                "assistant" | "user" | "plan" | "compaction" | "thinking"
             ) || row.collapsed()
                 || row.body.is_empty()
             {
@@ -72,7 +72,10 @@ impl ChatView {
                 && (if job.user {
                     row.kind.as_ref() == "user"
                 } else {
-                    matches!(row.kind.as_ref(), "assistant" | "plan" | "compaction")
+                    matches!(
+                        row.kind.as_ref(),
+                        "assistant" | "plan" | "compaction" | "thinking"
+                    )
                 })
             {
                 chat_list::glide::splice_in_place(&chat.data.feed.list, i..i + 1, 1);
@@ -180,6 +183,15 @@ impl ChatView {
         chat.reading.begin_frame();
         let data = &mut chat.data;
         let mut body = div()
+            .when(cfg!(windows), |v| {
+                v.font(Font {
+                    fallbacks: Some(FontFallbacks::from_fonts(vec![
+                        "Microsoft YaHei UI".into(),
+                        "Segoe UI".into(),
+                    ])),
+                    ..gpui::font("Segoe UI Variable")
+                })
+            })
             .size_full()
             .relative()
             .track_focus(&chat.focus)
@@ -299,13 +311,13 @@ impl ChatView {
         } else {
             format!("block:{id}")
         };
-        let font = f32::from(self.font);
+        let font = f32::from(self.font) - 1.;
         let mut body = div()
             .flex()
             .flex_col()
             .min_w_0()
             .text_size(px(font))
-            .line_height(px(font * 1.6));
+            .line_height(px(font + 8.));
         let mut visible = row.body.clone();
         let disclosure = row.disclosure();
         if k == "error" && disclosure && row.first {
@@ -423,24 +435,6 @@ impl ChatView {
                     }
                 }
                 "process" | "tools" => {}
-                "process-end" => {
-                    let target = row.id.clone();
-                    let close = Button::new(("close-process", id))
-                        .ghost()
-                        .compact()
-                        .icon(gpui_component::IconName::ChevronUp)
-                        .label("收起过程")
-                        .on_click(cx.listener(move |desk, _, _, cx| {
-                            desk.toggle_card(&target, true, cx);
-                        }));
-                    body = body.child(self.tagged(
-                        close,
-                        format!("collapse:{}", row.id),
-                        "button",
-                        "收起过程".into(),
-                        false,
-                    ));
-                }
                 "diff" | "approval_diff" => body = body.child(self.diff_card(row, copy_bar, cx)),
                 "approval" | "question" => {
                     if row.first {
@@ -477,18 +471,25 @@ impl ChatView {
                             .children(copy_bar),
                     )
                 }
-                "thinking" | "notice" | "attachment" => {
+                "notice" | "attachment" => {
                     body = body
                         .text_color(rgb(p.muted))
                         .text_size(px(13.))
                         .child(scope.plain(row.body.clone()))
                 }
                 "image" => body = body.child(self.thumbnail(row, cx)),
-                "assistant" | "user" | "plan" | "compaction" => {
+                "assistant" | "user" | "plan" | "compaction" | "thinking" => {
+                    if k == "thinking" {
+                        body = body.text_color(rgb(p.muted)).text_size(px(13.));
+                    }
                     if let Some(doc) = self.rich.docs.borrow().get(&row.body, k == "user") {
                         let mut number = 0;
-                        let cards =
-                            doc.cards(window, font, Some(&scope), |_, lang, source, lines| {
+                        let cards = doc.cards(
+                            window,
+                            font,
+                            Some(&scope),
+                            self.session.as_ref().map_or("", |s| s.cwd.as_str()),
+                            |_, lang, source, lines| {
                                 let key = if row.first {
                                     format!("{}:{number}", row.id)
                                 } else {
@@ -503,7 +504,8 @@ impl ChatView {
                                     lines,
                                     cx,
                                 )
-                            });
+                            },
+                        );
                         body = body.child(if k == "user" {
                             cards.gap(px(2.))
                         } else {
@@ -552,21 +554,21 @@ impl ChatView {
         } else {
             lane
         };
-        let mut lane = lane.child(body);
+        let mut lane = if row.answer.is_some() && k == "assistant" {
+            use gpui_component::menu::ContextMenuExt;
+            lane.child(
+                body.id(("answer", id))
+                    .context_menu(self.answer_menu(row, cx)),
+            )
+        } else {
+            lane.child(body)
+        };
         if k == "user" {
             lane = lane.child(
                 self.user_actions(row, cx)
                     .opacity(0.)
                     .group_hover("chat-entry", |v| v.opacity(1.)),
             );
-        }
-        if row.answer.is_some() && k == "assistant" {
-            let show = chat.display.menu.as_ref() == Some(&row.id);
-            let bar = self.answer_actions(row, cx).when(!show, |v| {
-                v.opacity(0.72).group_hover("chat-entry", |v| v.opacity(1.))
-            });
-            lane = lane
-                .child(gpui_component::toolbar::Toolbar::new(("answer-actions", id)).content(bar));
         }
         if row.divider {
             lane = lane.pb(px(6.)).border_b_1().border_color(rgb(p.border));

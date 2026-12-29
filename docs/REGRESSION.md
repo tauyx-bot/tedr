@@ -29,6 +29,30 @@
 | S108 | 35 个标签共用 32 个书签、6 个热视图和估算 48 MiB；两栏长文只解析一次，发起者关闭后全文可复制 |
 | S109 | `relation_projection_tracks_order_and_parent_not_status` 检查状态更新不重建关系，重排、增删和父级变化使关系失效 |
 | S110 | 四组逻辑尺寸测滚动和切换；`headless_parallel_delegation_fold_and_revisit` 在 1280×788 运行三轮模拟发送、并行任务、上滚、嵌套、拖动、搜索开关、复制、折叠、设置和主会话切换。输入在 `pending_send` 接入，回复为模拟 Batch；不代表真实 GPU、系统输入法、原生截图或远端全文检索 |
+| S111 | tedr 工作时标题栏和侧栏共用蓝色 Spinner；`activity_tracks_execution_and_ownership` 与 `headless_activity_markers_survive_long_titles_and_panels` |
+| S112 | `external_codex_activity_without_open_reader` 模拟新增 task_started、中间说明、工具、完成；在索引刷新后检查外部状态，不能依赖打开会话 |
+| S113 | 已占用但没有可靠开始信号时显示静态黄圈；启动前的历史不作为运行依据 |
+| S114 | 模拟完成、失败、中断和离线，停止旋转；外部执行失败保留错误标记 |
+| S115 | `machine_crud_and_read_only_subscription` 验证占用不再返回执行错误 |
+| S116 | 审批、待回答和 Blocked 优先于运行提示；确认操作入口仍可用 |
+| S117 | 两个并行会话分别显示本机和外部状态，机器和会话 ID 隔离 |
+| S118 | `codex_prompt_title_repairs_existing_cache` 验证截断的附件包装使用原生首条提问 |
+| S119 | `cached_prompt_skips_broken_envelopes` 验证 SQLite 提问回退；重命名优先，原生文件不改写 |
+| S120 | 超长标题时状态图标保持 15px，标题截断；完整标题和状态悬停提示须另做视觉验收 |
+| S121 | automation 特性下运行 `headless_activity_markers_survive_long_titles_and_panels`，四组尺寸三轮切换左右栏，窄窗自动隐藏左栏时保留顶部图标 |
+| S122 | 断线重连、旧轮次终态和重复开始不应重启旧动画；真实多客户端切换另验 |
+| S123–S125 | `reading_replay_mixed_activity`：说明分界、思考不拆组、混合工具；核对重复调用 ID 与失败统计 |
+| S126–S128 | 终态单入口、多段最终回答、追加提问；跨页后重新打开核对顺序 |
+| S129–S131 | `reading_replay_external_identity_and_late_delta`：轮次隔离、迟到运行；另查中断、审批和缺失终态的唯一回答 |
+| S132 | 手动展开、搜索思考详情、退出恢复展开状态和锚点（≤2px） |
+| S133–S135 | `reading_replay_links`：HTTP(S)、Windows/Linux、相对路径、中文空格括号行号和危险协议；另验悬停目标 |
+| S136 | 链接单击与拖选互斥，跨块复制可见内容，Markdown 保留目标 |
+| S137–S138 | 回答无操作栏和占位，右键复制、引用、重新生成，子会话只读；`quote_and_retry` |
+| S139–S140 | 四档窗口检查中英文、表格、代码、Diff、列表外 24px 间距；实际字体另验 |
+| S141–S142 | `wheel_reversal_and_return_to_latest`：行输入 1/1.25/1.5，像素 1/8/36，反向；另验物理滚轮、触控板和分页边界 |
+| S143–S144 | 双栏隔离；连续模拟发送、过程、完成、浏览、选择、搜索和返回最新，三轮检查过程帧和稳定帧 |
+
+外部 Codex 使用已有发现周期与打开会话的历史变化通知读取增量。仅验证带轮次身份的新增 JSONL 事件；首次发现的既有内容作为基线。Cursor、Pi、Claude 无明确外部执行信号时不从历史文本、时间或占用推断运行。模拟测试不证明真实 GPU 动画或外部客户端同步延迟。
 
 多阅读器基准：`cargo test --release --locked --target-dir target/timeline-check -p tedr --bins -- right:: --nocapture`，GPUI TestAppContext，主区和右栏各 60 条模拟消息。`d5ba7b5` 的 48 次滚动 / 20 次切换 P95 为 2.3427 / 2.9318 ms；独立 ChatView 的一次复测为 2.1127 / 2.4622 ms。计时包含内存窗口绘制，不包含原生显示、GPU 或冷读取。重构后额外验证上滚 36px 的位置恢复，切换前状态与旧基线有差异，不能据此推断加速比例。
 
@@ -130,7 +154,7 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 |S45|首开只初始化一次|部分：`history_and_follow`，待调用计数|无二次贴底|立即上滚|
 |S46|前插同时裁尾|`unordered_prepend_and_tail_eviction`、`full_history_window_keeps_the_requested_edge`|身份与行内偏移|长历史|
 |S47|展开过程|`selection_and_folding`|同一提问误差 ≤2px|点击展开|
-|S48|收起过程|同 S47，末尾收起待跨屏核对|保留可见锚点|反复开合|
+|S48|收起过程|通过原过程入口收起|保留可见锚点|反复开合|
 |S49|图片加载|部分：`output_image_preview`|检查异步重排|慢加载上滚|
 |S50|结构先于高亮|`structure_precedes_highlighting`、`reading_and_questions`，待逐帧位移|围栏及表格|冷开|
 |S51|代码展开与换行|部分：S47，待换行|无额外贴底|反复切换|

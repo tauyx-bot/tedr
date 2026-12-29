@@ -20,7 +20,7 @@ fn inline_formulas_and_table_share_the_selection_document() {
             self.1.begin_frame();
             let row = self.1.row(EntryId(1), self.2);
             self.0
-                .cards(window, 16., Some(&row), |_, language, _, body| {
+                .cards(window, 16., Some(&row), "", |_, language, _, body| {
                     assert_eq!(language, "diff");
                     body(false, 512, 13.).into_any_element()
                 })
@@ -141,6 +141,21 @@ fn wheel_reversal_and_return_to_latest() {
     frame(view);
     feed.read_with(view, |f, _| assert!(behind(&f.rows).abs() < 0.5));
     for _ in 0..3 {
+        for scale in [1., 1.25, 1.5] {
+            for dy in [scale, -scale] {
+                view.simulate_event(ScrollEvent {
+                    position: point(px(200.), px(100.)),
+                    modifiers: Default::default(),
+                    delta: ScrollDelta::Lines(point(0., dy)),
+                    touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::Pointer,
+                });
+                feed.read_with(view, |f, _| {
+                    assert!((behind(&f.rows) - 20. * dy.max(0.)).abs() < 0.5)
+                });
+                frame(view);
+            }
+        }
         for (dy, expected) in [
             (1., 1.),
             (8., 9.),

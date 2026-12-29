@@ -1,5 +1,7 @@
 # Chat list and plain-text rows
 
+Sheprd `c0c291e3be4d9d6949743f0d832c0537f51be43d`, `crates/sheprd-gpui/src/chat/{rich/parse,view/rich,view/selection}.rs`: adapted prose and inline link ranges and the single-click caret/motion guard. HTTP(S) uses GPUI. File targets use the session working directory for path copying only; no terminal, shell, shared-file or screen routing. List and Glide unchanged.
+
 [Sheprd](https://github.com/sheprd-labs/sheprd/tree/c0c291e3be4d9d6949743f0d832c0537f51be43d/crates/sheprd-gpui/src/chat), commit `c0c291e3be4d9d6949743f0d832c0537f51be43d`.
 Copyright 2026 Fabien Penso. Apache-2.0, see LICENSE and NOTICE.
 

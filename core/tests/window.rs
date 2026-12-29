@@ -132,8 +132,7 @@ impl Window {
         let target = |t: &V| {
             t["nodes"].as_array()?.iter().find_map(|n| {
                 let id = n["id"].as_str()?.strip_prefix("assistant:")?;
-                (n["text"] == answer && node(t, &format!("more:{id}")).is_some())
-                    .then(|| id.to_owned())
+                (n["text"] == answer).then(|| id.to_owned())
             })
         };
         let tree = self.wait(|t| target(t).is_some())?;
@@ -142,8 +141,10 @@ impl Window {
             node(&tree, "composer").is_some_and(|n| n["text"] == "保留草稿"),
             "draft changed before quote"
         );
-        self.click(&format!("more:{id}"))?;
-        self.click(&format!("quote:{id}"))?;
+        self.call("right-click", &[&format!("assistant:{id}")])?;
+        for key in ["Down", "Down", "Enter"] {
+            self.call("key", &[key])?;
+        }
         let expected = format!("保留草稿\n\n> {answer}\n\n");
         self.wait(|t| {
             node(t, "composer").is_some_and(|n| n["text"] == expected && n["focused"] == true)
@@ -153,10 +154,12 @@ impl Window {
     fn quote_and_retry(&mut self, prompt: &str) -> Result<String> {
         let answer = format!("模拟回复 42：{prompt}");
         let (id, draft) = self.quote_answer(&answer)?;
-        self.wait(|t| node(t, &format!("quote:{id}")).is_none())?;
         sleep(Duration::from_millis(350));
         self.shot("quoted-answer")?;
-        self.click(&format!("retry-answer:{id}"))?;
+        self.call("right-click", &[&format!("assistant:{id}")])?;
+        for key in ["Down", "Down", "Down", "Enter"] {
+            self.call("key", &[key])?;
+        }
         self.wait(|t| {
             let nodes = t["nodes"].as_array().unwrap();
             node(t, "composer").is_some_and(|n| n["text"] == draft)

@@ -45,7 +45,6 @@ pub(crate) fn task_state(
 struct Display {
     wrap: bool,
     code: HashSet<String>,
-    menu: Option<SharedString>,
     copied: Option<String>,
 }
 
@@ -480,7 +479,6 @@ impl ChatView {
             return;
         }
         chat.pictures.suspend(cx);
-        chat.display.menu = None;
         chat.display.copied = None;
         let mut cache = self.bookmarks.borrow_mut();
         let cacheable = !chat.data.pending_prompt() && chat.data.sending.is_none();
@@ -564,6 +562,9 @@ impl ChatView {
             return;
         };
         let key = (s.machine_id.clone(), s.id.clone());
+        let external = (s.external_turn == Some(tedr_protocol::timeline::TurnStatus::Running)
+            && !s.external_turn_id.is_empty())
+        .then(|| s.external_turn_id.clone());
         let capable = s.capabilities.iter().any(|v| v == "timeline");
         let mode = self.mode;
         if self.chat.as_ref().is_some_and(|c| c.key != key) {
@@ -592,6 +593,9 @@ impl ChatView {
             if let Some(chat) = &mut self.chat {
                 chat.poll = None;
                 chat.active = false;
+                if chat.data.external_activity(None) {
+                    chat.sync_reading(&self.rich);
+                }
                 use tedr_protocol::timeline::HistoryIssue;
                 chat.data.stale = Some(if online {
                     HistoryIssue::UnknownSession
@@ -604,6 +608,10 @@ impl ChatView {
         let chat = self
             .chat
             .get_or_insert_with(|| Chat::new(key.clone(), Phase::Active, cx));
+        if chat.data.external_activity(external.as_deref()) {
+            chat.sync_reading(&self.rich);
+            cx.notify();
+        }
         if chat.active && chat.mode == mode {
             return;
         }

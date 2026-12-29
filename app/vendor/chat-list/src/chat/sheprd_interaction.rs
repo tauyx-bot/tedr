@@ -163,7 +163,13 @@ impl Reading {
     }
     pub fn press(&mut self, e: &MouseDownEvent) -> bool {
         self.text_drag = Default::default();
-        let Some(c) = self.geometry.start(e.position) else {
+        let caret = self.geometry.start(e.position);
+        self.geometry.link_press(
+            caret
+                .filter(|_| e.click_count == 1 && !e.modifiers.shift)
+                .map(|c| (c, e.position)),
+        );
+        let Some(c) = caret else {
             self.selected.clear();
             return false;
         };
@@ -179,7 +185,9 @@ impl Reading {
             return true;
         }
         self.text_drag.point = Some(event.position);
-        if let Some(caret) = self.geometry.hit(event.position) {
+        let hit = self.geometry.hit(event.position);
+        self.geometry.moved(event.position, hit);
+        if let Some(caret) = hit {
             self.selected.drag(&self.document, caret);
         }
         // The pointer may have reached the edge without crossing a caret.

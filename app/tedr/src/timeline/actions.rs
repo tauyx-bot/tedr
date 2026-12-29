@@ -51,7 +51,6 @@ impl ChatView {
     pub(crate) fn copy_chat(&mut self, id: String, text: String, cx: &mut Context<Self>) {
         multiline_input::copy_text(cx, text);
         let Some(chat) = &mut self.chat else { return };
-        chat.display.menu = None;
         chat.display.copied = Some(id.clone());
         let session = chat.key.clone();
         cx.notify();
@@ -144,7 +143,6 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let Some(chat) = &mut self.chat else { return };
-        chat.display.menu = None;
         let Some(row) = chat
             .data
             .rows
@@ -168,88 +166,50 @@ impl ChatView {
         }
         cx.notify();
     }
-    pub(super) fn answer_actions(&self, row: &Row, cx: &Context<Self>) -> Div {
+    pub(super) fn answer_menu(
+        &self,
+        row: &Row,
+        cx: &Context<Self>,
+    ) -> impl Fn(
+        gpui_component::menu::PopupMenu,
+        &mut Window,
+        &mut Context<gpui_component::menu::PopupMenu>,
+    ) -> gpui_component::menu::PopupMenu
+    + use<> {
+        let view = cx.weak_entity();
+        let instance = self.chat.as_ref().map(|c| c.local_id);
         let id = row.id.clone();
-        let mut bar = div()
-            .relative()
-            .flex()
-            .items_center()
-            .h(px(28.))
-            .gap(px(6.))
-            .child(self.chat_action(
-                format!("copy-a:{id}"),
-                IconName::Copy,
-                "复制回答",
-                28.,
-                cx,
-                move |d, w, cx| d.answer_action(&id, AnswerAction::Copy, w, cx),
-            ));
         let retry = row.prompt.is_some() && self.can_resend();
-        if retry {
-            let id = row.id.clone();
-            bar = bar.child(self.chat_action(
-                format!("retry-answer:{id}"),
-                IconName::RotateCcw,
-                "重新生成",
-                28.,
-                cx,
-                move |d, w, cx| d.answer_action(&id, AnswerAction::Retry, w, cx),
-            ));
-        }
-        let id = row.id.clone();
-        let open = self.chat.as_ref().and_then(|c| c.display.menu.as_ref()) == Some(&id);
-        let name = format!("more:{id}");
-        let mut menu = div().flex().flex_col().w(px(175.));
-        for (key, title, action) in [
-            ("retry", "重新生成", AnswerAction::Retry),
-            ("md", "复制 Markdown", AnswerAction::Copy),
-            ("quote", "引用回答", AnswerAction::Quote),
-        ] {
-            if matches!(action, AnswerAction::Retry) && !retry
-                || matches!(action, AnswerAction::Quote)
-                    && self.mode != tedr_protocol::WatchMode::Interactive
-            {
-                continue;
-            }
-            let item_id = id.clone();
-            let item = gpui_component::list::ListItem::new(key)
-                .child(title)
-                .on_click(cx.listener(move |d, _, w, cx| d.answer_action(&item_id, action, w, cx)));
-            menu = menu.child(self.tagged(
-                item,
-                format!("{key}:{id}"),
-                "menuitem",
-                title.into(),
-                false,
-            ));
-        }
-        let pop = gpui_component::popover::Popover::new(SharedString::from(name.clone()))
-            .trigger(
-                Button::new("answer-more")
-                    .ghost()
-                    .compact()
-                    .icon(IconName::Ellipsis)
-                    .tooltip("更多"),
-            )
-            .open(open)
-            .on_open_change(cx.listener(move |d, next: &bool, _, cx| {
-                if let Some(c) = &mut d.chat {
-                    if *next {
-                        c.display.menu = Some(id.clone());
-                    } else if c.display.menu.as_ref() == Some(&id) {
-                        c.display.menu = None;
-                    }
-                    cx.notify();
+        let writable = self.mode == tedr_protocol::WatchMode::Interactive;
+        move |mut menu, _, _| {
+            for (label, action) in [
+                ("复制 Markdown", AnswerAction::Copy),
+                ("引用回答", AnswerAction::Quote),
+                ("重新生成", AnswerAction::Retry),
+            ] {
+                if !matches!(action, AnswerAction::Copy)
+                    && (!writable || matches!(action, AnswerAction::Retry) && !retry)
+                {
+                    continue;
                 }
-            }))
-            .child(menu);
-        bar.child(self.tagged(pop, name, "button", "更多".into(), open))
-            .child(
-                div()
-                    .pl_1()
-                    .text_color(rgb(self.p.muted))
-                    .text_size(px(12.))
-                    .child(row.time.clone()),
-            )
+                let view = view.clone();
+                let id = id.clone();
+                menu = menu.item(gpui_component::menu::PopupMenuItem::new(label).on_click(
+                    move |_, w, cx| {
+                        let _ = view.update(cx, |d, cx| {
+                            if d.chat.as_ref().map(|c| c.local_id) == instance
+                                && (matches!(action, AnswerAction::Copy)
+                                    || d.mode == tedr_protocol::WatchMode::Interactive
+                                        && (!matches!(action, AnswerAction::Retry)
+                                            || d.can_resend()))
+                            {
+                                d.answer_action(&id, action, w, cx);
+                            }
+                        });
+                    },
+                ));
+            }
+            menu
+        }
     }
 }

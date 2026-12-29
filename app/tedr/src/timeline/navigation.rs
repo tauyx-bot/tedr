@@ -541,11 +541,7 @@ impl ChatView {
     }
 
     pub(crate) fn reading_overlay(&self) -> bool {
-        self.preview_open()
-            || self
-                .chat
-                .as_ref()
-                .is_some_and(|c| c.nav.query.is_some() || c.display.menu.is_some())
+        self.preview_open() || self.chat.as_ref().is_some_and(|c| c.nav.query.is_some())
     }
     pub(crate) fn chat_find_key(
         &mut self,
