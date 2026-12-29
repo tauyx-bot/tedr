@@ -686,6 +686,61 @@ mod tests {
         }
     }
     #[test]
+    fn headless_prompt_rail_long_jumps() {
+        use gpui::{px, size};
+        let mut app = TestAppContext::single();
+        app.update(gpui_component::init);
+        let (host, view) = app.add_window_view(|_, cx| {
+            let mut state = State::new(Snapshot::default(), Link::Demo);
+            state.current = Some(session("root", None));
+            state.data.sessions = vec![session("root", None)];
+            let mut d = Desk::workspace(state, palette(), cx);
+            d.nav.collapsed = true;
+            d.nav.home = false;
+            d.sync_chat(cx);
+            d
+        });
+        let reader = host.update(view, |d, _| d.reader.clone());
+        let (body, rail) = reader.update(view, |v, cx| (v.fixture_chat(cx), v.fixture_rail()));
+        view.simulate_resize(size(px(1200.), px(780.)));
+        view.update(|w, cx| w.draw(cx).clear(cx));
+        let handle = rail.0.borrow().base_handle.clone();
+        assert!(handle.bounds().size.height > px(0.));
+        view.simulate_mouse_move(handle.bounds().center(), None, Default::default());
+        view.update(|w, cx| w.draw(cx).clear(cx));
+        for _ in 0..3 {
+            for i in [0usize, 38, 2, 34] {
+                reader.update(view, |v, cx| {
+                    v.fixture_reveal(&i.to_string());
+                    cx.notify()
+                });
+                for frame in 0..3 {
+                    view.update(|w, cx| w.draw(cx).clear(cx));
+                    let target = body.bounds_for_item(i).unwrap();
+                    assert!(
+                        target.intersects(&body.viewport_bounds()),
+                        "body {i}, frame {frame}"
+                    );
+                    let y = handle.offset().y + px(32.) * (i / 2);
+                    assert!(
+                        y >= px(0.) && y + px(32.) <= handle.bounds().size.height,
+                        "prompt {i}, frame {frame}, y={y:?}, rail={:?}",
+                        handle.bounds()
+                    );
+                }
+            }
+            rail.scroll_to_item(0, gpui::ScrollStrategy::Top);
+            view.update(|w, cx| w.draw(cx).clear(cx));
+            assert_eq!(handle.offset().y, px(0.));
+            let first = gpui::point(handle.bounds().center().x, handle.bounds().top() + px(16.));
+            view.simulate_mouse_down(first, gpui::MouseButton::Left, Default::default());
+            view.simulate_mouse_up(first, gpui::MouseButton::Left, Default::default());
+            view.update(|w, cx| w.draw(cx).clear(cx));
+            assert_eq!(body.logical_scroll_top().item_ix, 0);
+            assert_eq!(handle.offset().y, px(0.));
+        }
+    }
+    #[test]
     fn headless_dual_chat_independent_wheels() {
         use chat_list::glide::behind;
         use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px, size};

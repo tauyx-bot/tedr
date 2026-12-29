@@ -252,6 +252,16 @@ mod tests {
 }
 
 impl ChatView {
+    #[cfg(test)]
+    pub(crate) fn fixture_rail(&mut self) -> UniformListScrollHandle {
+        let nav = &mut self.chat.as_mut().unwrap().nav;
+        nav.outline = (0..60)
+            .step_by(2)
+            .map(|i| (0, i.to_string(), format!("prompt {i}")))
+            .collect();
+        nav.scroll.clone()
+    }
+
     fn close_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.chat.as_mut() else { return };
         c.nav.query = None;
@@ -618,7 +628,6 @@ impl ChatView {
                     .shown
                     .as_ref()
                     .is_none_or(|(prev, expanded)| prev != id || *expanded != open)
-                && (!open || nav.shown.is_none())
             {
                 nav.scroll.scroll_to_item(i, ScrollStrategy::Center);
                 nav.shown = Some((id.clone(), open));
