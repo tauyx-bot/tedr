@@ -259,6 +259,29 @@ impl Desk {
             && !self.controls.busy(key)
             && self.controls.pending.len() < 64
     }
+    fn draft_ready(&self, key: &DraftKey, cx: &App) -> bool {
+        let Some(input) = &self.input else {
+            return false;
+        };
+        let input = input.read(cx);
+        if input.is_composing() || !self.can_chat() {
+            return false;
+        }
+        if self.is_home() && self.controls.agent == Agent::Custom {
+            return self.controls.form.as_ref().is_some_and(|form| {
+                let command = form.command.read(cx);
+                !command.is_composing()
+                    && !form.cwd.read(cx).is_composing()
+                    && !command.text().trim().is_empty()
+            });
+        }
+        !input.text().trim().is_empty()
+            || self
+                .controls
+                .files
+                .get(key)
+                .is_some_and(|items| !items.is_empty())
+    }
     fn send_draft(&mut self, cx: &mut Context<Self>) {
         if !self.can_chat() {
             return;
@@ -271,14 +294,12 @@ impl Desk {
             return;
         };
         let Some(input) = &self.input else { return };
-        if input.read(cx).is_composing() {
+        if !self.draft_ready(&key, cx) {
             return;
         }
         let text = self.controls.with_files(&key, input.read(cx).text());
         let images = self.controls.images(&key);
-        if !text.trim().is_empty() || !images.is_empty() {
-            self.start_action(key, Action::Send { text, images }, true, cx);
-        }
+        self.start_action(key, Action::Send { text, images }, true, cx);
     }
     pub(crate) fn resend(&mut self, source: String, cx: &mut Context<Self>) {
         if self.is_home()

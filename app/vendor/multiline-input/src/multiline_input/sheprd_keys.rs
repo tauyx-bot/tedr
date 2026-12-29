@@ -2,7 +2,7 @@
 //! between visual rows, macOS keeps its Emacs keys, and the platform's edit
 //! keys do what they do in every field.
 
-use gpui::{ClipboardItem, Context, EntityInputHandler, KeyDownEvent, Window, px};
+use gpui::{Context, EntityInputHandler, KeyDownEvent, Window, px};
 
 use super::{MultilineInput, caret_position, is_rtl, line_range, rows_total};
 use crate::{actions, words};
@@ -234,16 +234,14 @@ impl MultilineInput {
                 "c" | "x" => {
                     let selection = self.edit.selection();
                     if !selection.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            self.edit.text[selection].into(),
-                        ));
+                        crate::copy_text(cx, self.edit.text[selection].into());
                         if key == "x" {
                             self.replace_text_in_range(None, "", window, cx);
                         }
                     }
                 }
                 "v" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    if let Some(text) = crate::paste_text(cx) {
                         self.paste(&text, cx);
                     }
                 }

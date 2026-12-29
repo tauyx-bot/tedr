@@ -121,15 +121,7 @@ impl Desk {
                     .as_ref()
                     .is_some_and(|s| s.capabilities.iter().any(|v| v == cap))
         };
-        let ready = self
-            .input
-            .as_ref()
-            .is_some_and(|input| !input.read(cx).text().trim().is_empty())
-            || self
-                .controls
-                .files
-                .get(key)
-                .is_some_and(|items| !items.is_empty());
+        let ready = self.draft_ready(key, cx);
         let mut row = div()
             .flex()
             .min_w_0()
@@ -288,12 +280,7 @@ impl Desk {
                     cx,
                 ));
         } else if home {
-            let custom = self.controls.agent == Agent::Custom
-                && self
-                    .controls
-                    .form
-                    .as_ref()
-                    .is_some_and(|f| !f.command.read(cx).text().trim().is_empty());
+            let custom = self.controls.agent == Agent::Custom;
             send = send.child(self.circle(
                 "run-submit",
                 "启动",
@@ -302,7 +289,7 @@ impl Desk {
                     && (custom || self.selected_model().is_some())
                     && self.state.project.is_some()
                     && online(&self.state, &key.0)
-                    && (ready || custom),
+                    && ready,
                 cx,
             ));
         } else {

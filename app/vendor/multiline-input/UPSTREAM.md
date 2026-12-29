@@ -10,4 +10,5 @@
 - `caret.rs`、`caret/`、`words.rs`、`words/`、`text_editing.rs`：双向文字光标、词边界、UTF-16 编辑及原测试。
 - `input.rs` 仅保留平台选择，`input/weak.rs` 保留弱引用处理器；`actions.rs` 仅提取编辑键及修饰键判断，重新声明字段动作。
 - `lib.rs` 是本地入口，不引入原窗口、服务或聊天协议。
-- 导出 `Changed` 和 `set_text_quiet`，用于订阅编辑和静默恢复草稿。
+- 导出 `Changed` 和 `set_text_quiet`，用于订阅编辑和静默恢复草稿。确认原样组字或结束标记时也通知订阅者，宿主只保存已确认文字。
+- 文本复制、剪切与粘贴默认使用 GPUI 系统剪贴板；自动化启动时注入应用内 `IsolatedClipboard`，与消息操作和侧栏共用。

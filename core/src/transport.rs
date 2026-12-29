@@ -5,7 +5,11 @@ use crate::{
     wire::{self, Conn},
 };
 use anyhow::{Result, bail, ensure};
-use futures::StreamExt;
+use futures::{
+    StreamExt,
+    future::{AbortHandle, abortable},
+    stream::FuturesUnordered,
+};
 use serde_json::{Value as V, json};
 use std::{collections::HashMap, io, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
@@ -20,19 +24,62 @@ struct Watch {
     core: Arc<Core>,
     id: String,
     before: i64,
+    older: Option<AbortHandle>,
     /// The first page went out; before that there is nothing an update could continue.
     ready: bool,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Watch {
     fn drop(&mut self) {
+        self.cancel_page();
         self.task.abort();
         self.core.mark_reader(&self.id, false);
     }
 }
+impl Watch {
+    fn cancel_page(&mut self) {
+        if let Some(handle) = self.older.take() {
+            handle.abort();
+        }
+    }
+}
+
+async fn older_page(
+    core: Arc<Core>,
+    id: String,
+    before: i64,
+    sub: u64,
+) -> (u64, Result<(Vec<V>, i64, bool)>) {
+    #[cfg(feature = "automation")]
+    if core.root.join("fail-history").exists() {
+        let marker = core.root.join("history-failed");
+        if marker.exists() {
+            std::fs::write(core.root.join("history-repeated"), []).unwrap();
+        }
+        std::fs::write(marker, []).unwrap();
+        return (sub, Err(io::Error::other("test page failure").into()));
+    }
+    #[cfg(feature = "automation")]
+    if core.root.join("hold-history").exists() {
+        std::fs::write(core.root.join("history-started"), []).unwrap();
+        for _ in 0..500 {
+            if !core.root.join("hold-history").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    (sub, core.db.page(&id, before).await)
+}
 
 fn send(c: &Conn, v: &V) {
     c.with(|q| q.control(frame(v)));
+}
+fn page_failed(c: &Conn, sub: u64) {
+    send(
+        c,
+        &json!({"sub":sub,"data":{"reset":false,"prepend":true,"stale":true,"entries":[],"reason":"history_refresh_failed"}}),
+    );
 }
 /// Sends the newest page, which replaces whatever the viewer has.
 async fn page(
@@ -54,6 +101,7 @@ async fn page(
             None => rows.push(row),
         }
     }
+    watch.cancel_page();
     watch.before = before;
     watch.ready = true;
     send(
@@ -97,6 +145,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     w.write_all(&frame(&core.snapshot())).await?;
     let c = Arc::new(Conn::default());
     let mut watches = HashMap::<u64, Watch>::new();
+    let mut pages = FuturesUnordered::new();
     let (first, mut firsts) = mpsc::channel::<crate::sessions::HistoryUpdate>(64);
     core.look.notify_one();
     let mut remote_watches = HashMap::<u64, crate::machines::Subscription>::new();
@@ -126,6 +175,18 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     }else if event["type"]=="reload"{
                         for (sub,watch) in &mut watches{if watch.ready&&event["sessionId"]==watch.id{page(&c,&core,*sub,watch,None).await?;}}
                     }else{send(&c,&event);}
+                },
+                Some(result)=pages.next(), if !pages.is_empty()=>{
+                    let Ok((sub,result)) = result else { continue };
+                    let Some(w) = watches.get_mut(&sub) else { continue };
+                    w.older = None;
+                    match result {
+                        Ok((rows,before,more)) => {
+                            w.before=before;
+                            send(&c,&json!({"sub":sub,"data":{"reset":false,"prepend":true,"hasMore":more,"entries":rows,"stale":false}}));
+                        }
+                        Err(_) => page_failed(&c, sub),
+                    }
                 },
                 Some((sub,stale,preview))=firsts.recv()=>{
                     if let Some(watch)=watches.get_mut(&sub){
@@ -180,14 +241,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             }
                             core.mark_reader(&key,true);
                             let task=tokio::spawn(follow(core.clone(),key.clone(),mode,sub,first.clone()));
-                            watches.insert(sub,Watch{core:core.clone(),id:key,before:i64::MAX,ready:false,task});
+                            watches.insert(sub,Watch{core:core.clone(),id:key,before:i64::MAX,older:None,ready:false,task});
                         },
                         "history"=>if let Some(remote)=remote_watches.get(&sub){
-                            if remote.older().is_err(){send(&c,&json!({"sub":sub,"data":{"reset":false,"stale":true,"entries":[],"reason":"history_refresh_failed"}}));}
-                        }else if let Some(w)=watches.get_mut(&sub).filter(|w|w.ready){
-                            let (rows,before,more)=core.db.page(&w.id,w.before).await?;
-                            w.before=before;
-                            send(&c,&json!({"sub":sub,"data":{"reset":false,"prepend":true,"hasMore":more,"entries":rows,"stale":false}}));
+                            if remote.older().is_err(){page_failed(&c, sub);}
+                        }else if let Some(w)=watches.get_mut(&sub).filter(|w|w.ready && w.older.is_none()){
+                            let (read,handle)=abortable(older_page(core.clone(),w.id.clone(),w.before,sub));
+                            w.older=Some(handle);
+                            pages.push(read);
                         },
                         "unwatch"=>{watches.remove(&sub);remote_watches.remove(&sub);},
                         "control"=>{

@@ -9,7 +9,7 @@ use tedr_protocol::control::{Action, Reply, submit};
 type Hit = (i64, String, String);
 struct Origin {
     browsing: bool,
-    anchor: Option<zeron_viewport::ViewportAnchor>,
+    anchor: Option<viewport::ViewportAnchor>,
     groups: HashSet<String>,
     expanded: HashSet<String>,
     window: Option<Transcript>,
@@ -19,6 +19,7 @@ struct Origin {
 
 #[derive(Default)]
 pub(super) struct Navigator {
+    pub(super) collapsed_code: HashSet<String>,
     pub dirty: bool,
     outline: Vec<Hit>,
     matches: Vec<Hit>,
@@ -112,6 +113,7 @@ impl Desk {
     fn close_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.chat.as_mut() else { return };
         c.nav.query = None;
+        c.nav.collapsed_code.clear();
         c.nav.matches.clear();
         c.nav.search = None;
         c.nav.locate = None;
@@ -272,6 +274,9 @@ impl Desk {
         let Some(c) = self.chat.as_mut() else { return };
         c.nav.locate = None;
         c.restore = None;
+        if direction == 0 {
+            c.nav.collapsed_code.clear();
+        }
         let query = if direction == 0 && c.selected_hit(&id) {
             c.nav.previous.clone()
         } else {
@@ -404,7 +409,7 @@ impl Desk {
                 if c.nav.query.is_none() {
                     c.nav.origin = Some(Origin {
                         browsing: c.live.is_some(),
-                        anchor: zeron_viewport::ViewportAnchor::capture(
+                        anchor: viewport::ViewportAnchor::capture(
                             &c.data.rows,
                             c.data.feed.list.logical_scroll_top(),
                         )
@@ -651,70 +656,77 @@ impl Desk {
         } else {
             None
         };
-        if let Some(field) = &nav.query {
-            let count = nav.matches.len();
-            let status = if nav.search.is_some() && count == 0 {
-                "搜索中…".into()
-            } else if let Some(err) = &nav.error {
-                err.clone()
-            } else {
-                format!(
-                    "{} / {count}",
-                    if count == 0 { 0 } else { nav.selected + 1 }
-                )
-            };
-            parts.push(
-                div()
-                    .absolute()
-                    .top_1()
-                    .right_6()
-                    .occlude()
-                    .flex()
-                    .items_center()
-                    .w(px(330.))
-                    .max_w_full()
-                    .p_1()
-                    .gap_1()
-                    .bg(rgb(self.p.canvas))
-                    .rounded_md()
-                    .shadow_md()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(div().flex_1().min_w_0().child(Input::new(field)))
-                    .child(
-                        self.tracked(div(), "find-status", "status", status.clone(), false)
-                            .text_size(px(12.))
-                            .child(status),
-                    )
-                    .children(
-                        [
-                            (-1, "上一个", gpui_kit_assets::IconName::ChevronUp),
-                            (1, "下一个", gpui_kit_assets::IconName::ChevronDown),
-                        ]
-                        .map(|(step, label, icon)| {
-                            Button::new(label)
-                                .ghost()
-                                .compact()
-                                .icon(icon)
-                                .tooltip(label)
-                                .on_click(cx.listener(move |d, _, _, cx| d.find_move(step, cx)))
-                        }),
-                    )
-                    .child(
-                        Button::new("close-find")
-                            .ghost()
-                            .compact()
-                            .icon(gpui_kit_assets::IconName::X)
-                            .tooltip("关闭")
-                            .on_click(cx.listener(|d, _, w, cx| {
-                                d.close_find(w, cx);
-                            })),
-                    )
-                    .into_any_element(),
-            );
-        }
         if let Some((id, dir)) = page {
             self.navigate_to(id, dir, cx);
         }
         parts
+    }
+
+    pub(super) fn find_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let nav = &self.chat.as_ref()?.nav;
+        let field = nav.query.as_ref()?;
+        let count = nav.matches.len();
+        let status = if nav.search.is_some() && count == 0 {
+            "搜索中…".into()
+        } else if let Some(err) = &nav.error {
+            err.clone()
+        } else {
+            format!(
+                "{} / {count}",
+                if count == 0 { 0 } else { nav.selected + 1 }
+            )
+        };
+        Some(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .justify_end()
+                .px_6()
+                .py_1()
+                .child(
+                    div()
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .w(px(330.))
+                        .max_w_full()
+                        .p_1()
+                        .gap_1()
+                        .bg(rgb(self.p.canvas))
+                        .rounded_md()
+                        .shadow_md()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(div().flex_1().min_w_0().child(Input::new(field)))
+                        .child(
+                            self.tracked(div(), "find-status", "status", status.clone(), false)
+                                .text_size(px(12.))
+                                .child(status),
+                        )
+                        .children(
+                            [
+                                (-1, "上一个", gpui_kit_assets::IconName::ChevronUp),
+                                (1, "下一个", gpui_kit_assets::IconName::ChevronDown),
+                            ]
+                            .map(|(step, label, icon)| {
+                                Button::new(label)
+                                    .ghost()
+                                    .compact()
+                                    .icon(icon)
+                                    .tooltip(label)
+                                    .on_click(cx.listener(move |d, _, _, cx| d.find_move(step, cx)))
+                            }),
+                        )
+                        .child(
+                            Button::new("close-find")
+                                .ghost()
+                                .compact()
+                                .icon(gpui_kit_assets::IconName::X)
+                                .tooltip("关闭")
+                                .on_click(cx.listener(|d, _, w, cx| {
+                                    d.close_find(w, cx);
+                                })),
+                        ),
+                ),
+        )
     }
 }

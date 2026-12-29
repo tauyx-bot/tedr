@@ -332,6 +332,44 @@ fn first_send_window() -> Result<(tempfile::TempDir, Owned, Window)> {
 
 #[test]
 #[ignore = "hidden GPUI"]
+fn first_send_waits_for_ime_commit() -> Result<()> {
+    let (_dir, _backend, mut w) = first_send_window()?;
+    let disabled = w.call("screenshot", &["run-submit"])?;
+    w.call("compose", &["ceshi"])?;
+    ensure!(w.call("screenshot", &["run-submit"])?["png"] == disabled["png"]);
+    w.click("run-submit")?;
+    w.call("ime-key", &["Enter"])?;
+    let t = w.call("tree", &[])?;
+    ensure!(
+        node(&t, "composer").is_some_and(|n| n["text"] == "ceshi")
+            && node(&t, "run-submit").is_some()
+    );
+    w.call("type", &["composer", "测试"])?;
+    ensure!(w.call("screenshot", &["run-submit"])?["png"] != disabled["png"]);
+    w.click("run-submit")?;
+    let t = w.wait(|t| {
+        t["nodes"].as_array().unwrap().iter().any(|n| {
+            n["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("模拟回复 42"))
+        })
+    })?;
+    let sent = t["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["id"].as_str().is_some_and(|id| id.starts_with("user:")))
+        .map(|n| &n["text"])
+        .collect::<Vec<_>>();
+    ensure!(
+        sent.len() == 1 && sent[0] == "测试",
+        "unexpected send: {sent:?}"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "hidden GPUI"]
 fn fast_stream_is_shown_as_it_arrives() -> Result<()> {
     let (_dir, _backend, mut w) = first_send_window()?;
     w.call("type", &["composer", "flood 600"])?;

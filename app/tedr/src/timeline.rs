@@ -5,8 +5,8 @@ mod navigation;
 mod sheprd_interaction;
 mod sheprd_pictures;
 mod sheprd_view;
+mod viewport;
 mod zeron_groups;
-mod zeron_viewport;
 use crate::{Desk, Link};
 use gpui::*;
 use model::Transcript;
@@ -23,7 +23,7 @@ struct Display {
 }
 
 pub(crate) struct Bookmark {
-    view: Option<Box<Transcript>>,
+    view: Option<Box<(Transcript, sheprd_pictures::Pictures)>>,
     key: (String, String),
     groups: HashSet<String>,
     expanded: HashSet<String>,
@@ -37,10 +37,18 @@ enum Phase {
     Active,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Paging {
+    Idle,
+    Loading,
+    Failed,
+}
+
 pub(super) struct Chat {
     live: Option<Transcript>,
     subscription: u64,
-    loading_history: bool,
+    paging: Paging,
+    page_input: Option<ScrollEvent>,
     nav: navigation::Navigator,
     loading_hint: bool,
     phase: Phase,
@@ -73,7 +81,8 @@ impl Chat {
             display: Default::default(),
             live: None,
             subscription: 0,
-            loading_history: false,
+            paging: Paging::Idle,
+            page_input: Default::default(),
             #[cfg(feature = "automation")]
             measure: (0, 0.),
             focus: cx.focus_handle(),
@@ -83,6 +92,16 @@ impl Chat {
             poll: None,
             active: false,
             mode: tedr_protocol::WatchMode::ReadOnly,
+        }
+    }
+
+    fn request_older(&mut self) {
+        if self.paging != Paging::Loading {
+            self.paging = if Timeline::history(self.subscription) {
+                Paging::Loading
+            } else {
+                Paging::Failed
+            };
         }
     }
 
@@ -180,10 +199,11 @@ impl Desk {
             return;
         };
         chat.leave_navigation();
-        chat.pictures.release(cx);
         if chat.phase != Phase::Active || !chat.data.loaded {
+            chat.pictures.release(cx);
             return;
         }
+        chat.pictures.suspend(cx);
         chat.display.menu = None;
         chat.display.copied = None;
         let cache = &mut self.bookmarks;
@@ -195,17 +215,20 @@ impl Desk {
             expanded: chat.data.expanded.clone(),
             display: chat.display,
             view: if cacheable {
-                Some(Box::new(chat.data))
+                Some(Box::new((chat.data, chat.pictures)))
             } else {
+                chat.pictures.release(cx);
                 None
             },
         });
         let mut budget = 48usize * 1024 * 1024;
         for (i, mark) in cache.iter_mut().rev().enumerate() {
             if let Some(view) = &mark.view {
-                let cost = view.size * 2 + view.rows.len() * 512;
+                let cost = view.0.size * 2 + view.0.rows.len() * 512 + view.1.bytes();
                 if i >= 6 || cost > budget {
-                    mark.view = None;
+                    if let Some(evicted) = mark.view.take() {
+                        evicted.1.release(cx);
+                    }
                 } else {
                     budget -= cost;
                 }
@@ -303,7 +326,7 @@ impl Desk {
                 .position(|b| b.key == key)
                 .and_then(|i| cache.remove(i));
             if let Some(view) = chat.restore.as_mut().and_then(|b| b.view.take()) {
-                chat.data = *view;
+                (chat.data, chat.pictures) = *view;
                 chat.data.feed.jump();
                 chat.nav.dirty = true;
             }
@@ -319,7 +342,7 @@ impl Desk {
         let mut stream = Timeline::open(&key.0, &key.1, mode);
         let sub = stream.subscription();
         chat.subscription = sub;
-        chat.loading_history = false;
+        chat.paging = Paging::Idle;
         if !chat.data.loaded {
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
@@ -350,8 +373,13 @@ impl Desk {
                             return false;
                         };
                         {
-                            if batch.reset || batch.prepend || batch.stale {
-                                chat.loading_history = false;
+                            if batch.prepend && batch.stale && batch.entries.is_empty() {
+                                chat.paging = Paging::Failed;
+                                cx.notify();
+                                return true;
+                            }
+                            if batch.reset || batch.prepend {
+                                chat.paging = Paging::Idle;
                             }
                             if batch.reset {
                                 chat.nav.dirty = true;
@@ -385,7 +413,6 @@ impl Desk {
                                 chat.data.groups.clone_from(&mark.groups);
                                 chat.data.expanded.clone_from(&mark.expanded);
                             }
-                            let own = batch.own_turn.clone();
                             if batch.prepend && chat.data.exceeds_window(&batch.entries) {
                                 chat.enter_history(batch.has_more.unwrap_or(false));
                             }
@@ -400,15 +427,6 @@ impl Desk {
                                 chat.active = false;
                                 desk.sync_chat(cx);
                                 return false;
-                            }
-                            if let Some(id) = own
-                                && let Some(row) = chat
-                                    .data
-                                    .rows
-                                    .iter()
-                                    .find(|r| r.kind.as_ref() == "user" && r.id.as_ref() == id)
-                            {
-                                chat.data.feed.on_own_send(row.key);
                             }
                             if chat.data.loaded
                                 && let Some(mark) = chat.restore.take()
@@ -443,6 +461,15 @@ impl Desk {
         }));
     }
     fn retry_chat(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self
+            .chat
+            .as_mut()
+            .filter(|c| c.active && c.paging == Paging::Failed && c.live.is_none())
+        {
+            chat.request_older();
+            cx.notify();
+            return;
+        }
         if let Some(chat) = self
             .chat
             .as_mut()

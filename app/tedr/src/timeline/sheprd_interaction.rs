@@ -86,10 +86,7 @@ impl Desk {
             match e.keystroke.key.as_str() {
                 "c" if edit => {
                     if let Some(text) = chat.reading.text() {
-                        #[cfg(feature = "automation")]
-                        crate::automation::COPIED.set(Some(text));
-                        #[cfg(not(feature = "automation"))]
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        multiline_input::copy_text(cx, text);
                     }
                 }
                 "a" if edit => chat.reading.select_all(),

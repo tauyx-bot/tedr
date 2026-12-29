@@ -274,6 +274,9 @@ impl Desk {
                         Self::restore_field(field, &text, cx);
                     }
                     cx.subscribe(field, move |desk, field, _: &Changed, cx| {
+                        if field.read(cx).is_composing() {
+                            return;
+                        }
                         // The same editor moves from its draft key to the Agent session.
                         let Some(key) = desk.drafts.iter().find_map(|(key, editor)| {
                             (editor.entity_id() == field.entity_id()).then(|| key.clone())

@@ -47,10 +47,14 @@ fn full_history_window_keeps_the_requested_edge() {
         .collect();
     t.apply(b);
     let mut older = batch("earlier");
+    t.feed.hold();
+    t.feed.list.scroll_to(gpui::ListOffset::default());
+    let first = t.rows[0].key;
     older.prepend = true;
     older.has_more = Some(true);
     t.apply(older);
     assert_eq!(t.edge_id(-1).as_deref(), Some("same"));
+    assert_eq!(t.rows[t.feed.list.logical_scroll_top().item_ix].key, first);
     assert!(t.has_more);
     assert_eq!(t.messages.len(), MAX_ENTRIES);
     let mut newer = batch("latest");
@@ -800,6 +804,30 @@ fn earlier_page_keeps_newer_duplicate_and_precedes_current_rows() {
     assert_eq!(data.rows[1].body.as_ref(), "newer");
     assert_eq!(data.rows[1].key, key);
     assert!(data.has_more);
+}
+
+#[test]
+fn history_issue_survives_live_and_older_entries() {
+    use tedr_protocol::timeline::HistoryIssue::RecordNotFound;
+    let mut data = Transcript::default();
+    data.apply(batch("cached"));
+    let mut status = batch("");
+    status.entries.clear();
+    status.stale = true;
+    status.reason = Some(RecordNotFound);
+    data.apply(status);
+    data.apply(batch("live"));
+    assert_eq!(data.stale, Some(RecordNotFound));
+    let mut older = batch("previous");
+    older.entries[0].id = "previous".into();
+    older.prepend = true;
+    data.apply(older);
+    assert_eq!(data.stale, Some(RecordNotFound));
+    let mut recovered = batch("");
+    recovered.entries.clear();
+    data.apply(recovered);
+    assert!(data.stale.is_none());
+    assert_eq!(data.rows.len(), 2);
 }
 
 #[test]

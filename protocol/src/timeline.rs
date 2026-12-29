@@ -153,17 +153,21 @@ impl Entry {
         }
         &self.text
     }
+    fn tool_kind(kind: &str, call: Option<&str>) -> bool {
+        matches!(kind, "tool" | "result" | "diff")
+            || (matches!(kind, "image" | "resource") && call.is_some_and(|id| !id.is_empty()))
+    }
+    pub fn activity_kind(kind: &str, call: Option<&str>) -> bool {
+        kind == "thinking" || Self::tool_kind(kind, call)
+    }
     pub fn tool_activity(&self) -> bool {
-        matches!(self.kind.as_str(), "tool" | "result" | "diff")
-            || (matches!(self.kind.as_str(), "image" | "resource")
-                && self.call_id.as_deref().is_some_and(|id| !id.is_empty()))
+        Self::tool_kind(&self.kind, self.call_id.as_deref())
     }
     pub fn removed(&self) -> bool {
         self.status.as_deref() == Some("removed")
     }
     pub fn process_activity(&self) -> bool {
-        !self.removed()
-            && (self.tool_activity() || matches!(self.kind.as_str(), "thinking" | "plan"))
+        !self.removed() && Self::activity_kind(&self.kind, self.call_id.as_deref())
     }
     pub fn is_patch(&self) -> bool {
         matches!(self.kind.as_str(), "turnUpdate" | "toolUpdate")

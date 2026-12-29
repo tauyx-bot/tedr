@@ -5,9 +5,13 @@ Copyright 2026 Fabien Penso. Apache-2.0, see LICENSE and NOTICE.
 
 Source paths below are relative to `crates/sheprd-gpui/src`. For local `src/` paths below, prefix each Rust basename with `sheprd_` (e.g. `src/sheprd_lib.rs`). The host adapters are `timeline/sheprd_view.rs`, `timeline/sheprd_interaction.rs` and `timeline/sheprd_pictures.rs`.
 
-- `EntryId` from `crates/sheprd-chat-protocol/src/model.rs` represents local row IDs only. Glide, Feed and numeric-order splices were removed.
-- The desktop viewport instead adapts `StickSpring`, `diff_rows`, `ViewportAnchor` and spring regression tests from [Zeron](https://github.com/zeronsh/zeron/blob/b0e62255daa56530ddb00ba8f9994c13b5d65c10/crates/ui/src/transcript.rs) in `app/tedr/src/timeline/zeron_viewport.rs`. MIT, Copyright (c) 2026 Wing; full license in the root THIRD_PARTY_NOTICES.md.
-- `chat/view/layout.rs`, `chat/view/layout/bubbles.rs`, `chat/prepared.rs`, `chat/view/entries.rs`, `chat/view/rich/code.rs`: `src/rows.rs` adapts bubble layout, disclosure headers, thought preview and diff tint for plain text.
+- `EntryId` from `crates/sheprd-chat-protocol/src/model.rs` represents local row IDs only. Numeric-order splices are not used.
+- chat/glide.rs and chat/glide/tests.rs → src/glide.rs and src/glide/tests.rs. Public exports, scroll notification access and std::time::Instant replace private host bindings. src/motion.rs extracts Toggle and progress from motion.rs.
+- chat/view/layout/timeline.rs → src/timeline.rs. Retains the gutter and column; the host maps roles, status, icons and actions. Composer remains tedr's.
+- chat/view/scrollbar.rs and browser/tab_scroll.rs → src/scrollbar.rs. Track, measurement and thumb geometry use the upstream code. Host-specific drag routing, colors and grip style replace the Sheprd window/config dependencies.
+- timeline/viewport.rs retains row diff and stable identity lookup adapted from [Zeron](https://github.com/zeronsh/zeron/blob/b0e62255daa56530ddb00ba8f9994c13b5d65c10/crates/ui/src/transcript.rs), MIT, Copyright (c) 2026 Wing. No Zeron scroll controller remains.
+- `chat/view/jump.rs` → `timeline/sheprd_view.rs`: centered jump button, visibility and rise follow Glide. Uses tedr's icon, tooltip and live subscription callback.
+- `chat/prepared.rs`, `chat/view/entries.rs`, `chat/view/rich/code.rs`: `src/rows.rs` adapts disclosure headers, thought preview and diff tint for plain text.
 - `chat/view/entries/questions.rs`: read-only presentation. No terminal attachment or automatic decisions.
 - `chat/view/entries/previews.rs`, `chat/tests/tool_previews.rs`: host adaptation in `timeline/sheprd_view.rs`, one copy action per plain tool payload, independent path and patch actions. Uses existing GPUI buttons and the original stored message rather than copying each visible chunk.
 
@@ -24,6 +28,9 @@ Source paths below are relative to `crates/sheprd-gpui/src`. For local `src/` pa
 ## Selection and image preview
 
 Sheprd, Copyright 2026 Fabien Penso, Apache-2.0. The same pinned commit, LICENSE and NOTICE above apply.
+
+- tedr search: `sheprd_geometry.rs` reports the first highlighted line from committed GPUI text layouts via `Reading::match_line`. Offscreen code lines and table cells can supply this position without becoming mouse targets. Search targets the same GPUI list as Glide.
+- `src/sheprd_picture.rs`: list textures are thumbnails (312 × 200 maximum); only the open preview requests the full validated raster. Cached thumbnails share the transcript budget.
 
 - `chat/selection.rs`, `chat/selection/document.rs`, `chat/view/selection.rs`, `chat/reader.rs`: retained versioned ranges, Unicode hit testing, table and code projection, atomic math, highlight splitting, virtualized drag and the 4 MiB copy ceiling. `src/chat/interaction.rs` and `tedr/src/timeline/interaction.rs` adapt the window callbacks. Continuation chunks do not add paragraph separators. Adapted `chat/selection/tests.rs` and `chat/view/selection/tests.rs` to local projected entries.
 - `chat/visual.rs`, `chat/view/viewer.rs`, `chat/tests/viewer.rs`: `src/picture.rs` and `tedr/src/timeline/pictures.rs` retain bounded raster decoding, aspect fit, 2x cap, overlay, navigation and close behavior. Original PNG fixture and scale assertions adapted. Only the first validated inline frame is shown; no file, URL, save or external-open support.

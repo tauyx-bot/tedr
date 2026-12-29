@@ -536,6 +536,21 @@ fn unnamed_history_link_keeps_its_uri() {
 }
 
 #[test]
+fn cursor_image_envelope_preserves_user_content() {
+    let prefix = "<image_files>photo.png</image_files>\n<timestamp>123</timestamp>\n";
+    let query = "解释这张图\n保留 <user_query>示例</user_query>";
+    let wrapped = format!("{prefix}<user_query>{query}</user_query>");
+    assert_eq!(visible_input(&wrapped), Some(query));
+    for raw in [
+        format!("{wrapped} 后面的内容"),
+        format!("{prefix}<user_query>未闭合"),
+        "<image_files>示例</image_files><user_query>原样</user_query>".to_owned(),
+    ] {
+        assert_eq!(visible_input(&raw), Some(raw.as_str()));
+    }
+}
+
+#[test]
 fn cursor_preserves_quoted_tags_in_user_prose() {
     let prose = "解释 `<user_query>示例</user_query>` 的作用";
     let literal = "<user_query>示例</user_query> 后面的内容也要保留";
@@ -564,6 +579,21 @@ pub(crate) fn visible_input(raw: &str) -> Option<&str> {
         .strip_prefix("<transcript_location>")
         .and_then(|s| s.split_once("</transcript_location>"))
         .map_or(body, |(_, tail)| tail.trim());
+    // Only unwrap a complete Cursor image preamble; literal tags can be user prose.
+    if let Some((_, tail)) = body
+        .strip_prefix("<image_files>")
+        .and_then(|s| s.split_once("</image_files>"))
+        && let Some((_, tail)) = tail
+            .trim_start()
+            .strip_prefix("<timestamp>")
+            .and_then(|s| s.split_once("</timestamp>"))
+        && let Some(query) = tail
+            .trim_start()
+            .strip_prefix("<user_query>")
+            .and_then(|s| s.strip_suffix("</user_query>"))
+    {
+        return Some(query.trim());
+    }
     let input = if body.starts_with("<user_info>") || body.starts_with("<timestamp>") {
         &body[body.find("<user_query>")?..]
     } else {

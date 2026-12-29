@@ -89,7 +89,9 @@ pub fn project_turns<'a>(
             && !entry(last).text.trim().is_empty()
         {
             replies.retain(|&i| entry(i).turn.phase != MessagePhase::Commentary);
-            replies.insert(last);
+            if replies.is_empty() {
+                replies.insert(last);
+            }
         }
         let answer = indices
             .iter()
@@ -252,7 +254,20 @@ fn completed_plan_is_readable_and_copyable() {
         "plan"
     );
     rows[3].turn.status = Some(TurnStatus::Running);
-    assert!(project_turns(0, rows.len(), |i| &rows[i])[0].folds(3, &rows[3]));
+    assert!(!project_turns(0, rows.len(), |i| &rows[i])[0].folds(3, &rows[3]));
+}
+
+#[test]
+fn plans_are_independent_of_process_and_reply() {
+    let rows = ["plan", "tool", "plan", "assistant"].map(|kind| Entry {
+        kind: kind.into(),
+        text: kind.into(),
+        ..Default::default()
+    });
+    let turn = &project_turns(0, rows.len(), |i| &rows[i])[0];
+    assert_eq!(turn.process, Some(1));
+    assert!(!turn.folds(0, &rows[0]) && !turn.folds(2, &rows[2]));
+    assert_eq!(turn.answer.as_deref(), Some(&[3][..]));
 }
 
 #[test]

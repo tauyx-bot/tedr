@@ -86,6 +86,11 @@ impl AssetSource for DesktopAssets {
 }
 
 fn main() {
+    // Only the automation process receives scripted composition, before any HWND exists.
+    #[cfg(all(windows, feature = "automation"))]
+    unsafe {
+        windows_sys::Win32::UI::Input::Ime::ImmDisableIME(u32::MAX);
+    }
     #[cfg(all(windows, not(feature = "automation")))]
     if std::env::args().nth(1).as_deref() == Some("--apply-built-update") {
         if let Err(err) = update::apply() {
@@ -134,7 +139,22 @@ fn main() {
     gpui_platform::application()
         .with_assets(DesktopAssets)
         .run(move |cx: &mut App| {
+            #[cfg(feature = "automation")]
+            cx.set_global(multiline_input::IsolatedClipboard::default());
             gpui_component::init(cx);
+            let copy = Keystroke::parse("ctrl-c").unwrap();
+            cx.intercept_keystrokes(move |event, w, cx| {
+                if event.keystroke.key != copy.key || event.keystroke.modifiers != copy.modifiers {
+                    return;
+                }
+                let text = gpui_base::TextSelection::selected_text(w, cx);
+                if !text.is_empty() {
+                    multiline_input::copy_text(cx, text);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+            })
+            .detach();
             gpui_component::Theme::change(gpui_component::ThemeMode::Light, None, cx);
             gpui_component::Theme::update(cx, |theme| {
                 theme.background = rgb(0xffffff).into();

@@ -166,7 +166,7 @@ impl Desk {
         if !self.is_home()
             || !online(&self.state, &key.0)
             || self.controls.busy(&key)
-            || field.read(cx).is_composing()
+            || !self.draft_ready(&key, cx)
         {
             return;
         }
@@ -185,9 +185,7 @@ impl Desk {
         if agent != Agent::Custom && self.selected_model().is_none() {
             return;
         }
-        if form.is_some_and(|f| f.command.read(cx).is_composing() || f.cwd.read(cx).is_composing())
-            || self.controls.menu == Some(Menu::Model)
-        {
+        if self.controls.menu == Some(Menu::Model) {
             return;
         }
         let custom = form.map_or("", |f| f.command.read(cx).text());

@@ -105,6 +105,7 @@ impl MultilineInput {
         typing: bool,
         cx: &mut Context<Self>,
     ) {
+        let was_composing = self.is_composing();
         let change = |edit: &mut crate::text_editing::Editing| {
             edit.replace(range, text, marking, selection, Newlines::Keep)
         };
@@ -112,7 +113,8 @@ impl MultilineInput {
             Some(history) => history.apply(&mut self.edit, typing, Instant::now(), change),
             None => change(&mut self.edit),
         };
-        self.did_edit(changed, cx);
+        // Committing the literal preedit changes the durable value even if bytes match.
+        self.did_edit(changed || (was_composing && !self.is_composing()), cx);
     }
 }
 
@@ -150,8 +152,9 @@ impl EntityInputHandler for MultilineInput {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.edit.marked = None;
-        cx.notify();
+        if self.edit.marked.take().is_some() {
+            self.did_edit(true, cx);
+        }
     }
 
     fn replace_text_in_range(

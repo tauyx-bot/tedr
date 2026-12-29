@@ -35,7 +35,7 @@ impl Desk {
         label: String,
         selected: bool,
         cx: &Context<Self>,
-        change: impl Fn(&mut super::Display) + 'static,
+        change: impl Fn(&mut super::Chat) + 'static,
     ) -> Div {
         let button = Button::new(SharedString::from(id.clone()))
             .compact()
@@ -44,7 +44,7 @@ impl Desk {
             .label(label.clone())
             .on_click(cx.listener(move |d, _, _, cx| {
                 if let Some(c) = &mut d.chat {
-                    change(&mut c.display);
+                    change(c);
                     let list = &c.data.feed.list;
                     let top = list.logical_scroll_top();
                     list.remeasure_items(0..list.item_count());
@@ -58,6 +58,7 @@ impl Desk {
         &self,
         key: String,
         lang: &str,
+        query: Option<SharedString>,
         source: Arc<str>,
         body: &dyn Fn(bool, usize, f32) -> Div,
         cx: &Context<Self>,
@@ -65,7 +66,16 @@ impl Desk {
         let Some(c) = &self.chat else {
             return div().into_any_element();
         };
-        let open = c.display.code.contains(&key);
+        let searching = query.is_some();
+        let open = c.display.code.contains(&key)
+            || (!c.nav.collapsed_code.contains(&key)
+                && query.is_some_and(|q| {
+                    !q.is_empty()
+                        && source
+                            .lines()
+                            .skip(24)
+                            .any(|line| line.to_ascii_lowercase().contains(q.as_ref()))
+                }));
         let wrap = c.display.wrap;
         let lines = source.lines().count();
         let copy = format!("cc:{key}");
@@ -89,7 +99,7 @@ impl Desk {
             if wrap { "不换行" } else { "换行" }.into(),
             wrap,
             cx,
-            |s| s.wrap = !s.wrap,
+            |c| c.display.wrap = !c.display.wrap,
         );
         let header = chat_list::code_block::header(
             &ink,
@@ -113,20 +123,109 @@ impl Desk {
                 label,
                 open,
                 cx,
-                move |s| {
-                    if !s.code.remove(&key) {
-                        s.code.insert(key.clone());
+                move |c| {
+                    if open {
+                        c.display.code.remove(&key);
+                        if searching {
+                            c.nav.collapsed_code.insert(key.clone());
+                        }
+                    } else {
+                        c.nav.collapsed_code.remove(&key);
+                        c.display.code.insert(key.clone());
                     }
                 },
             )));
         }
         block.into_any_element()
     }
+    pub(super) fn plan_header(&self, row: &Row, cx: &Context<Self>) -> Div {
+        let text = row.body.clone();
+        let export = self.chat_action(
+            format!("save-plan:{}", row.id),
+            IconName::Download,
+            "导出 Markdown",
+            26.,
+            cx,
+            move |_, _, cx| {
+                let dir = std::env::home_dir().unwrap_or_default();
+                let picker = cx.prompt_for_new_path(&dir, Some("plan.md"));
+                let text = text.clone();
+                cx.spawn(async move |desk, cx| {
+                    let result = match picker.await {
+                        Ok(Ok(Some(path))) => {
+                            cx.background_executor()
+                                .spawn(async move { std::fs::write(path, text.as_bytes()) })
+                                .await
+                        }
+                        Ok(Ok(None)) | Err(_) => return,
+                        Ok(Err(_)) => Err(std::io::Error::other("保存窗口不可用")),
+                    };
+                    if result.is_err() {
+                        let _ = desk.update(cx, |d, cx| {
+                            d.nav.error = Some("无法导出计划，请检查保存位置".into());
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            },
+        );
+        let text = row.body.clone();
+        let key = format!("copy-plan:{}", row.id);
+        let copy = self.chat_action(
+            key.clone(),
+            IconName::Copy,
+            "复制计划",
+            26.,
+            cx,
+            move |desk, _, cx| desk.copy_chat(key.clone(), text.to_string(), cx),
+        );
+        let target = row.id.clone();
+        let (glyph, label) = if row.expanded {
+            (IconName::ChevronsDownUp, "收起计划")
+        } else {
+            (IconName::ChevronsUpDown, "展开计划")
+        };
+        let toggle = self.chat_action(
+            format!("toggle:{}", row.id),
+            glyph,
+            label,
+            26.,
+            cx,
+            move |desk, _, cx| desk.toggle_card(&target, false, cx),
+        );
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(px(13.))
+            .text_color(rgb(self.p.muted))
+            .child(icon(IconName::Lightbulb, 16.))
+            .child(div().flex_1().min_w_0().truncate().child(if row.expanded {
+                "计划".into()
+            } else {
+                row.title.clone()
+            }))
+            .child(export)
+            .child(copy)
+            .child(toggle)
+    }
+    fn toggle_card(&mut self, target: &str, summary: bool, cx: &mut Context<Self>) {
+        if let Some(chat) = &mut self.chat {
+            let list = chat.data.feed.list.clone();
+            let top = list.logical_scroll_top();
+            chat.data.feed.hold();
+            chat.toggle_detail(target, summary);
+            chat.sync_reading(&self.rich);
+            list.scroll_to(top);
+            cx.notify();
+        }
+    }
     pub(super) fn disclosure(&self, r: &Row, cx: &Context<Self>) -> Div {
         let p = self.p;
         let summary = matches!(r.kind.as_ref(), "process" | "tools");
         let diff = r.kind.as_ref() == "diff";
-        let plan = matches!(r.kind.as_ref(), "user" | "plan");
+        let plan = r.kind.as_ref() == "user";
         let failure = r.kind.as_ref() == "error";
         use tedr_protocol::timeline::ToolClass;
         let (symbol, label) = match ToolClass::of(&r.title) {
@@ -162,15 +261,7 @@ impl Desk {
             .items_center()
             .min_h(px(26.))
             .on_click(cx.listener(move |d, _, _, cx| {
-                if let Some(chat) = &mut d.chat {
-                    let list = chat.data.feed.list.clone();
-                    let top = list.logical_scroll_top();
-                    chat.data.feed.hold();
-                    chat.toggle_detail(&target, summary);
-                    chat.sync_reading(&d.rich);
-                    list.scroll_to(top);
-                    cx.notify();
-                }
+                d.toggle_card(&target, summary, cx);
             }));
         let mut head = div()
             .flex()

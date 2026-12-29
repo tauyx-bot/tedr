@@ -2,6 +2,8 @@
 
 Cursor ACP `session/load`：会话身份不一致拒绝恢复；输入无可靠轮次归属或重放超限分别返回 `history_unmatched`、`replay_limit`，不导入该批次，不撤销已确认的会话。原生文件读取失败与数据库提交失败分别处理。
 
+Cursor 图片输入：仅剥离完整的 `image_files`、`timestamp`、`user_query` 外层组合，不按清单打开文件。`cursor_image_envelope_preserves_user_content` 覆盖嵌套引用、未闭合与尾随文字；`cursor_image_upgrade_reuses_identity_once` 验证旧游标重读、身份稳定与增量读取。
+
 | 接入 | 身份与恢复边界 |
 |---|---|
 | Codex App Server | 按客户端消息、原生轮次及 Item ID 关联。完整快照可校正流式回答；独立子线程与重复委派不能仅凭接收者推断父轮次。 |

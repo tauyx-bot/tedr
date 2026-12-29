@@ -664,6 +664,19 @@ async fn rebuild_orders_native_tools_and_keeps_local_only_records() -> Result<()
     Ok(())
 }
 #[tokio::test]
+async fn folded_tool_tail_reaches_readable_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path())?;
+    let mut rows = vec![json!({"id":"prompt","kind":"user","text":"question"})];
+    rows.extend((0..1600).map(|i| json!({"id":i.to_string(),"kind":"tool","text":"check"})));
+    db.upsert("a", rows).await?;
+    let (page, _, more) = db.page("a", i64::MAX).await?;
+    assert_eq!(page[0]["id"], "prompt");
+    assert_eq!(page.len(), 1601);
+    assert!(!more);
+    Ok(())
+}
+#[tokio::test]
 async fn pages_are_stable_across_edits_and_appends() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Store::open(dir.path())?;

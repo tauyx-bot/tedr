@@ -54,7 +54,7 @@ fn copy(
     value: String,
 ) -> PopupMenuItem {
     command(cx, Glyph::Copy, label, key, move |_, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()))
+        multiline_input::copy_text(cx, value.clone())
     })
 }
 

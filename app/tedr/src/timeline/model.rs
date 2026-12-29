@@ -1,4 +1,4 @@
-use super::zeron_viewport::Viewport;
+use super::viewport::Viewport;
 use chat_list::EntryId;
 use std::hash::{DefaultHasher, Hash, Hasher};
 // The selection projection stores its rich/plain flag in the low bit.
@@ -179,6 +179,15 @@ fn bytes(e: &Entry) -> usize {
 }
 
 impl Transcript {
+    pub fn user_side(&self, row: &Row) -> bool {
+        row.kind == "user"
+            || (matches!(row.kind.as_ref(), "attachment" | "image")
+                && row.media.is_none()
+                && self
+                    .messages
+                    .get(row.message)
+                    .is_some_and(|m| !m.entry.output_image()))
+    }
     pub fn preview(&self, row: &Row) -> &str {
         &self.messages[row.message].entry.text
     }
@@ -277,15 +286,17 @@ impl Transcript {
             .rows
             .iter()
             .any(|r| r.message == index && r.collapsed())
-            && self.expanded.insert(id.into())
         {
-            self.prepare(false);
+            self.toggle(id);
         }
         let needle = query.trim().to_lowercase();
         let hit = self.rows.iter().position(|r| {
             content(r) && (needle.is_empty() || r.body.to_lowercase().contains(&needle))
         });
         if let Some(i) = hit.or_else(|| self.rows.iter().position(content)) {
+            if !needle.is_empty() {
+                self.feed.reveal_match(self.rows[i].key);
+            }
             self.feed.list.scroll_to(gpui::ListOffset {
                 item_ix: i,
                 offset_in_item: gpui::px(0.),
@@ -311,9 +322,6 @@ impl Transcript {
             }],
         });
         self.loaded = false;
-        if let Some(row) = self.rows.first() {
-            self.feed.on_own_send(row.key);
-        }
     }
 
     pub fn pending_prompt(&self) -> bool {
@@ -337,11 +345,6 @@ impl Transcript {
                 }],
             });
             self.sending = Some(id.into());
-            if self.feed.following()
-                && let Some(row) = self.rows.iter().find(|r| r.id.as_ref() == id)
-            {
-                self.feed.on_own_send(row.key);
-            }
         } else if self.sending.as_deref() == Some(id) {
             self.sending = None;
             self.messages.retain(|m| m.entry.id != id);
@@ -362,11 +365,16 @@ impl Transcript {
             // The first authoritative window replaces the local user entry in this list.
             batch.reset = true;
         }
-        self.stale = batch.stale.then_some(
-            batch
-                .reason
-                .unwrap_or(tedr_protocol::timeline::HistoryIssue::Unknown),
-        );
+        use tedr_protocol::timeline::HistoryIssue;
+        if batch.stale {
+            self.stale = Some(batch.reason.unwrap_or(HistoryIssue::Unknown));
+        } else if batch.reset
+            || (!batch.prepend
+                && (batch.entries.is_empty() || self.stale == Some(HistoryIssue::Offline)))
+        {
+            // A live entry confirms connectivity, not a successful history sync.
+            self.stale = None;
+        }
         if batch.stale && batch.entries.is_empty() {
             return;
         }
@@ -536,7 +544,7 @@ impl Transcript {
         let m = &self.messages[message];
         let e = &m.entry;
         let expanded = matches!(place, Placement::Linked)
-            || self.expanded.contains(&e.id)
+            || (self.expanded.contains(&e.id) != (e.kind == "plan"))
             || nested && e.kind == "thinking";
         let failure = e.failure_parts().map(|(title, _)| title);
         let fold = failure.is_some()
@@ -600,11 +608,7 @@ impl Transcript {
                 media: None,
                 key: EntryId((m.base << 20) + i as u64),
                 id: e.id.clone().into(),
-                kind: if e.kind == "plan" && answer.is_some() {
-                    "assistant".into()
-                } else {
-                    e.kind.clone().into()
-                },
+                kind: e.kind.clone().into(),
                 title: title.clone(),
                 body: body.clone(),
                 first: i == 0,

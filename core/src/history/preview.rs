@@ -49,9 +49,12 @@ fn paginated_preview_uses_completed_items_and_segment_identity() -> Result<()> {
     fs::write(&path, short)?;
     assert_eq!(tail_preview(&path)?, full);
     let packed = path.with_extension("jsonl.zst");
+    fs::write(&path, &lines)?;
     fs::write(&packed, zstd::encode_all(fs::File::open(&path)?, 1)?)?;
     fs::remove_file(&path)?;
     assert_eq!(tail_preview(&path)?, full);
+    assert_eq!(tail_preview(&packed)?, full);
+    assert_eq!(read(&packed, "codex", None)?.rows, full);
     let continuation = format!(
         "{linked}\n{}\n{}\n{}\n",
         json!({"ordinal":2,"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}),
@@ -84,7 +87,12 @@ fn paginated_preview_uses_completed_items_and_segment_identity() -> Result<()> {
 
 // Disposable first paint only. Never commit the partial parser's checkpoint.
 pub(crate) fn tail_preview(path: &Path) -> Result<Vec<V>> {
-    if path.extension().is_none_or(|s| s != "jsonl") {
+    let record = if path.extension().is_some_and(|s| s == "zst") {
+        path.file_stem().map(Path::new).unwrap_or(path)
+    } else {
+        path
+    };
+    if record.extension().is_none_or(|s| s != "jsonl") {
         return Ok(vec![]);
     }
     if let Some(archive) = packed(path) {

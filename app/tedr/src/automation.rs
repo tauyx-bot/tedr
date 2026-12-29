@@ -37,9 +37,6 @@ use std::{
 
 #[derive(Default, Clone)]
 pub struct Layout(Rc<RefCell<Vec<Value>>>);
-thread_local! {
-    pub(crate) static COPIED: RefCell<Option<String>> = const { RefCell::new(None) };
-}
 impl Layout {
     pub fn begin(&self) {
         self.0.borrow_mut().clear();
@@ -79,7 +76,16 @@ impl Layout {
             || b.right() > mask.right()
             || b.bottom() > mask.bottom();
         let visible = clip.size.width > px(0.) && clip.size.height > px(0.);
-        self.0.borrow_mut().push(json!({"id":id,"role":role,"text":text,"x":f32::from(b.origin.x),"y":f32::from(b.origin.y),"width":f32::from(b.size.width),"height":f32::from(b.size.height),"visible":visible,"focused":focused,"selected":selected,"clipped":clipped}));
+        let mut node = json!({"id":id,"role":role,"text":text,"x":f32::from(b.origin.x),"y":f32::from(b.origin.y),"width":f32::from(b.size.width),"height":f32::from(b.size.height),"visible":visible,"focused":focused,"selected":selected,"clipped":clipped});
+        if visible && clipped {
+            node["hit"] = json!([
+                f32::from(clip.left()),
+                f32::from(clip.top()),
+                f32::from(clip.size.width),
+                f32::from(clip.size.height)
+            ]);
+        }
+        self.0.borrow_mut().push(node);
     }
 }
 type Reply = Result<Value, &'static str>;
@@ -88,6 +94,11 @@ fn rect(nodes: &[Value], id: &str) -> Result<[f32; 4], &'static str> {
         .iter()
         .find(|n| n["id"] == id && n["visible"] == true)
         .ok_or("node not visible")?;
+    if let Some(hit) = node["hit"].as_array() {
+        return Ok(std::array::from_fn(|i| {
+            hit[i].as_f64().unwrap_or_default() as f32
+        }));
+    }
     Ok(["x", "y", "width", "height"].map(|k| node[k].as_f64().unwrap_or_default() as f32))
 }
 fn number(s: &str) -> Result<f32, &'static str> {
@@ -98,6 +109,17 @@ fn number(s: &str) -> Result<f32, &'static str> {
 }
 fn position(nodes: &[Value], a: &[String]) -> Result<Point<Pixels>, &'static str> {
     match a {
+        [id] if id == "writer-mask:start" || id == "writer-mask:end" => {
+            let [x, y, width, height] = rect(nodes, "writer-mask")?;
+            Ok(point(
+                px(x + if id.ends_with("start") {
+                    13.
+                } else {
+                    width - 13.
+                }),
+                px(y + height / 2.),
+            ))
+        }
         [id] if id.starts_with("scrollbar:") => {
             let [x, y, w, h] = rect(nodes, "timeline")?;
             let fraction = number(&id[10..])?;
@@ -173,12 +195,18 @@ fn execute(
             }
             return Ok(json!({}));
         }
+        "label-selection" => {
+            return Ok(json!({"text":gpui_base::TextSelection::selected_text(w,cx)}));
+        }
+        "clipboard" => {
+            return Ok(json!({"text": cx.global::<multiline_input::IsolatedClipboard>().0}));
+        }
         "copy-selection" => {
-            COPIED.take();
+            cx.global_mut::<multiline_input::IsolatedClipboard>().0 = None;
             let key = Keystroke::parse_with_os("ctrl-c", cx.platform_info().os)
                 .map_err(|_| "invalid copy key")?;
             w.dispatch_keystroke(key, cx);
-            return Ok(json!({"text": COPIED.take()}));
+            return Ok(json!({"text": cx.global::<multiline_input::IsolatedClipboard>().0}));
         }
         "reading" => return Ok(desk.reading_metrics()),
         "tree" => {
@@ -191,7 +219,7 @@ fn execute(
                 json!({"frame":frame,"nodes":nodes.len(),"machines":desk.state.data.machines.len(),"sessions":desk.state.sessions.len(),"drafts":desk.drafts.len(),"lastBatch":desk.last_batch()}),
             );
         }
-        "screenshot" => {
+        "screenshot" | "highlight-pixels" => {
             let mut img = w.render_to_image().map_err(|_| "render_to_image failed")?;
             if let Some(id) = a.first() {
                 let [x, y, width, height] = rect(&nodes, id)?;
@@ -204,12 +232,28 @@ fn execute(
                 }
                 img = image::imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image();
             }
+            if cmd == "highlight-pixels" {
+                return Ok(
+                    json!({"count": img.pixels().filter(|p| p.0[..3] == [255, 223, 131]).count()}),
+                );
+            }
             let mut png = io::Cursor::new(Vec::new());
             img.write_to(&mut png, image::ImageFormat::Png)
                 .map_err(|_| "png encoding failed")?;
             return Ok(json!({"png":STANDARD.encode(png.into_inner())}));
         }
-        "type" | "key" => {
+        "compose" => {
+            let [text] = a else {
+                return Err("expected composition");
+            };
+            rect(&nodes, "composer")?;
+            let field = desk.input.clone().ok_or("no composer")?;
+            w.focus(&field.read(cx).focus.clone(), cx);
+            field.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, text, None, w, cx)
+            });
+        }
+        "type" | "key" | "ime-key" => {
             let text = match a {
                 [text] => text,
                 [id, text]
@@ -273,13 +317,25 @@ fn execute(
                     });
                 }
             }
-            if cmd == "key" {
+            if matches!(cmd, "key" | "ime-key") {
                 let key = Keystroke::parse_with_os(
                     &text.to_lowercase().replace('+', "-"),
                     cx.platform_info().os,
                 )
                 .map_err(|_| "invalid key")?;
-                w.dispatch_keystroke(key, cx);
+                if cmd == "ime-key" {
+                    // The IME delivers the candidate separately, without GPUI's simulated character.
+                    w.dispatch_event(
+                        PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: key,
+                            is_held: false,
+                            prefer_character_input: true,
+                        }),
+                        cx,
+                    );
+                } else {
+                    w.dispatch_keystroke(key, cx);
+                }
             }
         }
         "click" | "right-click" | "double-click" | "hover" | "drag" | "scroll" | "scroll-lines" => {
@@ -341,7 +397,10 @@ fn execute(
                     cx,
                 );
                 if cmd == "drag" {
-                    if from.first().is_some_and(|id| id.starts_with("effort:")) {
+                    if from
+                        .first()
+                        .is_some_and(|id| id.starts_with("effort:") || id.starts_with("scrollbar:"))
+                    {
                         w.dispatch_event(
                             motion(position0 + (end - position0) * 0.5, Some(button)),
                             cx,

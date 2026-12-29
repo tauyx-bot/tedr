@@ -32,6 +32,10 @@ impl Reading {
     pub fn begin_frame(&self) {
         self.geometry.begin_frame();
     }
+    pub fn match_line(&self) -> impl Fn(EntryId) -> Option<Bounds<Pixels>> + use<> {
+        let geometry = self.geometry.clone();
+        move |entry| geometry.match_line(entry)
+    }
     pub fn clear(&mut self) {
         self.text_drag = Default::default();
         self.geometry.clear();

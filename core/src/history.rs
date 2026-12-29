@@ -143,6 +143,9 @@ pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>, initial: Option<V
 
 /// Codex compresses records it has not used for a while, and unpacks them on resume.
 fn packed(path: &Path) -> Option<PathBuf> {
+    if path.extension().is_some_and(|ext| ext == "zst") {
+        return Some(path.to_owned());
+    }
     let mut name = path.as_os_str().to_owned();
     name.push(".zst");
     Some(PathBuf::from(name)).filter(|p| !path.exists() && p.exists())
@@ -343,7 +346,7 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     let version = match agent {
         "codex" => 23,
         "pi" => 22,
-        "cursor" => 17,
+        "cursor" => 18,
         _ => 3,
     };
     let mut input = None;

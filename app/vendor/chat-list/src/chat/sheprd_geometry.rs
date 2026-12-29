@@ -15,6 +15,7 @@ pub(crate) struct Geometry(Rc<RefCell<GeometryState>>);
 struct GeometryState {
     frame: u64,
     targets: Vec<Hit>,
+    matched: Option<(EntryId, Bounds<Pixels>)>,
     gesture: Option<Gesture>,
 }
 
@@ -28,6 +29,7 @@ struct Gesture {
 
 #[derive(Clone)]
 struct Hit {
+    match_index: Option<usize>,
     key: Key,
     range: Range<usize>,
     bounds: Bounds<Pixels>,
@@ -133,12 +135,20 @@ fn text_offset(layout: &TextLayout, position: Point<Pixels>) -> usize {
 }
 
 impl Geometry {
+    pub(super) fn match_line(&self, entry: EntryId) -> Option<Bounds<Pixels>> {
+        self.0
+            .borrow()
+            .matched
+            .filter(|(key, _)| *key == entry)
+            .map(|(_, bounds)| bounds)
+    }
     /// Called before rendering the list, including its lazy visible-row callback.
     /// Old callbacks cannot repopulate a replacement frame's hit targets.
     pub(crate) fn begin_frame(&self) {
         let mut state = self.0.borrow_mut();
         state.frame = state.frame.wrapping_add(1);
         state.targets.clear();
+        state.matched = None;
     }
 
     pub(crate) fn clear(&self) {
@@ -231,6 +241,7 @@ impl Geometry {
 
 #[derive(Clone)]
 pub(crate) struct Fragment {
+    match_index: std::cell::Cell<Option<usize>>,
     pub(super) query: Option<SharedString>,
     key: Key,
     range: Range<usize>,
@@ -272,11 +283,13 @@ impl Fragment {
         theme: &Ink,
     ) -> StyledText {
         let text = text.into();
+        self.match_index.set(None);
         let mut marks = marks.into_iter().collect();
         if let Some(query) = self.query.as_ref().filter(|q| !q.is_empty()) {
             let mut ink = theme.clone();
             ink.border = 0xffdf83;
             if let Some(start) = text.to_ascii_lowercase().find(query.as_ref()) {
+                self.match_index.set(Some(start));
                 marks = highlights(&text, marks, Some(start..start + query.len()), &ink);
             }
         }
@@ -304,6 +317,7 @@ impl Fragment {
     ) -> Option<Self> {
         let key = document.key(entry, Region::Body(0), cell)?;
         Some(Self {
+            match_index: Default::default(),
             key,
             range: 0..document.segment(key)?.text().len(),
             selected: selection.highlight(document, key),
@@ -326,6 +340,7 @@ impl Fragment {
             .as_ref()
             .map(|marks| marks.borrow().clone());
         let target = Hit {
+            match_index: self.match_index.get(),
             key: self.key,
             range: self.range.clone(),
             bounds: Bounds::default(),
@@ -359,6 +374,17 @@ impl Fragment {
                     // committed paint has the mouse handlers corresponding
                     // to these coordinates; discarded layouts stay local.
                     let mut state = geometry.0.borrow_mut();
+                    if state.frame == frame
+                        && state.matched.is_none()
+                        && let Some(index) = target.match_index
+                        && let Some(layout) = &target.layout
+                        && let Some(position) = layout.position_for_index(index)
+                    {
+                        state.matched = Some((
+                            target.key.entry(),
+                            Bounds::new(position, size(px(1.), layout.line_height())),
+                        ));
+                    }
                     let visible = target.bounds.intersect(&target.clip);
                     if state.frame == frame
                         && visible.size.width > px(0.)

@@ -17,3 +17,8 @@ pub mod rows;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntryId(pub u64);
+
+pub mod glide;
+mod motion;
+pub mod scrollbar;
+pub mod timeline;

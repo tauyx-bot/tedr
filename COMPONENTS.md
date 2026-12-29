@@ -31,7 +31,7 @@
 
 共享回复选择在 `protocol/src/timeline/fold.rs`。GPUI 负责显示、附件位置及交互；原生消息来源筛选在 Core。模块差异以 [协议覆盖清单](docs/PROTOCOL-COVERAGE.md) 为准。
 
-轮次阅读：三条原生协议共用 Entry、TurnMeta 和 SQLite 消息表。`protocol/src/timeline/fold.rs` 提供轮次边界、可见回复、过程、状态提示和复制范围；`orca_turns.rs` 组装 GPUI 行，沿用 Zeron ListState 锚点、二级工具摘要和 Sheprd 正文。命名计划复用已有计划正文及步骤展示。详见 [来源](core/UPSTREAM.md) 和 [覆盖清单](docs/PROTOCOL-COVERAGE.md)。
+轮次阅读：三条原生协议共用 Entry、TurnMeta 和 SQLite 消息表。`protocol/src/timeline/fold.rs` 提供轮次边界、可见回复、过程、状态提示和复制范围；`orca_turns.rs` 组装 GPUI 行，采用 Sheprd Glide 与稳定消息身份锚点、二级工具摘要和 Sheprd 正文。命名计划复用已有计划正文及步骤展示。详见 [来源](core/UPSTREAM.md) 和 [覆盖清单](docs/PROTOCOL-COVERAGE.md)。
 
 Core 内部使用共享 Rust 类型、Tokio mpsc/oneshot 和 SQLite。`providers` 负责各 Agent 的原生事件和交互编码，`runtime/models.rs` 负责模型目录和偏好。桌面 `desk.rs` 同步状态，`sidebar/` 与 `controls/` 按功能持有 GPUI 视图。未新增运行时或 crate。
 
@@ -43,7 +43,7 @@ DSH Web `e018ed8b99` 的 InputBar、ModelSelect、ApprovalPanel、QuestionCompos
 
 | 本地文件 | 上游及用途 | 改动与边界 |
 | --- | --- | --- |
-| `app/tedr/src/timeline/zeron_viewport.rs` | [Zeron transcript.rs](https://github.com/zeronsh/zeron/blob/b0e62255daa56530ddb00ba8f9994c13b5d65c10/crates/ui/src/transcript.rs)，MIT，Copyright 2026 Wing | 移植行差异、阅读锚点、跟随弹簧和测试，适配 GPUI 0.3 ListState；不引入 ZUI。 |
+| `app/tedr/src/timeline/viewport.rs` | [Zeron transcript.rs](https://github.com/zeronsh/zeron/blob/b0e62255daa56530ddb00ba8f9994c13b5d65c10/crates/ui/src/transcript.rs)，MIT，Copyright 2026 Wing | 保留行差异和消息身份锚点，用于内容变更与搜索恢复；已删除跟随弹簧，适配 GPUI 0.3 ListState；不引入 ZUI。 |
 | [app/vendor/chat-list/src](app/vendor/chat-list/UPSTREAM.md) 下的 `sheprd_*.rs` | Sheprd `crates/sheprd-gpui/src/chat`，富文本、代码框、补丁、选字、图片 | 接入本地行模型和主题。`sheprd_terminal_painter.rs` 只提取图片处理。 |
 | `app/tedr/src/timeline/sheprd_{view,interaction,pictures}.rs` | 同一 Sheprd 提交的 `chat/view.rs`、`chat/view/selection.rs`、`chat/view/viewer.rs` 等 | 接入单窗口、选择、预览和只读提问。 |
 | [app/vendor/multiline-input/src](app/vendor/multiline-input/UPSTREAM.md) 下的 `sheprd_*.rs` | Sheprd `multiline_input`、`caret`、`words`、`text_editing` | 输入法、撤销、选择、滚动；`sheprd_lib.rs` 是本地入口。 |
@@ -73,7 +73,7 @@ DSH Web `e018ed8b99` 的 InputBar、ModelSelect、ApprovalPanel、QuestionCompos
 | 代码、工具和 Diff | Button、ListItem、Sheprd 富文本及 Diff 行 | 标准操作控件，折叠由虚拟行模型管理，保留跨块选字与公式投影 |
 | 主输入框 | Sheprd multiline-input | 标准 TextareaState 写入依赖窗口且 set_value 清空撤销历史、replace_all 重置光标。保留移植组件以支持异步恢复、中文组字保护和失败回填 |
 | 消息图片 | Sheprd Picture、GPUI 图片及标准按钮 | 保留原有跨图切换、解码和纹理释放逻辑 |
-| 滚动 | GPUI ListState、gpui-component Scrollbar、Zeron 锚点 | MessageScroller 1.1.0 未公开选字拖动和图片定位所需的底层接口；仅一套滚动控制器 |
+| 滚动 | Sheprd Timeline、Glide、Scrollbar 与 GPUI ListState | [移植说明](app/vendor/chat-list/UPSTREAM.md)，由 Glide 在布局后决定跟随状态 |
 
 查不到满足需求的官方组件时，先查其他持续维护的库，再移植其他开源项目已有的组件和相关测试。记录缺口及授权，不把自行实现标为移植。
 

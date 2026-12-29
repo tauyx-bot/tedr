@@ -522,20 +522,28 @@ impl Store {
     pub async fn page(&self, key: &str, before: i64) -> Result<(Vec<V>, i64, bool)> {
         let key = key.to_owned();
         Self::run(&self.pages,move|c|{
-            let mut stmt=c.prepare_cached("SELECT seq,body FROM messages WHERE session=? AND seq<? ORDER BY seq DESC LIMIT 101")?;
+            let mut stmt=c.prepare_cached("SELECT seq,body FROM messages WHERE session=? AND seq<? ORDER BY seq DESC LIMIT 2049")?;
             let mut rows=stmt.query(params![key,before])?;
             let mut result=vec![];let mut last=before;let mut more=false;
             // Reserve room for the envelope and the in-flight reply appended by transport.
             let mut remaining = tedr_protocol::wire::MAX_PAYLOAD - (1 << 20);
+            // Keep ordinary pages at 100. Skip through dense tool runs in the same read.
+            const READABLE: usize = 24;
+            let mut readable = 0;
             while let Some(row)=rows.next()?{
                 let body = row.get_ref(1)?.as_str()?;
-                if result.len() == 100 || (!result.is_empty() && body.len() + 1 > remaining) {
+                if result.len() == 2048 || (result.len() >= 100 && readable >= READABLE) || (!result.is_empty() && body.len() + 1 > remaining) {
                     more = true;
                     break;
                 }
                 remaining = remaining.saturating_sub(body.len() + 1);
                 last = row.get(0)?;
-                result.push(serde_json::from_str(body)?);
+                let value: V = serde_json::from_str(body)?;
+                if readable < READABLE && !tedr_protocol::timeline::Entry::activity_kind(
+                    value["kind"].as_str().unwrap_or_default(), value["callId"].as_str()) && value["status"] != "removed" {
+                    readable += 1;
+                }
+                result.push(value);
             }
             result.reverse();Ok((result,last,more))
         }).await

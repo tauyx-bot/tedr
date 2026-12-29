@@ -20,7 +20,7 @@ fn key(r: &Row) -> Key {
 fn is_picture(r: &Row) -> bool {
     r.first && r.kind.as_ref() == "image"
 }
-fn decode(url: &str) -> Option<Picture> {
+fn decode(url: &str, preview: bool) -> Option<Picture> {
     if url.len() > 4 * 1024 * 1024 {
         return None;
     }
@@ -32,7 +32,11 @@ fn decode(url: &str) -> Option<Picture> {
         return None;
     }
     let bytes = STANDARD.decode(payload).ok()?;
-    Picture::decode(mime, &bytes)
+    if preview {
+        Picture::preview(mime, &bytes)
+    } else {
+        Picture::decode(mime, &bytes)
+    }
 }
 
 #[derive(Default)]
@@ -41,6 +45,7 @@ pub(super) struct Pictures {
     ready: VecDeque<(Key, Option<Picture>)>,
     loading: Option<Task<()>>,
     viewer: Option<Key>,
+    preview: Option<(Key, Option<Picture>)>,
 }
 impl Pictures {
     pub fn opened(&self) -> bool {
@@ -49,7 +54,22 @@ impl Pictures {
     pub fn close(&mut self) {
         self.viewer = None;
     }
-    pub fn release(self, cx: &mut App) {
+    pub fn bytes(&self) -> usize {
+        self.ready
+            .iter()
+            .filter_map(|(_, p)| p.as_ref())
+            .map(Picture::bytes)
+            .sum()
+    }
+    pub fn suspend(&mut self, cx: &mut App) {
+        self.loading = None;
+        self.viewer = None;
+        if let Some((_, Some(pic))) = self.preview.take() {
+            pic.release(cx);
+        }
+    }
+    pub fn release(mut self, cx: &mut App) {
+        self.suspend(cx);
         for (_, pic) in self.ready {
             if let Some(p) = pic {
                 p.release(cx);
@@ -90,6 +110,12 @@ impl Pictures {
 }
 impl Chat {
     pub(super) fn load_picture(&mut self, cx: &mut Context<Desk>) {
+        let viewer = self.pictures.viewer;
+        if self.pictures.preview.as_ref().map(|(k, _)| *k) != viewer
+            && let Some((_, Some(pic))) = self.pictures.preview.take()
+        {
+            pic.release(cx);
+        }
         if self.pictures.loading.is_some() {
             return;
         }
@@ -100,8 +126,8 @@ impl Chat {
             .logical_scroll_top()
             .item_ix
             .saturating_sub(2);
-        let target = if let Some(k) = self.pictures.viewer {
-            if self.pictures.get(k).is_some() {
+        let target = if let Some(k) = viewer {
+            if self.pictures.preview.is_some() {
                 return;
             }
             data.rows.iter().find(|r| key(r) == k)
@@ -121,13 +147,22 @@ impl Chat {
             .map(str::to_owned);
         self.pictures.loading = Some(cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { source.as_deref().and_then(decode) })
+                .background_spawn(async move {
+                    source.as_deref().and_then(|s| decode(s, viewer.is_some()))
+                })
                 .await;
             let _ = this.update(cx, |desk, cx| {
                 let Some(chat) = desk.chat.as_mut().filter(|c| c.key == session) else {
                     return;
                 };
                 chat.pictures.loading = None;
+                if viewer.is_some() {
+                    if chat.pictures.viewer == viewer {
+                        chat.pictures.preview = Some((k, result));
+                    }
+                    cx.notify();
+                    return;
+                }
                 let data = &chat.data;
                 let Some(index) = data.rows.iter().position(|r| is_picture(r) && key(r) == k)
                 else {
@@ -135,18 +170,12 @@ impl Chat {
                 };
                 let anchor = data.feed.list.logical_scroll_top();
                 let cache = &mut chat.pictures.ready;
-                let mut cost = cache
-                    .iter()
-                    .filter_map(|(_, p)| p.as_ref())
-                    .map(Picture::bytes)
-                    .sum::<usize>()
-                    + result.as_ref().map_or(0, Picture::bytes);
-                while cache.len() >= 64 || cost > 64 * 1024 * 1024 {
+                // 64 thumbnails at 312 x 200 RGBA are bounded to 16 MiB.
+                while cache.len() >= 64 {
                     let Some((old, pic)) = cache.pop_front() else {
                         break;
                     };
                     if let Some(pic) = pic {
-                        cost = cost.saturating_sub(pic.bytes());
                         pic.release(cx);
                     }
                     if let Some(i) = data.rows.iter().position(|r| key(r) == old) {
@@ -166,26 +195,12 @@ impl Chat {
 impl Desk {
     pub(super) fn thumbnail(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         let target = key(row);
-        let output = self.chat.as_ref().is_some_and(|chat| {
-            use tedr_protocol::timeline::ContentBlock;
-            chat.data.content(row).iter().any(|b| {
-                matches!(
-                    b,
-                    ContentBlock::OutputImage | ContentBlock::InlineImage { .. }
-                )
-            })
-        });
         let holder = div()
             .flex()
             .w_full()
             .items_start()
             .min_h(px(32.))
             .text_color(rgb(self.p.muted));
-        let holder = if output {
-            holder.justify_start()
-        } else {
-            holder.justify_end()
-        };
         match self.chat.as_ref().and_then(|c| c.pictures.get(target)) {
             Some(Some(pic)) => holder.child(
                 self.tagged(
@@ -254,7 +269,13 @@ impl Desk {
             toolbar = toolbar.child(self.tagged(button, id.into(), "button", label.into(), false));
         }
         let bounds = chat.data.feed.list.viewport_bounds();
-        let overlay = match chat.pictures.get(target) {
+        let overlay = match chat
+            .pictures
+            .preview
+            .as_ref()
+            .filter(|(k, _)| *k == target)
+            .map(|(_, pic)| pic)
+        {
             Some(Some(pic)) => pic.overlay(bounds, self.p.canvas, toolbar),
             state => div()
                 .id("chat-viewer")

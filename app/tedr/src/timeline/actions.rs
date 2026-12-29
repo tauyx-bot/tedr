@@ -49,7 +49,7 @@ impl Desk {
         self.tagged(button, id, "button", title.into(), false)
     }
     pub(crate) fn copy_chat(&mut self, id: String, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        multiline_input::copy_text(cx, text);
         let Some(chat) = &mut self.chat else { return };
         chat.display.menu = None;
         chat.display.copied = Some(id.clone());

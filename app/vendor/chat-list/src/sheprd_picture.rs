@@ -24,6 +24,12 @@ impl Picture {
         cx.drop_image(self.texture, None);
     }
     pub fn decode(mime: &str, bytes: &[u8]) -> Option<Self> {
+        Self::read(mime, bytes, true)
+    }
+    pub fn preview(mime: &str, bytes: &[u8]) -> Option<Self> {
+        Self::read(mime, bytes, false)
+    }
+    fn read(mime: &str, bytes: &[u8], thumbnail: bool) -> Option<Self> {
         if bytes.len() > 3 * 1024 * 1024 || bytes.len() < 12 {
             return None;
         }
@@ -54,11 +60,18 @@ impl Picture {
         limits.max_alloc = Some(MAX_DECODE_BYTES);
         let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
         reader.limits(limits);
-        let pixels = reader.decode().ok()?.into_rgba8();
-        if pixels.dimensions() != (width, height) {
+        let decoded = reader.decode().ok()?;
+        if decoded.width() != width || decoded.height() != height {
             return None;
         }
-        let texture = crate::terminal_painter::texture(crate::terminal_painter::fit_bgra(pixels));
+        let pixels = if thumbnail && (width > 312 || height > 200) {
+            decoded.thumbnail(312, 200)
+        } else {
+            decoded
+        };
+        let pixels = crate::terminal_painter::fit_bgra(pixels.into_rgba8());
+        let (width, height) = pixels.dimensions();
+        let texture = crate::terminal_painter::texture(pixels);
         Some(Self {
             texture: Arc::new(texture),
             width: width as f32,
@@ -127,6 +140,16 @@ mod tests {
             .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
             .unwrap();
         bytes
+    }
+    #[test]
+    fn timeline_thumbnail_has_a_bounded_texture() {
+        let bytes = png(1280, 720);
+        let small = Picture::decode("image/png", &bytes).unwrap();
+        assert!(small.bytes() <= 312 * 200 * 4);
+        assert_eq!(
+            Picture::preview("image/png", &bytes).unwrap().bytes(),
+            1280 * 720 * 4
+        );
     }
     #[test]
     fn preview_has_twofold_cap_and_keeps_aspect() {

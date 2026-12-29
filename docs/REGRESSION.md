@@ -27,8 +27,13 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 窗口用例位于 [GPUI 窗口回归](../core/tests/window.rs)和[时间线回归](../core/tests/window/timeline.rs)，由 `tedr-test.cmd` 单独运行隐藏窗口阶段。复制测试通过 GPUI 派发 Ctrl+C，写入测试剪贴板，不覆盖系统剪贴板。
 
 - `history_and_follow`：S01–S05、S07、S08、S10。SQLite 预置 300 条记录，自动化版 Core 通过 IPC 注入内容增量与状态变更。
+- 真实缓存遍历须保留来源类型，按 [后端规则](rules/backend.md) 排除 Cursor 终端历史，不得改写路径冒充 ACP。原生 SQLite 使用一致性快照。逐会话核对最早缓存 ID、首行位置和剩余页状态，返回最新后核对末条 ID 与距底误差；短会话与实际滚动样本分列。缓存首尾可达不证明原生历史无缺失，自动化绘制计时不代表 GPU 帧耗时。
+- `search_inside_long_block`、`search_inside_code`、`search_inside_table`：S20 多屏段落、折叠代码第 81 行及表格单元格命中，检查 `search-long`、`search-code`、`search-table` 高亮像素。手动滚离后不抢回位置，临时展开的代码可主动收起，Esc 恢复跟随。
 - `selection_and_folding`：S06、S09。测试跨消息选择与复制、工具组展开及底部收起、代码展开。
+- `paged_plan_copy`：从会话底部向上跨页，首次点击不同历史计划的复制按钮，逐字核对隔离剪贴板。被裁切控件按可见交集取点击点，布局断言仍使用原始尺寸。
+- `plan_and_helpers`：计划复制后粘贴到草稿，核对 Markdown、剪切、折叠与 `Ctrl+Shift+C` 的最后回答范围。`composer_ime_stays_with_its_draft`：模拟组字、跨话题编辑和确认原文，检查隔离 SQLite 不保存未确认拼音；不替代系统输入法验证。
 - `own_turn_and_completion`：模拟 Codex 经实际会话通道执行发送、短回复完成、长回复跟随、手动脱离和拒绝发送。
+- `interrupted_own_turn`：发送后滚动打断，短回复结束不抢位置；跨屏后可回到最新，底部误差不超过 2px。
 - `fast_stream_is_shown_as_it_arrives`：每 10 ms 一段的长回复，界面显示完成不得比 Core 晚 0.5 秒。
 - `hidden_gpui`：项目创建、长模型名截断、方向键与 Enter、同一面板连续选模型及拖动强度、两级 Esc、点击外部关闭、无强度模型、草稿恢复和 Ctrl+K 搜索。
 - 归档验证先缓存活动话题，再原地更改隔离索引归档标记；重启首个快照、增量刷新及取消归档均核对身份和配置，时间戳不变也须生效。
@@ -48,26 +53,26 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 |S04|跟随长回复时没有反向跳动，尾部能稳定|已有|尾部轨迹|手动打断跟随|
 |S05|流式转完成不跳动|已有|完成前后帧|完成时滚动|
 |S06|展开、收起工具和长代码时保持操作锚点|已有|首尾收起入口|鼠标连续开合|
-|S07|每次从侧栏打开或切回会话均定位最新消息，布局稳定后距底不超过 2 逻辑像素；仅在当前会话内保持阅读锚点|已有|无旧位置闪现|快速切回|
+|S07|每次从侧栏打开或切回会话均定位最新消息，布局稳定后距底不超过 2 逻辑像素；仅在当前会话内保持阅读锚点|`history_and_follow`、`switch_during_pagination`：暂扣 A 的分页，B 必须能独立显示正文，切回 A 仍贴底|无旧位置闪现|快速切回|
 |S08|异步图片加载后保留阅读位置|已有|占位与实际高度|预览关闭|
 |S09|长消息跨块拖选和复制内容一致|已有|选区高亮|拖出视口再复制|
 |S10|拖动滚动条到中段，再回到底部恢复跟随|已有|滑块与正文同步|拖出释放|
 |S11|刚打开会话即小幅上滚，第一格生效|已有：折叠页与普通页 36px、按行滚动|首帧至位移|单格与细滚|
-|S12|多页工具折叠后不足一屏，无操作自动补出原提问或读到开头|部分：208 条工具重开，补冷开无输入|无空白或跳动|冷开后停读|
-|S13|分页期间保留首次上滚 36px，稳定误差不超过 2px|部分：已有位移断言，补受控延迟分页|前插前后位置|触控板轻滚|
-|S14|快速上滚转下滚、再反向，未到底不错误贴底|部分：`reverse_wheel_keeps_reading_position` 检查 36→28→44px，补分页交错|反向轨迹|惯性反转|
+|S12|多页工具折叠后不足一屏，无操作自动补出原提问或读到开头|`folded_tool_tail_reaches_readable_history` 单批 1600 条，`first_wheel_after_folded_page` 跨批 2248 条工具重开|无空白或跳动|冷开后停读|
+|S13|分页期间保留首次上滚 36px，稳定误差不超过 2px|`first_wheel_after_folded_page` 和 `reverse_wheel_during_pagination` 暂扣分页，验证 36px 和 800−400px；`wheel_across_viewport` 验证正常跨屏往返|前插前后位置|触控板轻滚|
+|S14|快速上滚转下滚、再反向，未到底不错误贴底|`reverse_wheel_keeps_reading_position` 检查 36→28→44px；`own_turn_and_completion` 检查短回复后 1/8/36px 往返。大幅手势对照 Sheprd Glide，验证方向、连续性和边界可达，另验重开后首滚与测高交错|反向轨迹|惯性反转|
 |S15|未知强度不假选首档，确认后标题、滑杆、实际值一致|部分：`hidden_gpui` 检查首次方向键及提交，补协议实值对照|标题与滑块|键鼠交替|
 |S16|窄窗项目可辨，模型、强度、发送可操作|部分：`startup_resize`、`hidden_gpui` 检查项目宽度和首页面板位置，补长名称同屏热区|最窄及临界帧|连续缩放点击|
-|S17|诊断跨行选择复制准确，输入焦点与草稿隔离|待补：诊断非正文选区|高亮与光标|双击、拖选、Ctrl+C|
-|S18|历史异常不阻断实时消息，实时增量不清错误，历史恢复后才清除|待补：同会话交错响应|提示不遮挡输入|隔离断线恢复|
+|S17|诊断跨行选择复制准确，输入焦点与草稿隔离|`unavailable_keeps_editor`：单行拖选、Ctrl+C、返回编辑器全选复制草稿；待补跨行|`selected-diagnostic` 高亮与光标|双击、拖选、系统剪贴板待实机|
+|S18|历史异常不阻断实时消息，实时增量不清历史错误，历史恢复后才清除|`history_issue_survives_live_and_older_entries`、`failed_pagination_keeps_live_updates`：分页失败后不自动重试，保留缓存与实时增量，手动重试只补旧页|`failed-pagination` 提示不遮挡输入|隔离断线恢复|
 |S19|连续配置保持面板，子菜单 Esc 返回，再 Esc 聚焦输入|已有：`hidden_gpui` 关闭后直接退格编辑原草稿|父子浮层和焦点|中文组字回车|
-|S20|目录跳转、搜索折叠命中、滚动、退出恢复原锚点和手动展开|部分：`rail_search`，补折叠组合|命中与遮挡|嵌套滚动及 Esc|
+|S20|目录跳转、搜索折叠命中、滚动、退出恢复原锚点和手动展开|`rail_search`、`search_restores_folds`、`search_restores_reader_during_live_updates`：跨页搜索期间收到回复，Esc 恢复原消息及纵坐标，保留手动展开，验证工具复制|`search-tool-output`、`search-tool-narrow` 命中与遮挡|嵌套滚动及 Esc|
 |S21|真实新建、发送、核对回复与入库次数|授权专项 `real_send`、`real::desktop_send` 前两轮|首条和流式过程|三 Agent 分列|
 |S22|重启桌面和 Core，原库恢复同一会话再发|`real::desktop_send` 第三轮核对侧栏、可见回复与 SQLite|恢复期间草稿|另验正式快捷方式|
 |S23|协议无响应和占用时编辑器、草稿、光标不丢|`timeout_keeps_editor`、`unavailable_keeps_editor`；待补握手无响应|可复制原因与输入框同屏|输入法选区|
 |S24|切换、悬停、滚动期间保留编辑器|部分：S23 含悬停和重开|排查闪烁|快速滚动切换|
 |S25|断开再连接只提交一次|待补提前退出、迟到回复及恢复组合|清除旧错误|实际断网恢复|
-|S26|按钮与 Enter 同时禁用或可用|部分：S23 验证 Enter；补按钮对照|禁用态与焦点|两种发送入口|
+|S26|按钮与 Enter 同时禁用或可用|`first_send_waits_for_ime_commit`、`composer_ime_stays_with_its_draft` 对比组字与确认时的按钮截图并验证提交；`unavailable_keeps_editor`、`timeout_keeps_editor` 验证禁用按钮与 Enter 保留草稿和光标|`ime-preedit` 禁用态与焦点|系统输入法下两种发送入口待验|
 |S27|正式启动和模拟启动差异|部分：非 automation 专项|检查错误分类|核对快捷方式环境、工作区信任、模型配置|
 
 Windows 真实桌面专项仅在获准使用真实模型时执行。先构建隐藏桌面，再单独构建使用正式 Provider 的隔离 Core。`isolated-history` 隔离 tedr 历史扫描并关闭 Codex 目录探测附带的 `thread/list`，不隔离 Agent 自己的登录和原生存储。每次使用全新临时项目，显式设置 `TEDR_REAL_AGENT` 为 `codex`、`cursor` 或 `pi`，执行最后一行。不可用 automation Core 替代 verified 产物。

@@ -845,6 +845,26 @@ fn cursor_rechecks_prefix_when_tail_is_unchanged() -> Result<()> {
     Ok(())
 }
 #[test]
+fn cursor_image_upgrade_reuses_identity_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("store.db");
+    let db = rusqlite::Connection::open(&path)?;
+    db.execute_batch("CREATE TABLE blobs(data BLOB)")?;
+    let input = json!({"role":"user","content":[{"type":"text","text":"<image_files>sample.png</image_files>\n<timestamp>123</timestamp>\n<user_query>描述图片</user_query>"}]});
+    db.execute("INSERT INTO blobs VALUES(?)", [input.to_string()])?;
+    let initial = read(&path, "cursor", None)?;
+    let mut mark = initial.mark;
+    mark.version = 17;
+    let rebuilt = read(&path, "cursor", Some(mark))?;
+    assert!(rebuilt.replace);
+    assert_eq!(show(&rebuilt.rows), ["user:描述图片"]);
+    assert_eq!(rebuilt.rows[0]["id"], initial.rows[0]["id"]);
+    let next = read(&path, "cursor", Some(rebuilt.mark))?;
+    assert!(!next.replace && next.rows.is_empty());
+    Ok(())
+}
+
+#[test]
 fn cursor_request_receipt_keeps_identical_external_turns() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("store.db");

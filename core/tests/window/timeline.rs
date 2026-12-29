@@ -16,58 +16,124 @@ fn submit(w: &mut Window, text: &str) -> Result<()> {
 }
 #[test]
 #[ignore = "hidden GPUI"]
+fn composer_ime_stays_with_its_draft() -> Result<()> {
+    run(|w, root| {
+        open(w, "own", 45)?;
+        let disabled = w.call("screenshot", &["send"])?;
+        w.call("type", &["composer", "草稿A："])?;
+        let enabled = w.call("screenshot", &["send"])?;
+        ensure!(disabled["png"] != enabled["png"], "send never enabled");
+        w.call("compose", &["shiyong"])?;
+        w.shot("ime-preedit")?;
+        ensure!(
+            w.call("screenshot", &["send"])?["png"] == disabled["png"],
+            "send looks enabled during composition"
+        );
+        w.click("send")?;
+        w.call("ime-key", &["Enter"])?;
+        let draft = w.call("tree", &[])?;
+        ensure!(
+            node(&draft, "composer").is_some_and(|n| n["text"] == "草稿A：shiyong"),
+            "composition submitted or edited"
+        );
+        open(w, "paged", 300)?;
+        w.call("type", &["composer", "草稿B"])?;
+        let db = rusqlite::Connection::open_with_flags(
+            root.join("core.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let draft = |id: &str| -> Result<String> {
+            Ok(db.query_row("SELECT coalesce((SELECT json_extract(v,'$[2]') FROM kv WHERE bucket='drafts' AND json_extract(v,'$[1]')=?),'')",[id],|r|r.get(0))?)
+        };
+        w.wait(|_| draft("local:codex:paged").is_ok_and(|v| v == "草稿B"))?;
+        ensure!(
+            draft("local:codex:own")? == "草稿A：",
+            "unconfirmed composition persisted"
+        );
+        open(w, "own", 45)?;
+        w.call("type", &["composer", "使用"])?;
+        let t = w.call("tree", &[])?;
+        ensure!(
+            node(&t, "composer").is_some_and(|n| n["text"] == "草稿A：使用"),
+            "draft A did not replace its preedit"
+        );
+        w.call("key", &["Enter"])?;
+        w.wait(|t| {
+            find_text(t, "草稿A：使用")
+                .is_some_and(|n| n["id"].as_str().unwrap().starts_with("user:"))
+        })?;
+        open(w, "paged", 300)?;
+        ensure!(node(&w.call("tree", &[])?, "composer").is_some_and(|n| n["text"] == "草稿B"));
+        w.call("compose", &["Rust"])?;
+        w.call("type", &["composer", "Rust"])?;
+        w.wait(|_| draft("local:codex:paged").is_ok_and(|v| v == "草稿BRust"))?;
+        Ok(())
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn interrupted_own_turn() -> Result<()> {
+    run(|w, root| {
+        open(w, "own", 45)?;
+        let prompt = "请整理本轮修改";
+        submit(w, prompt)?;
+        let t = w.wait(|t| {
+            find_text(t, prompt).is_some_and(|n| n["id"].as_str().unwrap().starts_with("user:"))
+        })?;
+        let id = find_text(&t, prompt).unwrap()["id"].as_str().unwrap();
+        w.call("scroll", &["timeline", "300"])?;
+        let t = w.call("tree", &[])?;
+        let key = visible(&t)
+            .find(|n| {
+                n["clipped"] != true && n["id"].as_str().unwrap().starts_with("assistant:row-")
+            })
+            .unwrap()["id"]
+            .as_str()
+            .unwrap();
+        let stopped = y(&t, key)?;
+        std::fs::write(root.join("prompt-sampled"), b"ready")?;
+        w.wait(|t| t["status"] == "idle")?;
+        stable(stopped, y(&w.call("tree", &[])?, key)?)?;
+        w.call("scroll", &["timeline", "1200"])?;
+        ensure!(node(&w.call("tree", &[])?, id).is_none());
+        for _ in 0..6 {
+            w.call("scroll", &["timeline", "-600"])?;
+        }
+        w.wait(|t| find_text(t, "短回复").is_some())?;
+        stable(0., w.call("reading", &[])?["gap"].as_f64().unwrap())
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
 fn own_turn_and_completion() -> Result<()> {
     run(|w, root| {
         open(w, "own", 45)?;
         let prompt = "请整理本轮修改";
         submit(w, prompt)?;
         let t = w.wait(|t| {
-            find_text(t, prompt).is_some_and(|n| {
-                n["id"].as_str().unwrap().starts_with("user:")
-                    && n["y"].as_f64().unwrap() <= y(t, "timeline").unwrap() + 40.
-            })
+            find_text(t, prompt).is_some_and(|n| n["id"].as_str().unwrap().starts_with("user:"))
         })?;
         let id = find_text(&t, prompt).unwrap()["id"].as_str().unwrap();
-        let mut previous = None;
-        let mut settled = 0;
-        let t = w.wait(|t| {
-            let current = y(t, id).ok();
-            settled = if current.is_some() && previous == current {
-                settled + 1
-            } else {
-                0
-            };
-            previous = current;
-            settled >= 4
-        })?;
-        ensure!(
-            find_text(&t, "短回复").is_none(),
-            "prompt did not settle before reply"
-        );
-        let origin = y(&t, id)?;
-        let top = y(&t, "timeline")?;
-        ensure!(
-            origin >= top - 2. && origin < top + 65.,
-            "prompt {origin}, top {top}"
-        );
         w.shot("submitted")?;
         std::fs::write(root.join("prompt-sampled"), b"ready")?;
-        w.wait(|t| t["status"] == "working" && find_text(t, "短回复").is_some())?;
-        pause(450);
-        stable(origin, y(&w.call("tree", &[])?, id)?)?;
+        let t = w.wait(|t| t["status"] == "idle" && find_text(t, "短回复").is_some())?;
+        stable(0., w.call("reading", &[])?["gap"].as_f64().unwrap())?;
+        let origin = y(&t, id)?;
+        let viewport = node(&t, "timeline").unwrap();
+        ensure!(origin > y(&t, "timeline")? + viewport["height"].as_f64().unwrap() * 0.5);
         w.shot("short")?;
-        w.wait(|t| t["status"] == "idle")?;
-        pause(350);
-        stable(origin, y(&w.call("tree", &[])?, id)?)?;
-        for _ in 0..3 {
-            w.call("scroll", &["timeline", "36"])?;
+        for distance in [1, 8, 36] {
+            w.call("scroll", &["timeline", &distance.to_string()])?;
             pause(180);
             let moved = y(&w.call("tree", &[])?, id)?;
-            stable(36., w.call("reading", &[])?["gap"].as_f64().unwrap())?;
-            w.call("scroll", &["timeline", "-36"])?;
+            ensure!(
+                (w.call("reading", &[])?["gap"].as_f64().unwrap() - f64::from(distance)).abs()
+                    <= 0.5
+            );
+            w.call("scroll", &["timeline", &(-distance).to_string()])?;
             pause(180);
             stable(origin, y(&w.call("tree", &[])?, id)?)?;
-            stable(origin + 36., moved)?;
+            stable(origin + f64::from(distance), moved)?;
         }
         submit(w, "生成长回复")?;
         w.wait(|t| find_text(t, "最后一段").is_some())?;
@@ -176,6 +242,9 @@ fn seed(root: &Path) -> Result<()> {
         for r in &mut plans { r["turn"]=json!({"id":"p","status":"completed","durationMs":12000}); }
         for r in &mut plans[2..4] { r["name"]=json!("subagent");r["status"]=json!("completed"); }
         let mut proposal=history(40);
+        for i in [2, 36] {
+            proposal[i-1]=row(i,"plan",format!("# 历史计划 {i}\n\n- 检查原文"));
+        }
         proposal.extend([row(41,"user","请给出修复计划"),row(42,"assistant","先检查滚动逻辑。"),row(43,"tool","检查记录"),row(44,"plan","# 修复计划\n\n- 校验滚动方向\n- 检查底部位置")]);
         for r in &mut proposal[40..] { r["turn"]=json!({"id":"proposal","status":"completed","durationMs":89000}); }
         proposal[41]["turn"]["phase"]=json!("commentary");
@@ -249,6 +318,102 @@ fn open(w: &mut Window, name: &str, last: usize) -> Result<()> {
     w.wait(|t| node(t, &format!("assistant:row-{last}")).is_some())?;
     pause(350);
     Ok(())
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn search_inside_long_block() -> Result<()> {
+    search_block(
+        "search-long",
+        format!(
+            "{}唯一定位词{}",
+            "日志内容".repeat(420),
+            "后续输出".repeat(350)
+        ),
+    )
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn search_inside_code() -> Result<()> {
+    search_block(
+        "search-code",
+        format!(
+            "```rust\n{}// 唯一定位词\n{}```",
+            "let a = 1;\n".repeat(80),
+            "let b = 2;\n".repeat(40)
+        ),
+    )
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn search_inside_table() -> Result<()> {
+    search_block(
+        "search-table",
+        format!(
+            "|项目|结果|\n|---|---|\n{}|目标|唯一定位词|\n{}",
+            "|前置|通过|\n".repeat(80),
+            "|后续|等待|\n".repeat(40)
+        ),
+    )
+}
+fn search_block(name: &str, text: String) -> Result<()> {
+    run(|w, root| {
+        inject(root, "paged", row(301, "assistant", text))?;
+        open(w, "paged", 301)?;
+        w.call("key", &["ctrl-f"])?;
+        w.call("type", &["find-input", "唯一定位词"])?;
+        w.wait(|t| node(t, "find-status").is_some_and(|n| n["text"] == "1 / 1"))?;
+        w.shot(name)?;
+        ensure!(
+            w.call("highlight-pixels", &[])?["count"].as_u64().unwrap() > 100,
+            "highlight outside viewport"
+        );
+        w.call("scroll", &["timeline", "540"])?;
+        ensure!(
+            w.call("highlight-pixels", &[])?["count"] == 0,
+            "search reclaimed scroll"
+        );
+        if name == "search-code" {
+            for _ in 0..8 {
+                w.call("scroll", &["timeline", "-720"])?;
+                if node(&w.call("tree", &[])?, "cm:row-301:0").is_some() {
+                    break;
+                }
+            }
+            w.click("cm:row-301:0")?;
+            let t = w.call("tree", &[])?;
+            ensure!(
+                node(&t, "cm:row-301:0").is_some_and(|n| n["selected"] == false),
+                "manual collapse ignored"
+            );
+        }
+        w.call("key", &["escape"])?;
+        w.wait(|t| node(t, "find-status").is_none())?;
+        ensure!(w.call("reading", &[])?["follow"] == true);
+        Ok(())
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn search_restores_reader_during_live_updates() -> Result<()> {
+    run(|w, root| {
+        open(w, "paged", 300)?;
+        w.call("scroll", &["timeline", "613"])?;
+        let origin = top(w)?;
+        w.call("key", &["ctrl-f"])?;
+        w.call("type", &["find-input", "历史消息 19"])?;
+        w.wait(|t| node(t, "assistant:row-19").is_some())?;
+        inject(root, "paged", row(301, "assistant", "搜索期间的回复"))?;
+        w.call("key", &["escape"])?;
+        same(w, origin)?;
+        let state = w.call("reading", &[])?;
+        ensure!(
+            state["follow"] == false && state["last"] == "row-301",
+            "restored: {state}"
+        );
+        w.click("timeline-bottom")?;
+        w.wait(|t| node(t, "assistant:row-301").is_some())?;
+        Ok(())
+    })
 }
 #[test]
 #[ignore = "hidden GPUI"]
@@ -578,6 +743,13 @@ fn paginated_steer_layout() -> Result<()> {
             assert_eq!(ids("user:").len(), 2);
             assert_eq!(ids("image:").len(), 1);
             ensure!(y(&t, ids("image:")[0])? < y(&t, "user:p2")?);
+            let image = node(&t, ids("image:")[0]).unwrap();
+            let prompt = node(&t, "column:user:p2").unwrap();
+            ensure!(prompt["width"].as_f64().unwrap() <= 801.);
+            ensure!(
+                image["x"].as_f64().unwrap() - prompt["x"].as_f64().unwrap() <= 60.,
+                "attachment separated from its prompt"
+            );
             ensure!(find_text(&t, "<image").is_none() && find_text(&t, "附件不可用").is_none());
             pause(350);
             w.shot(&format!("steer-{width}"))?;
@@ -699,10 +871,48 @@ fn run(test: impl FnOnce(&mut Window, &Path) -> Result<()>) -> Result<()> {
 }
 #[test]
 #[ignore = "hidden GPUI"]
+fn paged_plan_copy() -> Result<()> {
+    run(|w, _| {
+        w.click("session:local:local:codex:proposal")?;
+        w.wait(|t| node(t, "plan:row-44").is_some())?;
+        for i in [36, 2] {
+            let key = format!("copy-plan:row-{i}");
+            for _ in 0..60 {
+                let tree = w.call("tree", &[])?;
+                if node(&tree, &key).is_some() {
+                    break;
+                }
+                w.call("scroll", &["timeline", "280"])?;
+            }
+            w.click(&key)?;
+            ensure!(
+                w.call("clipboard", &[])?["text"] == format!("# 历史计划 {i}\n\n- 检查原文"),
+                "wrong plan copied at {i}"
+            );
+        }
+        Ok(())
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
 fn plan_and_helpers() -> Result<()> {
     run(|w, _| {
         open(w, "plans", 5)?;
-        w.wait(|t| node(t, "toggle:row-1").is_some() && node(t, "toggle:row-2").is_none())?;
+        w.wait(|t| node(t, "toggle:row-1").is_some() && find_text(t, "回放历史").is_some())?;
+        w.click("copy-plan:row-2")?;
+        w.click("composer")?;
+        w.call("key", &["ctrl-v"])?;
+        let pasted = w.call("tree", &[])?;
+        ensure!(
+            node(&pasted, "composer")
+                .is_some_and(|n| n["text"] == "# 实施步骤\n\n- 检查分页\n- 回放历史"),
+            "plan paste lost Markdown"
+        );
+        w.call("key", &["ctrl-a"])?;
+        w.call("key", &["ctrl-x"])?;
+        ensure!(node(&w.call("tree", &[])?, "composer").is_some_and(|n| n["text"] == ""));
+        w.click("toggle:row-2")?;
+        w.wait(|t| find_text(t, "回放历史").is_none())?;
         w.click("process:turn:p")?;
         w.wait(|t| find_text(t, "已完成 2 个子任务").is_some())?;
         w.click("toggle:row-2")?;
@@ -714,11 +924,25 @@ fn plan_and_helpers() -> Result<()> {
         })?;
         pause(300);
         w.shot("plan-helpers")?;
-        open(w, "proposal", 44)?;
+        w.call("key", &["ctrl-shift-c"])?;
+        w.click("composer")?;
+        w.call("key", &["ctrl-v"])?;
+        ensure!(
+            node(&w.call("tree", &[])?, "composer")
+                .is_some_and(|n| n["text"] == "历史已恢复，阅读位置保持不变。")
+        );
+        w.click("session:local:local:codex:proposal")?;
         w.wait(|t| {
             node(t, "process:turn:proposal").is_some() && find_text(t, "检查底部位置").is_some()
         })?;
         w.shot("final-proposal")?;
+        w.call("key", &["ctrl-shift-c"])?;
+        w.click("composer")?;
+        w.call("key", &["ctrl-v"])?;
+        ensure!(
+            node(&w.call("tree", &[])?, "composer")
+                .is_some_and(|n| n["text"] == "# 修复计划\n\n- 校验滚动方向\n- 检查底部位置")
+        );
         Ok(())
     })
 }
@@ -928,14 +1152,55 @@ fn blocked_editor(native: &str) -> Result<()> {
         "editor disappeared"
     );
     w.call("hover", &["writer-mask"])?;
+    w.click("writer-checking")?;
+    ensure!(
+        node(&w.call("tree", &[])?, "composer")
+            .is_some_and(|n| n["text"] == "abc" && n["focused"] == true)
+    );
     w.call("key", &["Enter"])?;
     w.call("key", &["Backspace"])?;
     w.wait(|t| node(t, "composer").is_some_and(|n| n["text"] == "ac"))?;
     w.shot(&format!("{native}-editor"))?;
+    if native == "occupied" {
+        w.call("drag", &["writer-mask:start", "writer-mask:end"])?;
+        let selection = w.call("label-selection", &[])?;
+        ensure!(
+            selection["text"] == node(&t, "writer-mask").unwrap()["text"],
+            "diagnostic selection: {selection}"
+        );
+        ensure!(
+            w.call("copy-selection", &[])?["text"] == selection["text"],
+            "diagnostic copy mismatch"
+        );
+        w.shot("selected-diagnostic")?;
+        w.click("composer")?;
+        w.call("key", &["ctrl-a"])?;
+        ensure!(
+            w.call("copy-selection", &[])?["text"] == "ac",
+            "stale diagnostic selection"
+        );
+        ensure!(node(&w.call("tree", &[])?, "composer").is_some_and(|n| n["text"] == "ac"));
+    }
     w.click("new-session")?;
     w.click(id)?;
     w.wait(|t| node(t, "composer").is_some_and(|n| n["text"] == "ac"))?;
     Ok(())
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn first_fling_across_history() -> Result<()> {
+    run(|w, _| {
+        w.click("session:local:local:codex:paged")?;
+        w.wait(|t| node(t, "assistant:row-300").is_some())?;
+        w.call("scroll", &["timeline", "1200"])?;
+        let first = w.call("reading", &[])?["gap"].as_f64().unwrap();
+        ensure!(first > 0. && first <= 1202.);
+        w.call("scroll", &["timeline", "-300"])?;
+        ensure!(w.call("reading", &[])?["gap"].as_f64().unwrap() < first);
+        w.call("scroll", &["timeline", "-1200"])?;
+        stable(0., w.call("reading", &[])?["gap"].as_f64().unwrap())?;
+        Ok(())
+    })
 }
 #[test]
 #[ignore = "hidden GPUI"]
@@ -967,16 +1232,24 @@ fn reverse_wheel_keeps_reading_position() -> Result<()> {
 #[test]
 #[ignore = "hidden GPUI"]
 fn first_wheel_after_folded_page() -> Result<()> {
+    folded_page_wheel(&[36], 36.)
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn reverse_wheel_during_pagination() -> Result<()> {
+    folded_page_wheel(&[800, -400], 400.)
+}
+fn folded_page_wheel(deltas: &[i32], expected: f64) -> Result<()> {
     run(|w, root| {
         let mut tail = vec![row(301, "user", "最后的问题")];
-        for i in 302..510 {
+        for i in 302..2550 {
             let mut tool = row(i, "tool", "检查文件");
             tool["name"] = json!("commandExecution");
             tool["callId"] = json!(format!("cmd-{i}"));
             tool["status"] = json!("completed");
             tail.push(tool);
         }
-        tail.push(row(510, "assistant", "已完成"));
+        tail.push(row(2550, "assistant", "已完成"));
         for entry in &mut tail {
             entry["turn"] = json!({"id":"last","status":"completed"});
         }
@@ -984,24 +1257,125 @@ fn first_wheel_after_folded_page() -> Result<()> {
             .enable_all()
             .build()?
             .block_on(async { Store::open(root)?.upsert("local:codex:paged", tail).await })?;
+        let gate = root.join("hold-history");
+        std::fs::write(&gate, [])?;
         w.click("session:local:local:codex:paged")?;
-        w.wait(|t| node(t, "assistant:row-510").is_some())?;
-        w.call("scroll", &["timeline", "36"])?;
+        w.wait(|t| node(t, "assistant:row-2550").is_some())?;
+        for delta in deltas {
+            w.call("scroll", &["timeline", &delta.to_string()])?;
+        }
+        let before = w.call("reading", &[])?;
+        ensure!(before["first"] == "row-503", "before: {before}");
+        std::fs::remove_file(gate)?;
         w.wait(|t| node(t, "user:row-301").is_some())?;
         pause(250);
         let state = w.call("reading", &[])?;
         ensure!(
-            (state["gap"].as_f64().unwrap() - 36.).abs() <= 2.,
+            (state["gap"].as_f64().unwrap() - expected).abs() <= 2.,
             "first wheel lost: {state}"
         );
         w.click("new-session")?;
-        open(w, "paged", 510)?;
+        open(w, "paged", 2550)?;
         w.wait(|t| node(t, "user:row-301").is_some())?;
         let state = w.call("reading", &[])?;
         ensure!(
             state["gap"].as_f64().unwrap().abs() <= 2.,
             "reopen: {state}"
         );
+        Ok(())
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn failed_pagination_keeps_live_updates() -> Result<()> {
+    run(|w, root| {
+        let gate = root.join("fail-history");
+        std::fs::write(&gate, [])?;
+        open(w, "paged", 300)?;
+        for _ in 0..12 {
+            w.call("scroll", &["timeline", "1200"])?;
+            if root.join("history-failed").exists() {
+                break;
+            }
+        }
+        w.wait(|t| node(t, "timeline-stale").is_some())?;
+        inject(root, "paged", row(301, "assistant", "分页异常期间的回复"))?;
+        w.wait(|t| t["timelineRows"] == 101)?;
+        ensure!(
+            !root.join("history-repeated").exists(),
+            "automatic paging retry"
+        );
+        let state = w.call("reading", &[])?;
+        ensure!(
+            state["first"] == "row-201" && state["last"] == "row-301",
+            "cached rows: {state}"
+        );
+        w.shot("failed-pagination")?;
+        std::fs::remove_file(gate)?;
+        w.click("timeline-retry")?;
+        w.wait(|t| {
+            t["timelineRows"].as_u64().unwrap_or_default() >= 201
+                && node(t, "timeline-stale").is_none()
+        })?;
+        Ok(())
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn switch_during_pagination() -> Result<()> {
+    run(|w, root| {
+        let gate = root.join("hold-history");
+        std::fs::write(&gate, [])?;
+        open(w, "paged", 300)?;
+        for _ in 0..12 {
+            w.call("scroll", &["timeline", "1200"])?;
+            if root.join("history-started").exists() {
+                break;
+            }
+        }
+        w.wait(|_| root.join("history-started").exists())?;
+        let start = Instant::now();
+        w.click("session:local:local:codex:reading")?;
+        w.wait(|t| node(t, "assistant:row-4").is_some())?;
+        let elapsed = start.elapsed();
+        std::fs::remove_file(gate)?;
+        ensure!(
+            elapsed < Duration::from_secs(2),
+            "switch blocked: {elapsed:?}"
+        );
+        let state = w.call("reading", &[])?;
+        ensure!(
+            state["active"] == "local:codex:reading"
+                && state["first"] == "row-1"
+                && state["gap"].as_f64().unwrap().abs() <= 2.,
+            "switch: {state}"
+        );
+        open(w, "paged", 300)?;
+        ensure!(w.call("reading", &[])?["gap"].as_f64().unwrap().abs() <= 2.);
+        Ok(())
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn wheel_across_viewport() -> Result<()> {
+    run(|w, _| {
+        open(w, "paged", 300)?;
+        let mut previous = 0.;
+        for delta in [480, 320, -320, -480, 800, -800] {
+            w.call("scroll", &["timeline", &delta.to_string()])?;
+            let state = w.call("reading", &[])?;
+            let gap = state["gap"].as_f64().unwrap();
+            let moved = gap - previous;
+            ensure!(
+                moved * f64::from(delta) > 0. && moved.abs() <= f64::from(delta).abs() + 2.,
+                "wheel {delta} from {previous}: {state}"
+            );
+            if delta <= -480 {
+                stable(0., gap)?;
+                ensure!(state["follow"] == true);
+            }
+            previous = gap;
+        }
         Ok(())
     })
 }
@@ -1094,6 +1468,59 @@ fn history_and_follow() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("completion lost tail"))?;
         stable(positions[14], tail["y"].as_f64().unwrap())?;
         w.shot("bottom")
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn search_restores_folds() -> Result<()> {
+    run(|w, _| {
+        open(w, "fold", 39)?;
+        for _ in 0..10 {
+            if node(&w.call("tree", &[])?, "user:row-1").is_some() {
+                break;
+            }
+            w.call("scroll", &["timeline", "1200"])?;
+        }
+        let origin = y(&w.call("tree", &[])?, "user:row-1")?;
+        for manual in [false, true] {
+            if manual {
+                w.call("restore-size", &["1050", "690"])?;
+                w.wait(|t| {
+                    (t["width"].as_f64().unwrap() * 1.5 - 1050.).abs() < 1.
+                        && (t["height"].as_f64().unwrap() * 1.5 - 690.).abs() < 1.
+                })?;
+                w.click("process:turn:row-1")?;
+            }
+            w.call("key", &["ctrl-f"])?;
+            w.call("type", &["find-input", "已读取文件"])?;
+            w.wait(|t| {
+                node(t, "result:row-3")
+                    .is_some_and(|n| n["text"] == "已读取文件" && n["clipped"] != true)
+            })?;
+            w.shot(if manual {
+                "search-tool-narrow"
+            } else {
+                "search-tool-output"
+            })?;
+            let t = w.call("tree", &[])?;
+            let status = node(&t, "find-status").unwrap();
+            ensure!(
+                y(&t, "copy-tool:row-3")?
+                    >= y(&t, "find-status")? + status["height"].as_f64().unwrap(),
+                "search overlaps tool copy"
+            );
+            w.click("copy-tool:row-3")?;
+            ensure!(w.call("clipboard", &[])?["text"] == "已读取文件");
+            w.call("key", &["escape"])?;
+            let t =
+                w.wait(|t| node(t, "find-input").is_none() && node(t, "user:row-1").is_some())?;
+            stable(origin, y(&t, "user:row-1")?)?;
+            ensure!(
+                node(&t, "tools:row-2").is_some() == manual,
+                "manual fold: {manual}"
+            );
+        }
+        Ok(())
     })
 }
 #[test]

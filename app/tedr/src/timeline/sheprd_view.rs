@@ -1,13 +1,9 @@
 // Adapted from sheprd-gpui chat/view.rs, view/entries.rs and view/entries/questions.rs.
+use super::Paging;
 use crate::Desk;
 use crate::rich::Job;
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{
-    bubble::{Bubble, BubbleContent, BubbleVariant},
-    message::{Message, MessageAlignment, MessageContent, MessageFooter},
-};
 
 impl Desk {
     pub(crate) fn rich_jobs(&mut self) -> Option<Vec<Job>> {
@@ -74,9 +70,6 @@ impl Desk {
                 })
             {
                 chat.data.feed.list.remeasure_items(i..i + 1);
-                if !chat.reading.active() && !chat.pictures.opened() {
-                    chat.data.feed.settle_history();
-                }
             }
         }
     }
@@ -104,7 +97,7 @@ impl Desk {
         let c = self.chat.as_mut()?;
         c.load_picture(cx);
         if c.active
-            && !c.loading_history
+            && c.paging == Paging::Idle
             && c.live.is_none()
             && c.data.has_more
             && c.data.feed.list.logical_scroll_top().item_ix < 12
@@ -113,57 +106,96 @@ impl Desk {
                 || (c.data.feed.list.viewport_bounds().size.height > px(0.)
                     && c.data.feed.list.max_offset_for_scrollbar().y <= px(0.)))
         {
-            c.loading_history = super::Timeline::history(c.subscription);
+            c.request_older();
+        }
+        // A fully folded page has no scroll range. Leave the original events
+        // to GPUI once the next page has actually been laid out.
+        if c.page_input.is_some() && c.paging != Paging::Loading {
+            let id = c.local_id;
+            let desk = cx.entity();
+            window.defer(cx, move |window, cx| {
+                let input = desk.update(cx, |desk, _| {
+                    let chat = desk.chat.as_mut().filter(|chat| chat.local_id == id)?;
+                    let list = &chat.data.feed.list;
+                    if !chat.active
+                        || chat.live.is_some()
+                        || chat.paging == Paging::Failed
+                        || chat.pictures.opened()
+                        || chat.reading.active()
+                        || !chat.data.feed.following()
+                        || chat.page_input.as_ref().is_some_and(|e| {
+                            e.position != window.mouse_position()
+                                || !list.viewport_bounds().contains(&e.position)
+                        })
+                    {
+                        chat.page_input = None;
+                    } else if list.max_offset_for_scrollbar().y > px(0.) {
+                        return chat.page_input.take();
+                    } else if !chat.data.has_more {
+                        chat.page_input = None;
+                    }
+                    None
+                });
+                if let Some(event) = input {
+                    window.dispatch_event(event.to_platform_input(), cx);
+                }
+            });
         }
         let chat = self.chat.as_ref()?;
-        let banner = chat.data.stale.map(|reason| {
-            use tedr_protocol::timeline::HistoryIssue::*;
-            let text: SharedString = match reason {
-                AuthRequired => "Agent 需要登录，请完成身份验证",
-                NoAgentSession => "无法确认 Agent 会话 ID，未读取其他会话的记录",
-                RecordNotFound => "未找到原始聊天记录",
-                MachineChanged | AssociationChanged => "会话关联已变化",
-                UnknownSession => "当前会话不可用",
-                Offline => "机器离线",
-                RecordReplaced => "记录文件已更换",
-                HistoryRefreshFailed => "历史记录读取失败",
-                HistoryUnmatched => "部分历史无法确认归属",
-                ReplayLimit => "历史重放超过上限，部分历史未能同步",
-                _ => "暂时无法读取聊天记录",
-            }
-            .into();
-            let mut banner = div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_4()
-                .py_1()
-                .text_color(rgb(self.p.warning))
-                .child(
-                    self.tagged(
-                        div().child(crate::diagnostic("history-issue", text.clone())),
-                        "timeline-stale".into(),
-                        "status",
-                        text,
+        let page_failed = chat.paging == Paging::Failed && chat.live.is_none();
+        let banner = page_failed
+            .then_some(tedr_protocol::timeline::HistoryIssue::HistoryRefreshFailed)
+            .or(chat.data.stale)
+            .map(|reason| {
+                use tedr_protocol::timeline::HistoryIssue::*;
+                let text: SharedString = match reason {
+                    AuthRequired => "Agent 需要登录，请完成身份验证",
+                    NoAgentSession => "无法确认 Agent 会话 ID，未读取其他会话的记录",
+                    RecordNotFound => "未找到原始聊天记录",
+                    MachineChanged | AssociationChanged => "会话关联已变化",
+                    UnknownSession => "当前会话不可用",
+                    Offline => "机器离线",
+                    RecordReplaced => "记录文件已更换",
+                    HistoryRefreshFailed if page_failed => "无法加载更早的消息",
+                    HistoryRefreshFailed => "历史记录读取失败",
+                    HistoryUnmatched => "部分历史无法确认归属",
+                    ReplayLimit => "历史重放超过上限，部分历史未能同步",
+                    _ => "暂时无法读取聊天记录",
+                }
+                .into();
+                let mut banner = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_1()
+                    .text_color(rgb(self.p.warning))
+                    .child(
+                        self.tagged(
+                            div().child(crate::diagnostic("history-issue", text.clone())),
+                            "timeline-stale".into(),
+                            "status",
+                            text,
+                            false,
+                        )
+                        .min_w_0(),
+                    );
+                if chat.active && (page_failed || reason == RecordNotFound) {
+                    let retry = Button::new("timeline-retry")
+                        .compact()
+                        .label("重试")
+                        .on_click(cx.listener(|desk, _, _, cx| desk.retry_chat(cx)));
+                    banner = banner.child(self.tagged(
+                        retry,
+                        "timeline-retry".into(),
+                        "button",
+                        "重试".into(),
                         false,
-                    )
-                    .min_w_0(),
-                );
-            if chat.active && reason == RecordNotFound {
-                let retry = Button::new("timeline-retry")
-                    .compact()
-                    .label("重试")
-                    .on_click(cx.listener(|desk, _, _, cx| desk.retry_chat(cx)));
-                banner = banner.child(self.tagged(
-                    retry,
-                    "timeline-retry".into(),
-                    "button",
-                    "重试".into(),
-                    false,
-                ));
-            }
-            banner
-        });
+                    ));
+                }
+                banner
+            });
+        let find_bar = self.find_bar(cx);
         let chat = self.chat.as_mut()?;
         if chat.reading.tick_text_drag(&chat.data.feed.list) {
             window.request_animation_frame();
@@ -174,6 +206,35 @@ impl Desk {
             .size_full()
             .relative()
             .track_focus(&chat.focus)
+            .on_scroll(cx.listener(|desk, event: &ScrollEvent, _, _| {
+                let Some(chat) = desk.chat.as_mut() else {
+                    return;
+                };
+                let list = &chat.data.feed.list;
+                if chat.paging == Paging::Loading
+                    && chat.live.is_none()
+                    && list.viewport_bounds().contains(&event.position)
+                    && list.max_offset_for_scrollbar().y <= px(0.)
+                {
+                    let mut input = event.clone();
+                    if let Some(old) = chat.page_input.take()
+                        && old.position == input.position
+                        && old.source == input.source
+                        && old.modifiers == input.modifiers
+                    {
+                        input.delta = match (old.delta, input.delta) {
+                            (ScrollDelta::Pixels(a), ScrollDelta::Pixels(b)) => {
+                                ScrollDelta::Pixels(a + b)
+                            }
+                            (ScrollDelta::Lines(a), ScrollDelta::Lines(b)) => {
+                                ScrollDelta::Lines(a + b)
+                            }
+                            (_, latest) => latest,
+                        };
+                    }
+                    chat.page_input = Some(input);
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_text))
             .on_mouse_move(cx.listener(Self::drag_text))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release_text))
@@ -182,7 +243,7 @@ impl Desk {
             .flex()
             .flex_col()
             .overflow_hidden();
-        body = body.children(banner);
+        body = body.children(find_bar).children(banner);
         if data.rows.is_empty() {
             return Some(
                 body.items_center()
@@ -200,34 +261,23 @@ impl Desk {
             );
         }
         let feed = &mut data.feed;
-        let more = data.has_more && chat.live.is_none();
-        let watch = feed.follow(
-            &data.rows,
-            chat.reading.active() || chat.pictures.opened(),
-            more,
-        );
-        if more {
-            body = body.on_scroll(cx.listener(|desk, event, _, cx| {
-                if let Some(chat) = &desk.chat
-                    && chat.data.feed.list.max_offset_for_scrollbar().y <= px(0.)
-                {
-                    chat.data.feed.defer_wheel(event);
-                    cx.notify();
-                }
-            }));
+        let held =
+            chat.reading.active() || chat.pictures.opened() || feed.list.is_scrollbar_dragging();
+        if !held && feed.glide.tick(&feed.list, std::time::Instant::now(), true) {
+            window.request_animation_frame();
         }
+        let watch = feed.glide.watch(&feed.list, held);
+        let locate = feed.match_overlay(&chat.reading);
         let entries = list(
             feed.list.clone(),
-            cx.processor(|desk, index: usize, window, cx| desk.chat_row(index, window, cx)),
+            cx.processor(|desk, index: usize, _, cx| desk.chat_row(index, cx)),
         )
-        .pb(feed.runway())
         .flex_1()
         .min_h_0();
-        body = body
-            .child(entries)
-            .child(watch)
-            .vertical_scrollbar(&feed.list);
-        if feed.away() || chat.live.is_some() {
+        body = body.child(entries).child(watch).child(locate);
+        body = feed.thumb.area(&feed.list, &feed.glide, body, self.p.muted);
+        let shown = feed.glide.away_shown(std::time::Instant::now());
+        if let Some(shown) = shown.or_else(|| chat.live.is_some().then_some(1.)) {
             let label = if feed.waiting() {
                 "新消息"
             } else {
@@ -235,7 +285,12 @@ impl Desk {
             };
             let jump = Button::new("timeline-bottom")
                 .compact()
-                .label(label)
+                .rounded_full()
+                .h(px(28.))
+                .min_w(px(28.))
+                .icon(gpui_component::Icon::new(gpui_kit_assets::IconName::ArrowDown).size(px(15.)))
+                .when(feed.waiting(), |button| button.label(label))
+                .tooltip(label)
                 .on_click(cx.listener(|desk, _, _, cx| {
                     if let Some(chat) = &mut desk.chat {
                         chat.resume_live();
@@ -253,8 +308,12 @@ impl Desk {
                     false,
                 )
                 .absolute()
-                .bottom_3()
-                .right_4(),
+                .flex()
+                .justify_center()
+                .left_0()
+                .right_0()
+                .opacity(shown)
+                .bottom(px(12. - (1. - shown) * 6.)),
             );
         }
         Some(
@@ -262,7 +321,7 @@ impl Desk {
                 .children(self.picture_overlay(cx)),
         )
     }
-    fn chat_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn chat_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(chat) = self.chat.as_ref() else {
             return div().into_any_element();
         };
@@ -294,7 +353,6 @@ impl Desk {
         } else {
             format!("block:{id}")
         };
-        let width = self.body_width(window);
         let font = f32::from(self.state.font);
         let mut body = div()
             .flex()
@@ -307,7 +365,20 @@ impl Desk {
         if k == "error" && disclosure && row.first {
             body = body.child(crate::diagnostic(("failure", id), row.title.clone()));
         }
-        if matches!(k, "process" | "tools") || (disclosure && row.first) {
+        if k == "plan" {
+            body = body
+                .border_1()
+                .border_color(rgb(p.border))
+                .rounded(px(8.))
+                .px(px(16.))
+                .py(px(10.))
+                .child(self.plan_header(row, cx));
+            if row.expanded {
+                body = body.gap_3().pb(px(16.));
+            } else {
+                visible = row.title.clone();
+            }
+        } else if matches!(k, "process" | "tools") || (disclosure && row.first) {
             body = body.child(self.disclosure(row, cx));
             if !row.expanded || matches!(k, "process" | "tools") {
                 visible = row.title.clone();
@@ -491,7 +562,7 @@ impl Desk {
                                 format!("{}:{}:{number}", row.id, id & 0xfffff)
                             };
                             number += 1;
-                            self.code_card(key, lang, source, lines, cx)
+                            self.code_card(key, lang, chat.highlight(&row.id), source, lines, cx)
                         });
                         body = body.child(if k == "user" {
                             cards.gap(px(2.))
@@ -511,77 +582,24 @@ impl Desk {
                 }
             }
         }
-        let mut lane = div()
-            .id(("chat-entry", id))
-            .relative()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .w(px(width))
-            .max_w_full();
+        let mut lane = div().flex().flex_col().min_w_0().w_full().child(body);
         if k == "user" {
-            let bubble = Bubble::new()
-                .alignment(MessageAlignment::End)
-                .with_variant(BubbleVariant::Muted)
-                .content(
-                    BubbleContent::new()
-                        .max_w(px(width * 0.702))
-                        .bg(rgb(tedr_theme::BUBBLE))
-                        .child(body),
-                );
-            let message = Message::new()
-                .alignment(MessageAlignment::End)
-                .gap_0()
-                .content(MessageContent::new().bubble(bubble))
-                .footer(
-                    MessageFooter::new().content_inset(false).child(
-                        self.user_actions(row, cx)
-                            .opacity(0.)
-                            .group_hover("user-bubble", |v| v.opacity(1.)),
-                    ),
-                );
-            let previous = index.checked_sub(1).and_then(|i| chat.data.rows.get(i));
-            let spacing = match previous {
-                Some(prev) if prev.kind.as_ref() == "user" => 7.,
-                Some(prev) if matches!(prev.kind.as_ref(), "image" | "attachment") => 7.,
-                Some(prev) if prev.answer.is_some() => 0., // The answer footer supplies the gap.
-                _ => 24.,
-            };
-            lane = lane.group("user-bubble").pt(px(spacing)).child(message);
-        } else if k == "assistant" {
-            let mut message = Message::new()
-                .gap_1()
-                .content(MessageContent::new().w_full().child(body.w_full()));
-            if row.answer.is_some() {
-                lane = lane.group("answer-row");
-                let show = chat.display.menu.as_ref() == Some(&row.id);
-                let bar = self.answer_actions(row, cx).when(!show, |v| {
-                    v.opacity(0.).group_hover("answer-row", |v| v.opacity(1.))
-                });
-                message = message.footer(MessageFooter::new().content_inset(false).child(
-                    gpui_component::toolbar::Toolbar::new(("answer-actions", id)).content(bar),
-                ));
-            }
+            lane = lane.child(
+                self.user_actions(row, cx)
+                    .opacity(0.)
+                    .group_hover("chat-entry", |v| v.opacity(1.)),
+            );
+        }
+        if row.answer.is_some() && k == "assistant" {
+            let show = chat.display.menu.as_ref() == Some(&row.id);
+            let bar = self.answer_actions(row, cx).when(!show, |v| {
+                v.opacity(0.).group_hover("chat-entry", |v| v.opacity(1.))
+            });
             lane = lane
-                .pt(px(if row.first { 14. } else { 10. }))
-                .child(message);
-        } else {
-            let above = if row.nested {
-                2.
-            } else if !row.first {
-                0.
-            } else if k == "process" {
-                12.
-            } else {
-                16.
-            };
-            lane = lane
-                .pt(px(above))
-                .when(row.nested && k != "tools", |v| v.pl(px(18.)))
-                .child(body);
-            if row.divider {
-                lane = lane.pb(px(6.)).border_b_1().border_color(rgb(p.border));
-            }
+                .child(gpui_component::toolbar::Toolbar::new(("answer-actions", id)).content(bar));
+        }
+        if row.divider {
+            lane = lane.pb(px(6.)).border_b_1().border_color(rgb(p.border));
         }
         if k == "user"
             && index + 1 == chat.data.rows.len()
@@ -613,12 +631,77 @@ impl Desk {
                     ),
             );
         }
+        let prev = index.checked_sub(1).and_then(|i| chat.data.rows.get(i));
+        let user = chat.data.user_side(row);
+        let speaker = prev
+            .is_none_or(|r| r.divider || chat.data.user_side(r) != user)
+            .then(|| {
+                if user {
+                    (
+                        "你",
+                        gpui_component::Icon::default()
+                            .path("icons/user.svg")
+                            .size(px(13.))
+                            .into_any_element(),
+                    )
+                } else {
+                    let agent = self.provider().unwrap_or_default();
+                    (
+                        match agent {
+                            "cursor" => "Cursor",
+                            "pi" => "Pi",
+                            "codex" => "Codex",
+                            _ => "Agent",
+                        },
+                        gpui_component::Icon::default()
+                            .path(crate::agent_icon(agent))
+                            .size(px(13.))
+                            .into_any_element(),
+                    )
+                }
+            });
+        let lane = chat_list::timeline::Timeline {
+            previous: prev.is_some_and(|r| !r.divider),
+            next: !row.divider && index + 1 < chat.data.rows.len(),
+            line: p.border,
+            dot: if row.failed || k == "error" {
+                p.warning
+            } else if k == "result" {
+                p.online
+            } else {
+                p.muted
+            },
+            filled: row.failed || matches!(k, "error" | "result"),
+            surface: p.sidebar,
+            text: font,
+        }
+        .row(id, speaker, lane)
+        .group("chat-entry");
         let lane = div()
             .w_full()
             .flex()
             .justify_center()
             .when(chat.flashing(&row.id), |v| v.bg(rgba(0xffbf0030)))
             .child(lane);
+        #[cfg(feature = "automation")]
+        let lane = if let Some(layout) = self.layout.clone() {
+            let key = format!("column:{name}");
+            lane.on_children_prepainted(move |bounds, w, _| {
+                if let Some(b) = bounds.first() {
+                    layout.record(
+                        &key,
+                        "column",
+                        &SharedString::default(),
+                        false,
+                        false,
+                        *b,
+                        w,
+                    );
+                }
+            })
+        } else {
+            lane
+        };
         self.tagged(lane, name, "listitem", visible, row.expanded)
             .into_any_element()
     }
