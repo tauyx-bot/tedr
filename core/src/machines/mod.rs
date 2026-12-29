@@ -381,6 +381,9 @@ impl Fleet {
                 let mut row = original.clone();
                 let key = qualify(id, text(&row["id"]))?;
                 row["machineId"] = json!(id);
+                if let Some(parent) = row["relation"]["parent"].as_str() {
+                    row["relation"]["parent"] = json!(qualify(id, parent)?);
+                }
                 row["id"] = json!(key);
                 view.sessions.insert(key, Deserialize::deserialize(&row)?);
                 changed.push(row);

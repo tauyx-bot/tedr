@@ -1,8 +1,6 @@
 use super::*;
 impl Desk {
     pub(super) fn new(demo: bool, p: Palette, cx: &mut Context<Self>) -> Self {
-        cx.on_release(|desk, cx| desk.release_chat_images(cx))
-            .detach();
         let state = if demo {
             State::new(tedr_protocol::demo(), Link::Demo)
         } else {
@@ -22,7 +20,8 @@ impl Desk {
                                     }
                                     if let Update::Snapshot(next) = &update {
                                         for old in desk.state.data.sessions.iter().filter(|s| {
-                                            s.status == tedr_protocol::SessionStatus::Working
+                                            s.relation.is_none()
+                                                && s.status == tedr_protocol::SessionStatus::Working
                                         }) {
                                             if next.sessions.iter().any(|s| {
                                                 s.id == old.id
@@ -89,10 +88,22 @@ impl Desk {
             })
             .detach();
         }
-        let mut desk = Self {
+        let mut desk = Self::reader(state, p, cx);
+        desk.preferences = drafts::backend(demo, Drafts::preferences);
+        desk.store = store;
+        desk.settings.loaded = demo;
+        desk.sync(cx);
+        desk
+    }
+    pub(super) fn reader(state: State, p: Palette, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|desk, cx| desk.release_chat_images(cx))
+            .detach();
+        Self {
+            right: Default::default(),
+            host: None,
             settings: Default::default(),
             nav: Default::default(),
-            preferences: drafts::backend(demo, Drafts::preferences),
+            preferences: None,
             preference_error: false,
             rich: Default::default(),
             bookmarks: Default::default(),
@@ -100,16 +111,13 @@ impl Desk {
             controls: Default::default(),
             #[cfg(feature = "automation")]
             layout: None,
-            store,
+            store: None,
             restore: Restore::default(),
             state,
             p,
             drafts: HashMap::new(),
             input: None,
-        };
-        desk.settings.loaded = demo;
-        desk.sync(cx);
-        desk
+        }
     }
     fn poll_drafts(&mut self, cx: &mut Context<Self>) {
         for item in &mut self.state.deliveries {
@@ -229,6 +237,7 @@ impl Desk {
         self.controls.sync_machine(self.state.machine.as_deref());
         self.select_enabled_agent();
         self.sync_chat(cx);
+        self.sync_right(cx);
         let p = self.p;
         self.input = None;
         let key = self.composer_key();

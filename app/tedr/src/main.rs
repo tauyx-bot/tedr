@@ -23,6 +23,7 @@ mod drafts;
 #[cfg(all(windows, not(feature = "automation")))]
 mod placement;
 mod rich;
+mod right;
 mod settings;
 mod sidebar;
 mod state;
@@ -247,6 +248,8 @@ fn main() {
 }
 
 struct Desk {
+    right: right::Pane,
+    host: Option<WeakEntity<Desk>>,
     settings: settings::SettingsPage,
     nav: sidebar::Navigation,
     preferences: Option<Drafts>,

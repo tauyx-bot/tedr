@@ -43,7 +43,7 @@ Herdr Core `b7a5ad18`, Apache-2.0. Framing and process management: [license](cor
 
 Cursor provider logo: reproduced from `chat-in-herdr/mods/chat-in-herdr/icons/providers/cursor.svg` to identify Cursor. The mark belongs to its respective owner.
 
-Zeron search position restoration, compact tool summaries, question wizard, attachment labels and tests, adapted from zeronsh/zeron b0e62255.
+Zeron search position restoration, compact tool summaries, question wizard, attachment labels, right-pane tabs and tests, adapted from zeronsh/zeron b0e62255.
 
 MIT License
 

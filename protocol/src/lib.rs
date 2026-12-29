@@ -102,6 +102,8 @@ pub struct ApprovalChange {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation: Option<SessionRelation>,
     #[serde(default)]
     pub write_state: WriteState,
     #[serde(default)]
@@ -124,6 +126,13 @@ pub struct Session {
     pub status: SessionStatus,
     pub cwd: String,
     pub capabilities: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRelation {
+    pub parent: Option<String>,
+    pub side_chat: bool,
 }
 
 pub enum Update {

@@ -126,13 +126,12 @@ impl Core {
             core.state.write().unwrap().archived = serde_json::from_value(archived)?;
         }
         let root = home.clone();
-        let mut initial = Some(
-            tokio::task::spawn_blocking(move || history::codex_index(&root))
-                .await?
-                .unwrap_or_default(),
-        );
-        core.reconcile_archives(initial.as_deref().unwrap_or_default())
-            .await;
+        let initial = tokio::task::spawn_blocking(move || history::codex_index(&root))
+            .await?
+            .unwrap_or_default();
+        // Resolve cached children before the first desktop snapshot.
+        core.index(initial).await;
+        let mut initial = Some(Vec::new());
         let weak = Arc::downgrade(&core);
         tokio::spawn(async move {
             let mut seen = HashMap::new();

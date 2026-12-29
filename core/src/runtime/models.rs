@@ -178,7 +178,12 @@ impl Core {
                     let this=this.clone();
                     tokio::spawn(async move {
                     if let Ok(v)=pipe.call("thread/list",json!({"limit":100,"sortKey":"updated_at"})).await{
-                    this.index(items(&v["data"]).iter().filter(|t|t["id"].is_string()).map(|t|json!({"native":t["id"],"agent":"codex","cwd":t["cwd"],"title":t["name"].as_str().unwrap_or(text(&t["preview"])),"updatedAt":t["updatedAt"].as_u64().unwrap_or(0)*1000,"path":t["path"]})).collect()).await;
+                    this.index(items(&v["data"]).iter().filter(|t|t["id"].is_string()).map(|t|json!({
+                        "native":t["id"],"source":t["source"],"threadSource":t["threadSource"],
+                        "parentThreadId":t["parentThreadId"],"agent":"codex","cwd":t["cwd"],
+                        "title":t["name"].as_str().unwrap_or(text(&t["preview"])),
+                        "updatedAt":t["updatedAt"].as_u64().unwrap_or(0)*1000,"path":t["path"]
+                    })).collect()).await;
                     }
                     });
                 }

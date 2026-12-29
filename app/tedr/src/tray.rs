@@ -142,7 +142,12 @@ pub fn refresh(snapshot: &Snapshot, options: &tedr_protocol::drafts::DesktopOpti
     let sessions = &snapshot.sessions;
     TRAY.with_borrow_mut(|state| {
         if let Some(t) = state {
-            let count = |status| sessions.iter().filter(|s| s.status == status).count();
+            let count = |status| {
+                sessions
+                    .iter()
+                    .filter(|s| s.relation.is_none() && s.status == status)
+                    .count()
+            };
             let counts = [
                 count(SessionStatus::Blocked),
                 count(SessionStatus::Error),
@@ -155,7 +160,7 @@ pub fn refresh(snapshot: &Snapshot, options: &tedr_protocol::drafts::DesktopOpti
                 }
             }
             let background = unsafe { GetForegroundWindow() != t.hwnd };
-            for s in sessions {
+            for s in sessions.iter().filter(|s| s.relation.is_none()) {
                 let (token, enabled, title) = if let Some(a) = &s.approval {
                     (a.id.clone(), options.notify_approval, "有一项操作等待审批")
                 } else if let Some(q) = &s.questionnaire {

@@ -3,7 +3,7 @@ use crate::Desk;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{
-    Selectable as _,
+    Icon, Selectable as _,
     button::{Button, ButtonVariants},
 };
 use gpui_kit_assets::IconName;
@@ -320,6 +320,37 @@ impl Desk {
             }
             if r.failed {
                 head = head.child(div().text_color(rgb(p.warning)).child("失败"));
+            }
+        }
+        if r.kind.as_ref() == "tool"
+            && let Some(native) = self.chat.as_ref().and_then(|chat| chat.data.helper(r))
+            && let Some(current) = &self.state.current
+        {
+            let id = format!("{}:codex:{native}", current.machine_id);
+            let available = |desk: &Desk| {
+                desk.state.data.sessions.iter().any(|s| {
+                    s.machine_id == current.machine_id
+                        && s.id == id
+                        && s.relation.as_ref().and_then(|r| r.parent.as_ref()) == Some(&current.id)
+                })
+            };
+            if self
+                .host
+                .as_ref()
+                .and_then(|h| h.upgrade())
+                .map_or_else(|| available(self), |h| available(h.read(cx)))
+            {
+                head = head.child(
+                    Button::new(("open-child", r.key.0))
+                        .ghost()
+                        .compact()
+                        .icon(Icon::default().path("icons/arrow-up-right.svg"))
+                        .tooltip("查看子任务")
+                        .on_click(cx.listener(move |d, _, _, cx| {
+                            cx.stop_propagation();
+                            d.open_child(id.clone(), cx);
+                        })),
+                );
             }
         }
         if !summary {

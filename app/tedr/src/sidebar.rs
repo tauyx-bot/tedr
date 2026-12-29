@@ -580,6 +580,7 @@ impl Desk {
                 .text_color(rgb(self.p.muted)),
         );
         let b = b.on_click(cx.listener(move |this, _, w, cx| match id {
+            "right-toggle" => this.toggle_right(w, cx),
             "sidebar-toggle" => {
                 this.nav.collapsed = !this.nav.collapsed;
                 this.nav.menu = Menu::None;

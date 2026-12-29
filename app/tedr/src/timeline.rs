@@ -122,6 +122,32 @@ impl Chat {
 }
 
 impl Desk {
+    #[cfg(test)]
+    pub(crate) fn fixture_chat(&mut self, cx: &mut Context<Self>) -> ListState {
+        use tedr_protocol::timeline::{Batch, Entry};
+        let s = self.state.current.as_ref().unwrap();
+        let mut chat = Chat::new((s.machine_id.clone(), s.id.clone()), Phase::Active, cx);
+        chat.data.apply(Batch {
+            reset: true,
+            stale: false,
+            has_more: Some(false),
+            own_turn: None,
+            reason: None,
+            prepend: false,
+            entries: (0..60)
+                .map(|i| Entry {
+                    id: i.to_string(),
+                    text: format!("{} message {i}", s.id),
+                    kind: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                    ..Default::default()
+                })
+                .collect(),
+        });
+        chat.sync_reading(&self.rich);
+        let list = chat.data.feed.list.clone();
+        self.chat = Some(chat);
+        list
+    }
     pub(crate) fn pending_send(
         &mut self,
         key: &(String, String),
@@ -270,6 +296,16 @@ impl Desk {
             "active":c.key.1,"top":list.logical_scroll_top().item_ix,"first":c.data.edge_id(-1),"last":c.data.edge_id(1)})
     }
 
+    pub(super) fn pause_reader(&mut self, cx: &mut App) {
+        if let Some(chat) = self.chat.as_mut()
+            && chat.active
+        {
+            chat.pictures.suspend(cx);
+            chat.active = false;
+            chat.poll = None;
+            chat.reading.release();
+        }
+    }
     pub(super) fn sync_chat(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &self.state.current else {
             if let Some(key) = self.composer_key() {
@@ -289,7 +325,8 @@ impl Desk {
         };
         let key = (s.machine_id.clone(), s.id.clone());
         let capable = s.capabilities.iter().any(|v| v == "timeline");
-        let mode = if !self.settings.loaded
+        let mode = if self.host.is_some()
+            || !self.settings.loaded
             || !self.settings.options.enabled(&key.0, &s.agent)
             || (s.write_state == tedr_protocol::WriteState::Unavailable
                 && !self.state.sessions.iter().any(|row| row.id == s.id))

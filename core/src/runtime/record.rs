@@ -16,6 +16,70 @@ pub struct Record {
     pub init_us: Option<u128>,
 }
 
+fn relation(record: &V) -> Option<tedr_protocol::SessionRelation> {
+    if record["agent"] != "codex" {
+        return None;
+    }
+    // Orca non-user origin: only trust unambiguous union tags, never fork metadata.
+    let kind = text(&record["threadSource"]);
+    if kind.eq_ignore_ascii_case("user") {
+        return None;
+    }
+    let source = &record["source"];
+    let (tag, meta) = source
+        .as_object()
+        .filter(|v| v.len() == 1)
+        .and_then(|v| v.iter().next())
+        .filter(|(_, v)| v.is_object() || v.is_string())
+        .map(|(k, v)| (k.as_str(), v))
+        .unwrap_or((text(source), &V::Null));
+    let side_chat =
+        matches!(tag, "sideChat" | "side_chat") || matches!(kind, "side_chat" | "sideChat");
+    let edge = record["spawnParent"].as_str().filter(|s| !s.is_empty());
+    if edge.is_none()
+        && !side_chat
+        && !tag.eq_ignore_ascii_case("subagent")
+        && !kind.eq_ignore_ascii_case("subagent")
+    {
+        return None;
+    }
+    let meta = meta
+        .get("thread_spawn")
+        .or_else(|| meta.get("threadSpawn"))
+        .unwrap_or(meta);
+    let parent = edge
+        .or_else(|| meta["parent_thread_id"].as_str())
+        .or_else(|| meta["parentThreadId"].as_str())
+        .or_else(|| record["parentThreadId"].as_str())
+        .filter(|id| !id.is_empty() && *id != record["native"])
+        .map(|id| key("codex", id));
+    Some(tedr_protocol::SessionRelation { parent, side_chat })
+}
+
+#[test]
+fn explicit_origin_is_required_for_children() {
+    for source in [
+        json!({"sideChat":null}),
+        json!({"subagent":{},"user":{}}),
+        json!("cli"),
+    ] {
+        assert!(
+            relation(&json!({"agent":"codex","source":source,"parentThreadId":"fork"})).is_none()
+        );
+    }
+    assert!(
+        relation(&json!({"agent":"codex","threadSource":"user","source":"subagent"})).is_none()
+    );
+    for (kind, side) in [("side_chat", true), ("subagent", false)] {
+        let link = relation(&json!({"agent":"codex","threadSource":kind,"parentThreadId":"root"}))
+            .unwrap();
+        assert_eq!(link.parent.as_deref(), Some("local:codex:root"));
+        assert_eq!(link.side_chat, side);
+    }
+    let live=relation(&json!({"agent":"codex","source":{"subAgent":{"thread_spawn":{"parent_thread_id":"root"}}}})).unwrap();
+    assert_eq!(live.parent.as_deref(), Some("local:codex:root"));
+}
+
 impl Record {
     pub fn from_history(record: &V) -> Self {
         let agent = text(&record["agent"]);
@@ -25,6 +89,7 @@ impl Record {
             native: native.into(),
             path: record["path"].as_str().map(PathBuf::from),
             view: Session {
+                relation: relation(record),
                 machine_id: "local".into(),
                 id: key(agent, native),
                 agent: agent.into(),
@@ -43,6 +108,16 @@ impl Record {
     }
     pub(crate) fn learn(&mut self, found: &Self, idle: bool) -> bool {
         let mut changed = false;
+        if let Some(next) = &found.view.relation
+            && self
+                .view
+                .relation
+                .as_ref()
+                .is_none_or(|old| old != next && next.parent.is_some())
+        {
+            self.view.relation = Some(next.clone());
+            changed = true;
+        }
         if idle && found.view.updated_at > self.view.updated_at {
             self.view.updated_at = found.view.updated_at;
             self.view.title.clone_from(&found.view.title);

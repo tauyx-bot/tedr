@@ -1,5 +1,7 @@
 # tedr 组件来源表
 
+只读子会话面板参考 Zeron `b0e62255` 的 `shell.rs`、`shell/tabs.rs`、`shell/side_chats.rs`，适配标题栏开关、右侧标签、拖动与任务入口；没有引入文件面板或旁聊写入。主区和右栏复用 `Desk::chat_body`、`Chat`、Sheprd ListState/Glide，各自拥有 GPUI 阅读实例，子视图不连接桌面事件源或草稿后端。
+
 会话书签使用 `hashlink::LinkedHashMap`，按机器与会话联合键直接取回。宿主保留 32 个书签、最近 6 个视图和 48 MiB 估算预算，并在替换或淘汰时释放图片。
 
 富文本和缩略图直接使用 [hashlink 0.11.1](https://github.com/djc/hashlink) 的 `LinkedHashMap`（MIT 或 Apache-2.0），按写入顺序淘汰，读取不改变顺序。宿主保留纹理成本统计、图片释放和行重测。复用工作区锁定版本，不引入后台任务。

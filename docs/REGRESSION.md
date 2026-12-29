@@ -1,5 +1,12 @@
 # Rust 回归入口
 
+## 子任务和旁聊（只读）
+
+- S77–S79：检查显式来源、正常 Fork、缓存补齐、迟到父关系、跨机器隔离。运行 `explicit_origin_is_required_for_children`、`codex_children_are_learned_without_changing_the_timestamp`、`late_child_relation_leaves_main_selection_and_recent_list`。
+- S80–S82：后台创建不打开面板；标题栏、正文入口、同级和嵌套标签可切换；两侧必须调用同一 `chat_body`。运行 `headless_tabs_reuse_readers_and_drop_closed_views`。
+- S83–S88：运行 `headless_dual_chat_independent_wheels`，四组逻辑尺寸分别三轮小幅滚动和反向。另检查搜索、选区、预览、输入法和侧栏拖动；右栏没有写入控件，只订阅读取。
+- S89–S90：运行 `nested_orphan_and_cycle_never_cross_roots` 和标签释放测试；补测断线、迟到响应、反复收起展开后的订阅数量及图片资源。原生交互只能在获授权的专用桌面验证。
+
 恢复专项：`anonymous_history_does_not_disable_cursor` 检查带身份和匿名输入混合时整批放弃、重启后缓存不变且仍可写。另检查不可写提示无通用重试，诊断支持跨行拖选、双击和 Ctrl+C，草稿不变。
 
 ## 按改动范围验收

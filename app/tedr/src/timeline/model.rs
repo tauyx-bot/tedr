@@ -192,6 +192,14 @@ impl Transcript {
     pub fn preview(&self, row: &Row) -> &str {
         &self.messages[row.message].entry.text
     }
+    pub(super) fn helper(&self, row: &Row) -> Option<&str> {
+        self.messages
+            .get(row.message)?
+            .entry
+            .call_id
+            .as_deref()?
+            .strip_prefix("helper:")
+    }
     pub fn text(&self, row: &Row) -> &str {
         self.messages[row.message].entry.detail_text()
     }

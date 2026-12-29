@@ -49,7 +49,12 @@ impl Desk {
 
     pub(crate) fn body_width(&self, window: &Window) -> f32 {
         let available = f32::from(window.viewport_size().width)
-            - if self.nav.collapsed { 0. } else { ui::SIDEBAR };
+            - self.right_width(window)
+            - if self.nav.collapsed || self.hide_left(window) {
+                0.
+            } else {
+                ui::SIDEBAR
+            };
         (available * 0.68)
             .clamp(680., ui::CONTENT_MAX)
             .min((available - 64.).max(280.))
@@ -144,22 +149,24 @@ impl Desk {
         if matches!(&self.nav.edit, Some((Edit::Session(target), _)) if target == &s.id) {
             return header.child(self.rename_editor(cx));
         }
-        header.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(15.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title)
-                .id("session-title")
-                .on_click(cx.listener(move |d, e: &ClickEvent, w, cx| {
-                    if e.click_count() == 2 {
-                        d.edit_nav(Edit::Session(edit.clone()), w, cx);
-                    }
-                }))
-                .context_menu(self.topic_menu(s, cx)),
-        )
+        header
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title)
+                    .id("session-title")
+                    .on_click(cx.listener(move |d, e: &ClickEvent, w, cx| {
+                        if e.click_count() == 2 {
+                            d.edit_nav(Edit::Session(edit.clone()), w, cx);
+                        }
+                    }))
+                    .context_menu(self.topic_menu(s, cx)),
+            )
+            .child(self.nav_icon("right-toggle", "panel-right", "子任务与旁聊", cx))
     }
 }
 
@@ -170,6 +177,17 @@ impl Render for Desk {
             layout.begin();
         }
         let p = self.p;
+        if self.host.is_some() {
+            return div()
+                .size_full()
+                .overflow_hidden()
+                .children(self.chat_body(window, cx))
+                .capture_key_down(cx.listener(|d, e, w, cx| {
+                    if !d.preview_open() {
+                        d.chat_find_key(e, w, cx);
+                    }
+                }));
+        }
         let home = self.is_home();
         if let Some((Edit::Session(target), _)) = &self.nav.edit
             && (home || self.state.current.as_ref().is_none_or(|s| &s.id != target))
@@ -338,14 +356,17 @@ impl Render for Desk {
             .text_color(rgb(p.text))
             .text_size(px(f32::from(self.state.font)))
             .line_height(px(ui::LINE * f32::from(self.state.font) / ui::BODY));
-        if !self.nav.collapsed {
+        if !self.nav.collapsed && !self.hide_left(window) {
             root = root.child(self.sidebar(cx));
         }
         root.child(main)
+            .on_drag_move::<right::Resize>(cx.listener(Self::resize_right))
+            .children(self.right_panel(window, cx))
             .children(self.project_dialog(cx))
             .children(self.search_dialog(cx))
             .capture_key_down(cx.listener(|d, e: &KeyDownEvent, w, cx| {
-                if d.input.as_ref().is_some_and(|f| f.read(cx).is_composing())
+                if d.right_focused(w, cx)
+                    || d.input.as_ref().is_some_and(|f| f.read(cx).is_composing())
                     || d.preview_open()
                     || d.model_keydown(e, w, cx)
                 {

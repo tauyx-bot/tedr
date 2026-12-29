@@ -81,7 +81,7 @@ impl State {
             .data
             .sessions
             .iter()
-            .filter(|s| Some(&s.machine_id) == self.machine.as_ref())
+            .filter(|s| s.relation.is_none() && Some(&s.machine_id) == self.machine.as_ref())
             .cloned()
             .collect();
         for s in &mut self.sessions {
@@ -190,6 +190,11 @@ impl State {
                 if self.touched
                     && let Some(mut reader) = old
                     && Some(&reader.machine_id) == self.machine.as_ref()
+                    && !self.data.sessions.iter().any(|s| {
+                        s.machine_id == reader.machine_id
+                            && s.id == reader.id
+                            && s.relation.is_some()
+                    })
                     && !self.sessions.iter().any(|s| s.id == reader.id)
                 {
                     reader.write_state = tedr_protocol::WriteState::Unavailable;
@@ -228,6 +233,7 @@ mod tests {
                 .into(),
             sessions: [("a", "1"), ("a", "2"), ("b", "1")]
                 .map(|(machine, id)| Session {
+                    relation: None,
                     updated_at: 0,
                     questionnaire: None,
                     approval: None,
@@ -247,6 +253,22 @@ mod tests {
                 .into(),
         }
     }
+    #[test]
+    fn late_child_relation_leaves_main_selection_and_recent_list() {
+        let mut state = State::new(fixture(), Link::Live);
+        state.choose("a", Some("1"), None);
+        let mut next = fixture();
+        next.sessions[0].relation = Some(tedr_protocol::SessionRelation {
+            parent: Some("2".into()),
+            side_chat: true,
+        });
+        state.apply(Update::Snapshot(next));
+        assert_eq!(state.current.as_ref().unwrap().id, "2");
+        assert!(state.recent_sessions().iter().all(|s| s.id != "1"));
+        state.select(Some("b"), Some("1"));
+        assert_eq!(state.current.unwrap().id, "1");
+    }
+
     #[test]
     fn project_selection_and_recency_are_machine_scoped() {
         let mut data = fixture();
