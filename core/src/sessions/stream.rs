@@ -333,6 +333,11 @@ impl Live {
         let left = std::mem::take(&mut self.stream.tools)
             .into_values()
             .filter(|row| row.status.as_deref() == Some("running"))
+            .filter(|row| {
+                !row.call_id
+                    .as_deref()
+                    .is_some_and(|id| self.agent.as_ref().is_some_and(|a| a.background(Some(id))))
+            })
             .map(|mut row| {
                 row.status = Some("interrupted".into());
                 json!(row)

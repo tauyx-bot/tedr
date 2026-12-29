@@ -54,6 +54,7 @@ struct View {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 pub struct Link {
+    providers: std::sync::OnceLock<Vec<String>>,
     generation: u64,
     id: String,
     tx: mpsc::Sender<Vec<u8>>,
@@ -108,6 +109,35 @@ fn local(machine: &str, key: &str) -> Result<String> {
             .ok_or_else(|| anyhow!("会话不属于目标机器"))?
     ))
 }
+#[cfg(test)]
+#[tokio::test]
+async fn undeclared_claude_never_reaches_old_core() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let link = Link {
+        providers: Default::default(),
+        generation: 0,
+        id: "old".into(),
+        tx,
+        seq: AtomicU64::new(1),
+        calls: Default::default(),
+        watches: Default::default(),
+    };
+    for request in [
+        json!({"type":"models","provider":"claude"}),
+        json!({"type":"run","argv":["claude"]}),
+        json!({"type":"send","sessionId":"old:claude:s"}),
+    ] {
+        assert!(
+            link.control(request)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("未声明")
+        );
+    }
+    assert!(rx.try_recv().is_err());
+}
+
 impl Link {
     async fn enqueue(&self, b: Vec<u8>) -> Result<()> {
         timeout(Duration::from_secs(5), self.tx.send(b))
@@ -135,6 +165,17 @@ impl Link {
     pub(crate) async fn control(&self, mut data: V) -> Result<V> {
         if let Some(key) = data["sessionId"].as_str() {
             data["sessionId"] = json!(local(&self.id, key)?);
+        }
+        if data["provider"] == "claude"
+            || data["argv"][0] == "claude"
+            || text(&data["sessionId"]).starts_with("local:claude:")
+        {
+            ensure!(
+                self.providers
+                    .get()
+                    .is_some_and(|v| v.iter().any(|p| p == "claude")),
+                "远端 Core 未声明 Claude Code 支持"
+            );
         }
         data["machineId"] = json!("local");
         let mut reply = self.call("control", data).await?;
@@ -185,7 +226,7 @@ impl Fleet {
                 .filter(|v| !v.is_empty())
                 .unwrap_or(id);
             snapshot["machines"].as_array_mut().unwrap().push(
-                json!({"id":id,"name":name,"online":view.link.is_some(),"detail":view.detail}),
+                json!({"id":id,"name":name,"online":view.link.is_some(),"detail":view.detail,"providers":view.link.as_ref().and_then(|l|l.providers.get()).map(Vec::as_slice).unwrap_or_default()}),
             );
             snapshot["sessions"]
                 .as_array_mut()
@@ -237,6 +278,18 @@ impl Fleet {
                 .filter(|v| v.generation == link.generation)
                 .ok_or_else(|| anyhow!("连接已替换"))?;
             if initial {
+                let providers = items(&v["machines"])
+                    .iter()
+                    .find(|m| m["id"] == "local")
+                    .map(|m| {
+                        items(&m["providers"])
+                            .iter()
+                            .filter_map(V::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let _ = link.providers.set(providers);
                 view.link = Some(link.clone());
                 view.sessions.clear();
                 if let Some(d) = &mut view.detail {
@@ -341,6 +394,7 @@ async fn connect(core: &Arc<Core>, id: &str, info: &RemoteEndpoint, generation: 
     let (mut input, mut output) = s.into_split();
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(8);
     let link = Arc::new(Link {
+        providers: Default::default(),
         generation,
         id: id.into(),
         tx,

@@ -368,19 +368,24 @@ async fn inspect() -> Result<Managed> {
     #[cfg(not(feature = "automation"))]
     {
         let mut lines = vec![];
-        for binary in ["codex", "pi", "cursor-agent"] {
-            let path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .find_map(|dir| {
-                    let suffixes: &[&str] = if cfg!(windows) {
-                        &[".exe", ".cmd", ".bat"]
-                    } else {
-                        &[""]
-                    };
-                    suffixes
-                        .iter()
-                        .map(|s| dir.join(format!("{binary}{s}")))
-                        .find(|p| p.is_file())
-                });
+        for binary in ["codex", "pi", "cursor-agent", "claude"] {
+            let path = if binary == "claude" {
+                crate::providers::claude::executable()
+            } else {
+                std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).find_map(
+                    |dir| {
+                        let suffixes: &[&str] = if cfg!(windows) {
+                            &[".exe", ".cmd", ".bat"]
+                        } else {
+                            &[""]
+                        };
+                        suffixes
+                            .iter()
+                            .map(|s| dir.join(format!("{binary}{s}")))
+                            .find(|p| p.is_file())
+                    },
+                )
+            };
             if let Some(path) = path {
                 let mut cmd = tokio::process::Command::new(&path);
                 #[cfg(windows)]

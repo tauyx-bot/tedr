@@ -1,3 +1,4 @@
+mod claude;
 mod steer;
 use anyhow::Result;
 use serde_json::{Value as V, json};
@@ -13,8 +14,16 @@ pub fn run() -> Result<()> {
     let mut extension = None;
     let mut permission = None;
     let mut service_failures = 0;
+    let mut claude =
+        (std::env::args().nth(2).as_deref() == Some("claude")).then(claude::Claude::default);
     for line in io::stdin().lock().lines() {
         let r: V = serde_json::from_str(&line?)?;
+        if let Some(mock) = claude.as_mut() {
+            if !mock.handle(&r)? {
+                break;
+            }
+            continue;
+        }
         let p = &r["params"];
         let id = &r["id"];
         let pi = r.get("type").is_some();

@@ -150,7 +150,7 @@ impl Desk {
         if !self.is_home() || self.can_chat() {
             return;
         }
-        let candidates = [Agent::Codex, Agent::Pi, Agent::Cursor];
+        let candidates = [Agent::Codex, Agent::Pi, Agent::Cursor, Agent::Claude];
         if let Some(agent) = candidates
             .into_iter()
             .find(|a| self.agent_enabled(a.provider().unwrap_or_default()))

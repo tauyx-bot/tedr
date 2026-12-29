@@ -516,7 +516,7 @@ pub(super) async fn reconnect_settings(
 
 #[tokio::test]
 async fn disconnect_before_ack_never_replays_the_prompt() -> Result<()> {
-    for agent in ["codex", "pi", "cursor"] {
+    for agent in tedr_core::runtime::AGENTS {
         let dir = tempfile::tempdir()?;
         let (mut b, id) = fresh(dir.path(), agent).await?;
         let before = b.watch(&id, 2).await?;
@@ -529,11 +529,23 @@ async fn disconnect_before_ack_never_replays_the_prompt() -> Result<()> {
                 }),
             )
             .await?;
-        assert_eq!(response["error"], "unconfirmed", "{agent}: {response}");
+        if agent == "claude" {
+            assert_eq!(response["delivery"], "submitted");
+            state(&mut b, &id, |s| s["status"] == "error").await?;
+        } else {
+            assert_eq!(response["error"], "unconfirmed", "{agent}: {response}");
+        }
         drop(b);
         let mut b = Backend::launch(dir.path()).await?;
         let reopened = b.watch(&id, 1).await?;
-        assert_eq!(entries(&reopened), entries(&before), "{agent}");
+        if agent == "claude" {
+            let (row, prior) = entries(&reopened).split_last().unwrap();
+            assert_eq!(prior, entries(&before));
+            assert_eq!(row["text"], "disconnect-before-ack");
+            assert_eq!(row["turn"]["status"], "unconfirmed");
+        } else {
+            assert_eq!(entries(&reopened), entries(&before), "{agent}");
+        }
         check_next_turn(&mut b, &id, &reopened).await?;
     }
     Ok(())
@@ -627,7 +639,9 @@ async fn roundtrip_at(
         let db = rusqlite::Connection::open(&path)?;
         db.execute_batch("CREATE TABLE blobs(data BLOB)")?;
         Some(db)
-    } else if agent == "pi" && records.first().is_some_and(|r| r["type"] == "session") {
+    } else if agent == "claude"
+        || agent == "pi" && records.first().is_some_and(|r| r["type"] == "session")
+    {
         None
     } else {
         records.insert(

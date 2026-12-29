@@ -219,6 +219,7 @@ mod tests {
             projects: vec![],
             machines: ["a", "b"]
                 .map(|id| Machine {
+                    providers: vec![],
                     detail: None,
                     id: id.into(),
                     name: id.into(),

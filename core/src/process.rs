@@ -29,11 +29,40 @@ pub(crate) fn response_id(id: &V) -> Option<u64> {
     })
 }
 pub enum Incoming {
-    Notification(V),
+    Notification(V, Option<tokio::sync::OwnedSemaphorePermit>),
+    Overflow,
     Idle(u64, Result<bool>),
 }
 pub type Notifications = mpsc::Receiver<Incoming>;
+
+fn try_notify(
+    tx: &mpsc::Sender<Incoming>,
+    budget: &Arc<tokio::sync::Semaphore>,
+    v: V,
+    size: usize,
+) -> bool {
+    let Ok(permit) = budget.clone().try_acquire_many_owned(size as u32) else {
+        return false;
+    };
+    tx.try_send(Incoming::Notification(v, Some(permit))).is_ok()
+}
+
+#[test]
+fn pending_notifications_release_both_limits() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let budget = Arc::new(tokio::sync::Semaphore::new(4));
+    assert!(!try_notify(&tx, &budget, V::Null, 5));
+    assert!(try_notify(&tx, &budget, json!(1), 2));
+    assert!(!try_notify(&tx, &budget, json!(2), 1));
+    assert_eq!(budget.available_permits(), 2);
+    let first = rx.try_recv().unwrap();
+    assert!(!try_notify(&tx, &budget, json!(3), 3));
+    drop(first);
+    assert!(try_notify(&tx, &budget, json!(4), 4));
+}
+
 pub struct Pipe {
+    pub(crate) claude_models: std::sync::OnceLock<Vec<tedr_protocol::Model>>,
     pub(crate) notifications: mpsc::WeakSender<Incoming>,
     replay: Option<Arc<Mutex<crate::providers::orca_acp_replay::Replay>>>,
     pub(crate) acceptance: crate::providers::cursor::Acceptance,
@@ -134,8 +163,21 @@ fn cursor_bundle(launcher: &Path) -> Option<Command> {
 }
 
 impl Pipe {
+    #[cfg(feature = "automation")]
+    pub fn mock_claude(cwd: &Path, executable: &str) -> Result<(Self, Notifications)> {
+        let mut cmd = Command::new(executable);
+        cmd.args(["--mock", "claude"]).env("TEDR_RUST_HOME", cwd);
+        Self::launch("claude", cwd, cmd)
+    }
     pub fn spawn(agent: &str, cwd: &Path) -> Result<(Self, Notifications)> {
-        let mut cmd = program(agent)?;
+        Self::launch(agent, cwd, program(agent)?)
+    }
+    pub(crate) fn launch(
+        agent: &str,
+        cwd: &Path,
+        mut cmd: Command,
+    ) -> Result<(Self, Notifications)> {
+        let claude = agent == "claude";
         cmd.current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -175,6 +217,8 @@ impl Pipe {
         });
         let capture = replay.clone();
         tokio::spawn(async move {
+            let budget = claude.then(|| Arc::new(tokio::sync::Semaphore::new(32 << 20)));
+            let mut overflow = false;
             let mut records = pi_rpc::codec::JsonlReader::new(output, 16 << 20);
             while let Ok(Some((mut v, size))) = records.next().await {
                 if capture
@@ -184,7 +228,16 @@ impl Pipe {
                     continue;
                 }
                 observer.observe(&v);
-                if v.get("method").is_none()
+                if claude && v["type"] == "control_response" {
+                    if let Some(id) = response_id(&v["response"]["request_id"])
+                        && let Some(sender) = replies.lock().unwrap().remove(&id)
+                    {
+                        let _ = sender.send(v["response"].take());
+                    }
+                    continue;
+                }
+                if !claude
+                    && v.get("method").is_none()
                     && (v.get("result").is_some()
                         || v.get("error").is_some()
                         || v["type"] == "response")
@@ -194,15 +247,25 @@ impl Pipe {
                     let _ = sender.send(v);
                     continue;
                 }
-                if tx.send(Incoming::Notification(v)).await.is_err() {
+                if let Some(bytes) = &budget {
+                    // The consumer can hold the session lock while waiting for a control reply.
+                    if !try_notify(&tx, bytes, v, size) {
+                        overflow = !tx.is_closed();
+                        break;
+                    }
+                } else if tx.send(Incoming::Notification(v, None)).await.is_err() {
                     break;
                 }
             }
             replies.lock().unwrap().clear();
             observer.close();
+            if overflow {
+                let _ = tx.send(Incoming::Overflow).await;
+            }
         });
         Ok((
             Self {
+                claude_models: Default::default(),
                 notifications,
                 replay,
                 acceptance,
@@ -248,7 +311,10 @@ impl Pipe {
                 .unwrap()
                 .begin(id, params["sessionId"].as_str().unwrap_or_default());
         }
-        let msg = if let Some(name) = method.strip_prefix("pi:") {
+        let msg = if let Some(name) = method.strip_prefix("claude:") {
+            params["subtype"] = json!(name);
+            json!({"type":"control_request","request_id":id.to_string(),"request":params})
+        } else if let Some(name) = method.strip_prefix("pi:") {
             params["id"] = json!(id.to_string());
             params["type"] = json!(name);
             params
@@ -260,6 +326,10 @@ impl Pipe {
         let result = timeout(Duration::from_secs(25), async {
             self.write(msg).await?;
             let mut v = rx.await.map_err(|_| AgentError::Disconnected)?;
+            if method.starts_with("claude:") {
+                ensure!(v["subtype"] == "success", "Claude Code 控制请求失败");
+                return Ok(v["response"].take());
+            }
             if !v["error"].is_null() || v["success"] == false {
                 if crate::providers::cursor::services_failed(method, &v["error"]) {
                     return Err(AgentError::CursorServices.into());

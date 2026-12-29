@@ -34,9 +34,9 @@ impl Desk {
                     .child(request.command.clone()),
             );
         }
-        for change in &request.changes {
+        for (i, change) in request.changes.iter().enumerate() {
             body = body.child(
-                div()
+                self.tracked(div(), &format!("approval-path:{i}"), "text", &change.path, false)
                     .font_weight(FontWeight::MEDIUM)
                     .child(change.path.clone()),
             );

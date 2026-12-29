@@ -391,6 +391,7 @@ impl Desk {
                     "agent-codex" => desk.choose_agent(Agent::Codex, w, cx),
                     "agent-pi" => desk.choose_agent(Agent::Pi, w, cx),
                     "agent-cursor" => desk.choose_agent(Agent::Cursor, w, cx),
+                    "agent-claude" => desk.choose_agent(Agent::Claude, w, cx),
                     "agent-custom" | "advanced" => desk.choose_agent(Agent::Custom, w, cx),
                     "put" => desk.attach(cx),
                     _ => {}
@@ -409,6 +410,7 @@ impl Desk {
                     ("agent-codex", Agent::Codex),
                     ("agent-pi", Agent::Pi),
                     ("agent-cursor", Agent::Cursor),
+                    ("agent-claude", Agent::Claude),
                 ] {
                     if !self.agent_enabled(agent.provider().unwrap_or_default()) {
                         continue;
@@ -554,12 +556,10 @@ impl Desk {
                 }
             }
             Menu::Tools => {
-                if self
-                    .state
-                    .current
-                    .as_ref()
-                    .map_or(self.controls.agent == Agent::Codex, |s| s.agent == "codex")
-                {
+                if self.state.current.as_ref().map_or(
+                    matches!(self.controls.agent, Agent::Codex | Agent::Claude),
+                    |s| matches!(s.agent.as_str(), "codex" | "claude"),
+                ) {
                     panel = panel.child(self.option(
                         "plan-mode",
                         "计划模式",

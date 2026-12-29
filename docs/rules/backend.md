@@ -8,6 +8,7 @@
 |---|---|---|
 | Codex | App Server | 官方协议类型；分页历史用结构化来源提供可见正文，保留原生轮次、阶段和附件 |
 | Pi | RPC | `pi-rpc`；模型按 `provider/modelId` 识别，内部工具循环不拆用户轮次 |
+| Claude Code | 双向 Stream JSON | 复用 Core Pipe；新建指定 UUID，恢复只用显式 `--resume`。审批按请求和工具身份逐项响应，不写入全局权限。 |
 | Cursor | ACP | `agent-client-protocol`；正式版与自动化共用 ACP 新建入口，只索引 `acp-sessions`，禁止导入、展示、续聊或转换终端历史，不降级到 CLI |
 
 - SDK 在现有 Core 内使用已有 IO，不重复启动或接管子进程。完整客户端不能降低维护成本时仅复用成熟类型和编解码。禁止用额外 ACP 适配器包装 Codex、Pi。

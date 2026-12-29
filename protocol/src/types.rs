@@ -82,6 +82,7 @@ pub enum Provider {
     Codex,
     Pi,
     Cursor,
+    Claude,
 }
 impl std::str::FromStr for Provider {
     type Err = ();
@@ -90,6 +91,7 @@ impl std::str::FromStr for Provider {
             "codex" => Ok(Self::Codex),
             "pi" => Ok(Self::Pi),
             "cursor" => Ok(Self::Cursor),
+            "claude" => Ok(Self::Claude),
             _ => Err(()),
         }
     }
@@ -100,6 +102,7 @@ impl Provider {
             Self::Codex => "codex",
             Self::Pi => "pi",
             Self::Cursor => "cursor",
+            Self::Claude => "claude",
         }
     }
 }

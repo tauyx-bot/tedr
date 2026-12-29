@@ -30,8 +30,12 @@ impl Live {
     ) -> Result<()> {
         ensure!(!self.stopped, "请求已结束");
         let ask = self.ask.as_ref().ok_or_else(|| anyhow!("请求已结束"))?;
-        let agent = self.agent.as_ref().ok_or_else(|| anyhow!("连接不可用"))?;
+        let agent = self.agent.as_mut().ok_or_else(|| anyhow!("连接不可用"))?;
         ask.respond(agent, answer, selected).await?;
+        self.row.view.settings.clone_from(&agent.settings);
+        self.advance_prompt(core).await
+    }
+    async fn advance_prompt(&mut self, core: &Core) -> Result<()> {
         self.clear_ask();
         if let Some(next) = self.waiting.pop_front() {
             return self.present(core, next).await;
@@ -168,6 +172,15 @@ impl Live {
                 call,
             ))
         });
+        if let Event::Batch(batch) = event {
+            for event in batch {
+                self.apply_event(core, &v, event).await?;
+            }
+            return Ok(());
+        }
+        self.apply_event(core, &v, event).await
+    }
+    async fn apply_event(&mut self, core: &Arc<Core>, v: &V, event: Event) -> Result<()> {
         if self.stream.retrying
             && matches!(
                 event,
@@ -199,6 +212,8 @@ impl Live {
             self.flush(core);
         }
         match event {
+            Event::IdentityMismatch => return Err(AgentError::Identity.into()),
+            Event::Batch(_) => bail!("嵌套消息批次无效"),
             Event::Receipt(receipt) => {
                 self.stream.open = None;
                 if let Some((_, wake)) = &mut self.stream.wake {
@@ -311,6 +326,12 @@ impl Live {
                     self.delta(core, kind, item, &text).await?;
                 }
             }
+            Event::TextSnapshots(blocks) => {
+                for (item, kind, body) in blocks {
+                    self.complete_text(core, kind, item, body, Default::default())
+                        .await?;
+                }
+            }
             Event::MessageEnd(blocks) => {
                 for (index, kind, body) in blocks {
                     let item = self.stream.messages.key(self.generation, index, kind);
@@ -328,6 +349,16 @@ impl Live {
                 self.stream.open = None;
             }
             Event::Ignore => {}
+            Event::Withdraw(id) => {
+                self.waiting.retain(|ask| !ask.matches_request(&id));
+                if self
+                    .ask
+                    .as_ref()
+                    .is_some_and(|ask| ask.matches_request(&id))
+                {
+                    self.advance_prompt(core).await?;
+                }
+            }
             Event::Interaction(request) => match request {
                 Ok(None) => {}
                 Ok(Some(ask)) if self.stopped => {
@@ -336,8 +367,8 @@ impl Live {
                 }
                 Ok(Some(ask)) if self.ask.is_none() => self.present(core, ask).await?,
                 Ok(Some(ask)) if self.waiting.len() < 32 => self.waiting.push_back(ask),
-                Ok(Some(_)) => self.refuse(core, &v, "等待回答的请求过多").await?,
-                Err(e) => self.refuse(core, &v, &e.to_string()).await?,
+                Ok(Some(_)) => self.refuse(core, v, "等待回答的请求过多").await?,
+                Err(e) => self.refuse(core, v, &e.to_string()).await?,
             },
             Event::Completed { interrupted, error } => {
                 if self.turn.is_empty() {
@@ -349,12 +380,15 @@ impl Live {
                 self.finish(core, &error).await?;
             }
             Event::Usage(usage) => {
+                if let Some(agent) = self.agent.as_mut() {
+                    agent.settings.usage = Some(usage.clone());
+                }
                 self.row.view.settings.usage = Some(usage);
                 self.publish(core);
             }
             Event::Config(config) => {
                 let a = self.agent.as_mut().ok_or_else(|| anyhow!("连接不可用"))?;
-                a.config(&config);
+                a.apply_config(&config);
                 self.row.view.settings = a.settings.clone();
                 self.publish(core);
                 self.save(core).await?;

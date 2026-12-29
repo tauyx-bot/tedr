@@ -30,6 +30,7 @@ fn spawn(root: &Path, desktop: bool) -> Result<Owned> {
     }
     Ok(Owned(
         Command::new(path)
+            .env_remove("TEDR_TEST_MAGPIE_KEY")
             .arg("--automation")
             .env("TEDR_RUST_HOME", root)
             .creation_flags(0x08000000)
@@ -293,6 +294,70 @@ fn first_send_uses_one_timeline() -> Result<()> {
             && count("session:") == 0
             && count("project-session:") == 1
     })?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "hidden GPUI"]
+fn claude_desktop_workflow() -> Result<()> {
+    let (_dir, _core, mut w) = first_send_window()?;
+    w.click("agent-trigger")?;
+    let menu = w.wait(|t| node(t, "agent-claude").is_some())?;
+    for name in ["codex", "pi", "cursor", "claude"] {
+        ensure!(node(&menu, &format!("agent-{name}")).is_some());
+    }
+    w.shot("claude-agents")?;
+    w.click("agent-claude")?;
+    w.wait(|t| node(t, "agent-trigger").is_some_and(|n| n["text"] == "Claude Code"))?;
+    w.click("model-trigger")?;
+    w.wait(|t| {
+        node(t, "model-option:0").is_some_and(|n| n["text"] == "mock/claude")
+    })?;
+    w.shot("claude-models")?;
+    w.click("model-option:0")?;
+    w.call("key", &["Escape"])?;
+    w.call("type", &["composer", "parallel-tools"])?;
+    w.click("run-submit")?;
+    w.wait(|t| {
+        node(t, "send").is_some()
+            && t["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["text"] == "Mock answer")
+    })?;
+    for (width, height) in [(1800, 1170), (1920, 1182), (2560, 1334), (1050, 690)] {
+        w.call("restore-size", &[&width.to_string(), &height.to_string()])?;
+        w.wait(|t| {
+            (t["width"].as_f64().unwrap() * 1.5 - width as f64).abs() < 1.
+                && (t["height"].as_f64().unwrap() * 1.5 - height as f64).abs() < 1.
+                && node(t, "send").is_some()
+        })?;
+        w.shot(&format!("claude-tools-{width}"))?;
+    }
+    w.call("restore-size", &["1920", "1182"])?;
+    w.call("type", &["composer", "mcp-form"])?;
+    w.call("key", &["Enter"])?;
+    w.wait(|t| node(t, "question-text").is_some())?;
+    w.call("type", &["question-text", "3"])?;
+    w.shot("claude-form")?;
+    w.click("question-next")?;
+    w.wait(|t| {
+        node(t, "send").is_some()
+            && t["nodes"].as_array().unwrap().iter().any(|n| n["text"] == "typed form received")
+    })?;
+    w.click("attach-trigger")?;
+    w.click("plan-mode")?;
+    w.wait(|t| node(t, "plan-mode").is_none() && node(t, "send").is_some())?;
+    w.call("type", &["composer", "review-plan"])?;
+    w.call("key", &["Enter"])?;
+    w.wait(|t| node(t, "choice:0").is_some())?;
+    w.shot("claude-plan")?;
+    w.click("choice:0")?;
+    w.wait(|t| node(t, "approval-path:0").is_some_and(|n| n["text"] == "file.txt"))?;
+    w.shot("claude-edit")?;
+    w.click("choice:1")?;
+    w.wait(|t| node(t, "approval-panel").is_none() && node(t, "send").is_some())?;
     Ok(())
 }
 

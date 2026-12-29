@@ -8,6 +8,7 @@ fn prompt_is_one_positional_argument_for_each_cli() {
         (Agent::Codex, "codex"),
         (Agent::Pi, "pi"),
         (Agent::Cursor, "cursor-agent"),
+        (Agent::Claude, "claude"),
     ] {
         let Some(Action::Run { argv, cwd, .. }) =
             launch(agent, true, "configured", "", Some("/tmp/a b"), prompt)
@@ -15,7 +16,7 @@ fn prompt_is_one_positional_argument_for_each_cli() {
             panic!("expected run")
         };
         let mut expected = vec![bin, "--model", "configured"];
-        if agent == Agent::Codex {
+        if matches!(agent, Agent::Codex | Agent::Claude) {
             expected.push("--plan");
         }
         expected.push(prompt);

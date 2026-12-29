@@ -43,6 +43,7 @@ fn agent_icon(agent: &str) -> &'static str {
     match agent {
         "pi" => "icons/pi.svg",
         "cursor" => "icons/cursor.svg",
+        "claude" => "icons/claude.svg",
         "codex" => "icons/codex.svg",
         _ => "icons/terminal.svg",
     }
@@ -64,6 +65,11 @@ impl AssetSource for DesktopAssets {
                 "../sheprd_pi.svg"
             ))));
         }
+        if path == "icons/claude.svg" {
+            return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!(
+                "../sheprd_claude.svg"
+            ))));
+        }
         if path == "icons/cursor.svg" {
             return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!(
                 "../cursor.svg"
@@ -77,6 +83,7 @@ impl AssetSource for DesktopAssets {
         if path.trim_end_matches('/') == "icons" {
             assets.extend([
                 "icons/cursor.svg".into(),
+                "icons/claude.svg".into(),
                 "icons/codex.svg".into(),
                 "icons/pi.svg".into(),
             ]);

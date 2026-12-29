@@ -136,7 +136,7 @@ async fn replaced_listener_cannot_settle_the_current_turn() -> Result<()> {
     use crate::process::Incoming;
     let dir = tempfile::tempdir()?;
     let core = Core::start(dir.path().into(), dir.path().into()).await?;
-    for agent in ["codex", "pi", "cursor"] {
+    for agent in AGENTS {
         let row = Record::from_history(&json!({"agent":agent,"native":"fixture"}));
         let id = row.view.id.clone();
         let slot = core.reserve(row)?;
@@ -146,7 +146,7 @@ async fn replaced_listener_cannot_settle_the_current_turn() -> Result<()> {
         s.listen(&core, &slot, first);
         let revision = s.stream.revision;
         old.try_send(Incoming::Idle(revision, Ok(true)))?;
-        old.try_send(Incoming::Notification(json!({"method":"turn/completed"})))?;
+        old.try_send(Incoming::Notification(json!({"method":"turn/completed"}), None))?;
         s.listen(&core, &slot, second);
         s.turn = "current".into();
         s.stream.turn_id = s.turn.clone();
@@ -297,6 +297,14 @@ impl Live {
         core.db.put("sessions", self.id(), &json!(self.row)).await
     }
     async fn fail(&mut self, core: &Core, error: &Error) {
+        use tedr_protocol::timeline::TurnStatus;
+        let outcome = if self.agent.as_ref().is_some_and(Agent::requires_echo)
+            && self.stream.receipts.front() == Some(&self.turn)
+        {
+            TurnStatus::Unconfirmed
+        } else {
+            TurnStatus::Failed
+        };
         self.row.view.write_state = match AgentError::of(error) {
             Some(AgentError::Occupied) => WriteState::Occupied,
             _ => WriteState::Unavailable,
@@ -310,9 +318,7 @@ impl Live {
         if let Err(e) = self.settle(core).await {
             eprintln!("会话 {} 的回复未能保存: {e}", self.id());
         }
-        let _ = self
-            .close_turn(core, tedr_protocol::timeline::TurnStatus::Failed)
-            .await;
+        let _ = self.close_turn(core, outcome).await;
         self.turn.clear();
         self.publish(core);
     }
@@ -328,6 +334,7 @@ impl Live {
             SessionStatus::Working | SessionStatus::Blocked
         ) && self.ask.is_none()
             && self.queue.is_empty()
+            && !self.agent.as_ref().is_some_and(|a| a.background(None))
             && now.saturating_duration_since(self.last) >= Duration::from_secs(900)
     }
     fn listen(
@@ -359,7 +366,8 @@ impl Live {
                 }
                 let result = match msg {
                     None => s.tick(&core).await,
-                    Some(Some(Incoming::Notification(msg))) => s.event(&core, msg).await,
+                    Some(Some(Incoming::Notification(msg, _budget))) => s.event(&core, msg).await,
+                    Some(Some(Incoming::Overflow)) => Err(anyhow::anyhow!("Agent 未处理消息超过缓存上限，连接已关闭")),
                     Some(Some(Incoming::Idle(revision, idle))) => {
                         if revision != s.stream.revision {
                             continue;
@@ -412,7 +420,7 @@ impl Live {
                 }
                 _ => anyhow::bail!("无法访问原工作目录，请检查目录权限或网络连接"),
             }
-            Agent::start(&kind, &cwd).await
+            Agent::start_session(&kind, &cwd, Some(&native)).await
         };
         let (started, history) = tokio::join!(init, Self::refresh(core, id));
         // Pipe::call owns the request deadline, including initialization.

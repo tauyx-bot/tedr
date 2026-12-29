@@ -8,6 +8,7 @@ Cursor 图片输入：仅剥离完整的 `image_files`、`timestamp`、`user_que
 |---|---|
 | Codex App Server | 按客户端消息、原生轮次及 Item ID 关联。完整快照可校正流式回答；独立子线程与重复委派不能仅凭接收者推断父轮次。 |
 | Pi RPC | 读取有效分支；用户回显时间戳有歧义时保留记录。旧格式位置和跨批时间戳不能单独证明身份。 |
+| Claude Code 2.1.358 | Stream JSON 按消息 ID、块索引与完整帧 UUID 校正正文，不过滤字面标签。工具参数分片在块结束后合并，完整帧按工具 ID 校正。`aborted_streaming`、`aborted_tools` 为中断。按请求 ID 与工具 ID 响应审批；MCP 支持确认和简单标量表单，不支持 URL。JSONL 按 UUID 父链恢复，子任务独立历史、压缩边界和跨来源块身份尚未完整覆盖。 |
 | Cursor ACP | 按 prompt、message 和 event 身份重放，保持有界接收。SQLite 读取位置不等于消息身份；设置以实际回读为准。 |
 
 历史行与游标同事务提交。没有可信锚点时保留本地内容并提示，不按正文相同认领。连接或轮次变化时放弃过期读取。非连续轮次共享过程入口，保留原始顺序。

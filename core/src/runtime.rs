@@ -27,7 +27,7 @@ pub fn now() -> u64 {
 pub fn key(agent: &str, native: &str) -> String {
     format!("local:{agent}:{native}")
 }
-pub const AGENTS: [&str; 3] = ["codex", "pi", "cursor"];
+pub const AGENTS: [&str; 4] = ["codex", "pi", "cursor", "claude"];
 mod record;
 pub use record::Record;
 pub fn fresh(record: &V) -> V {
@@ -284,7 +284,7 @@ impl Core {
             .sessions
             .values()
             .filter(|row| !b.archived.contains(&row.view.id));
-        self.fleet.merge(json!({"type":"snapshot","machines":[{"id":"local","name":"本机","online":true}],"sessions":visible.collect::<Vec<_>>(),"projects":b.projects,"catalogs":b.catalogs.values().map(|c|&c.view).collect::<Vec<_>>()}))
+        self.fleet.merge(json!({"type":"snapshot","machines":[{"id":"local","name":"本机","online":true,"providers":AGENTS}],"sessions":visible.collect::<Vec<_>>(),"projects":b.projects,"catalogs":b.catalogs.values().map(|c|&c.view).collect::<Vec<_>>()}))
     }
     pub fn mark_reader(&self, id: &str, add: bool) {
         let mut b = self.state.write().unwrap();

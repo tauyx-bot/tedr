@@ -93,7 +93,7 @@ DSH Web `e018ed8b99` 的 InputBar、ModelSelect、ApprovalPanel、QuestionCompos
 | 队列和消息栏 | 现有 SessionManager 队列、标准按钮和菜单组合 | 队列排序、撤回和继续绑定本地协议；Sheprd `view/panels.rs` 的 steer 与当前协议不同。消息编辑、重发和复制未移植完整上游操作栏 |
 
 ### Agent 图标
-Agent 品牌资源：`app/tedr/sheprd_codex.svg`、`app/tedr/sheprd_pi.svg` 原样取自 Sheprd `c0c291e3be4d9d6949743f0d832c0537f51be43d` 的 `assets/icons/providers/{codex,pi}.svg`（Apache-2.0，沿用 Sheprd 许可声明）。组件库只有通用符号，故通过 GPUI AssetSource 注册品牌图形，供侧栏和输入区共用。
+Agent 品牌资源：`app/tedr/sheprd_{codex,pi,claude}.svg` 取自 Sheprd `c0c291e3be4d9d6949743f0d832c0537f51be43d` 的 `assets/icons/providers/{codex,pi,claude}.svg`。该目录 README 标明来源为 CodexBar（MIT，见[许可声明](THIRD_PARTY_NOTICES.md)）。品牌归原所有者，仅用于识别服务。通过 GPUI AssetSource 注册，供侧栏和输入区共用。
 
 ## 上游查找路径（不表示已移植）
 

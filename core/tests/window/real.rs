@@ -3,9 +3,39 @@ use super::*;
 fn backend(root: &Path) -> Result<Owned> {
     let bin =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/verified/release/tedr-core.exe");
+    let mut cmd = Command::new(bin);
+    if std::env::var("TEDR_REAL_AGENT").as_deref() == Ok("claude") {
+        let model = "bailian-token-plan/deepseek-v4.1-flash-1214";
+        let exe = std::env::home_dir().unwrap().join(".local/bin/claude.exe");
+        ensure!(exe.is_file());
+        cmd.env_clear();
+        for key in ["SYSTEMROOT", "PATH", "TEMP", "TMP", "COMSPEC"] {
+            if let Some(v) = std::env::var_os(key) {
+                cmd.env(key, v);
+            }
+        }
+        cmd.env("TEDR_REAL_AGENT", "claude")
+            .env("TEDR_CLAUDE_PATH", exe)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("CLAUDE_CONFIG_DIR", root.join("claude-config"))
+            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+            .env(
+                "ANTHROPIC_API_KEY",
+                std::env::var_os("TEDR_TEST_MAGPIE_KEY")
+                    .filter(|k| !k.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("missing gateway credential"))?,
+            )
+            .env("ANTHROPIC_BASE_URL", "http://192.168.5.188:3425")
+            .env("ANTHROPIC_MODEL", model)
+            .env("CLAUDE_CODE_SUBAGENT_MODEL", model);
+        for alias in ["HAIKU", "SONNET", "OPUS"] {
+            cmd.env(format!("ANTHROPIC_DEFAULT_{alias}_MODEL"), model);
+        }
+    }
     let mut child = Owned(
-        Command::new(bin)
-            .env("TEDR_RUST_HOME", root)
+        cmd.env("TEDR_RUST_HOME", root)
             .creation_flags(0x08000000)
             .spawn()?,
     );
@@ -35,6 +65,12 @@ fn until(w: &mut Window, stage: &str, condition: impl Fn(&V) -> bool) -> Result<
     let start = Instant::now();
     loop {
         let t = w.call("tree", &[])?;
+        if stage == "read fixture" && node(&t, "approval-panel").is_some() {
+            eprintln!("waiting for explicit user decision on isolated Read");
+            while node(&w.call("tree", &[])?, "approval-panel").is_some() {
+                sleep(Duration::from_secs(1));
+            }
+        }
         if condition(&t) {
             return Ok(t);
         }
@@ -76,12 +112,24 @@ fn until(w: &mut Window, stage: &str, condition: impl Fn(&V) -> bool) -> Result<
 #[ignore = "real models; explicit authorization required"]
 fn desktop_send() -> Result<()> {
     let kind = std::env::var("TEDR_REAL_AGENT")?;
-    ensure!(matches!(kind.as_str(), "codex" | "cursor" | "pi"));
-    let dir = tempfile::Builder::new().prefix("tedr-agent-test-").tempdir()?;
+    ensure!(matches!(
+        kind.as_str(),
+        "codex" | "cursor" | "pi" | "claude"
+    ));
+    let marker = format!("T{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let dir = tempfile::Builder::new()
+        .prefix("tedr-agent-test-")
+        .tempdir()?;
     let root = dir.path();
     let project = root.join("sandbox");
     std::fs::create_dir(&project)?;
     let mut topic = String::new();
+    let read = kind == "claude" && std::env::var("TEDR_REAL_CASE").as_deref() == Ok("read");
+    let interrupt =
+        kind == "claude" && std::env::var("TEDR_REAL_CASE").as_deref() == Ok("interrupt");
+    if read {
+        std::fs::write(project.join("fixture.txt"), format!("{marker}-1"))?;
+    }
     for rounds in [1..=2, 3..=3] {
         let _core = backend(root)?;
         let mut w = Window::new(root)?;
@@ -97,10 +145,13 @@ fn desktop_send() -> Result<()> {
                 w.click(&format!("agent-{kind}"))?;
                 until(&mut w, "agent", |t| {
                     node(t, "agent-trigger").is_some_and(|n| {
-                        n["text"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .eq_ignore_ascii_case(&kind)
+                        n["text"].as_str().unwrap_or_default().eq_ignore_ascii_case(
+                            if kind == "claude" {
+                                "Claude Code"
+                            } else {
+                                &kind
+                            },
+                        )
                     })
                 })?;
                 until(&mut w, "models", |t| node(t, "model-trigger").is_some())?;
@@ -114,6 +165,14 @@ fn desktop_send() -> Result<()> {
                         .is_some_and(|n| n["text"].to_string().to_lowercase().contains("deepseek"))
                 })?;
                 ensure!(node(&t, "model-input").is_some());
+                if kind == "claude" {
+                    ensure!(
+                        node(&t, "model-option:0").is_some_and(|n| n["text"]
+                            .to_string()
+                            .contains("deepseek-v4.1-flash-1214")),
+                        "unexpected gateway model"
+                    );
+                }
                 w.click("model-option:0")?;
                 w.call("key", &["Escape"])?;
             } else {
@@ -125,21 +184,55 @@ fn desktop_send() -> Result<()> {
                 })?;
                 eprintln!("{kind} restored {:?}", start.elapsed());
             }
-            let token = format!("OK{round}");
-            w.call(
-                "type",
-                &[
-                    "composer",
-                    &format!("Do not use tools or access files. Reply with exactly {token}"),
-                ],
-            )?;
+            let token = if kind == "claude" {
+                format!("{marker}-{round}")
+            } else {
+                format!("OK{round}")
+            };
+            let prompt = if interrupt && round == 1 {
+                "Do not use tools. Write a numbered list of 80 short sentences about clouds."
+                    .to_owned()
+            } else if interrupt {
+                format!("Do not use tools. Reply with exactly {token}")
+            } else if read {
+                "Use Read once on ./fixture.txt in this project. Use no other files or tools. Reply only with the exact file content.".to_owned()
+            } else if kind == "claude" && round > 1 {
+                format!(
+                    "Do not use tools. Repeat the first reply exactly, replacing the final digit with {round}. Output nothing else."
+                )
+            } else {
+                format!("Do not use tools or access files. Reply with exactly {token}")
+            };
+            w.call("type", &["composer", &prompt])?;
             let at = Instant::now();
-            if round == 2 {
-                w.click("send")?;
+            if round == if kind == "claude" { 1 } else { 2 } {
+                w.click(if round == 1 { "run-submit" } else { "send" })?;
             } else {
                 w.call("key", &["Enter"])?;
             }
-            let t = until(&mut w, "reply", |t| {
+            if interrupt && round == 1 {
+                let tree = until(&mut w, "streaming", |t| {
+                    t["status"] == "working"
+                        && prefix(t, "assistant:").is_some_and(|id| {
+                            node(t, id)
+                                .is_some_and(|n| n["text"].as_str().is_some_and(|s| !s.is_empty()))
+                        })
+                })?;
+                topic = prefix(&tree, "project-session:local:local:claude:")
+                    .ok_or_else(|| anyhow::anyhow!("missing isolated topic"))?
+                    .to_owned();
+                let reply = timeline::local_request(
+                    root,
+                    "control",
+                    json!({"type":"interrupt","sessionId":topic.trim_start_matches("project-session:local:"),"machineId":"local","requestId":uuid::Uuid::new_v4().to_string()}),
+                )?;
+                ensure!(reply["ok"] == true, "interrupt rejected");
+                until(&mut w, "interrupted", |t| {
+                    t["status"] == "idle" && node(t, "send").is_some()
+                })?;
+                continue;
+            }
+            let t = until(&mut w, if read { "read fixture" } else { "reply" }, |t| {
                 t["nodes"].as_array().unwrap().iter().any(|n| {
                     n["visible"] == true
                         && n["id"]
@@ -201,11 +294,58 @@ fn desktop_send() -> Result<()> {
                         .await
                 })?
                 .0;
+            if read {
+                let calls = rows
+                    .iter()
+                    .filter(|r| r["kind"] == "tool")
+                    .collect::<Vec<_>>();
+                ensure!(
+                    calls.len() == 1
+                        && calls[0]["name"] == "Read"
+                        && calls[0]["status"] == "completed",
+                    "expected one completed Read"
+                );
+                ensure!(
+                    rows.iter().any(|r| r["kind"] == "result"
+                        && r["callId"] == calls[0]["callId"]
+                        && r["text"].as_str().is_some_and(|s| s.contains(&token))),
+                    "missing matching tool result"
+                );
+                ensure!(
+                    rows.iter()
+                        .filter(|r| r["kind"] == "assistant"
+                            && r["text"].as_str().is_some_and(|s| s.trim() == token))
+                        .count()
+                        == 1
+                );
+                return Ok(());
+            }
             for role in ["user", "assistant"] {
+                if interrupt && role == "user" {
+                    eprintln!(
+                        "stop markers: {}",
+                        rows.iter()
+                            .filter(|r| r["kind"] == "user"
+                                && r["text"] == "[Request interrupted by user]")
+                            .count()
+                    );
+                }
                 ensure!(
                     rows.iter().filter(|r| r["kind"] == role).count() == round,
                     "{role} count"
                 );
+            }
+            if interrupt {
+                let turns = rows
+                    .iter()
+                    .filter(|r| r["kind"] == "user")
+                    .collect::<Vec<_>>();
+                ensure!(
+                    turns[0]["turn"]["status"] == "interrupted"
+                        && turns[1]["turn"]["status"] == "completed",
+                    "unexpected turn statuses"
+                );
+                return Ok(());
             }
             ensure!(
                 !rows

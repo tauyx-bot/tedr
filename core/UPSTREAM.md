@@ -1,5 +1,19 @@
 # Rust Core 来源与验证
 
+同一 Claude 子任务的再委派参考 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/claude/background-tasks/claude-task-invocations.ts`。只接受当前轮已观察到的新 `SendMessage` 调用和明确的 `local_agent` 启动，未覆盖隐式唤醒及任务名册恢复。
+
+Claude 历史参考 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/claude/transcripts/claude-transcript-tail.ts`、`src/main/native-chat/transcript-decoding/transcript-turn-markers.ts` 和 `transcript-line-decoders-claude.ts`。按逻辑父链跨压缩边界，`interruptedMessageId` 区分中断通知和普通用户原文。
+
+Claude 中断终态参考 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/claude/structured/turns/claude-result-outcome.ts` 和 `__fixtures__/claude-lifecycle-capture-interrupt-lost.jsonl`。`aborted_streaming`、`aborted_tools` 优先于错误标记。
+
+Claude MCP 表单参考 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/claude/structured/permissions/claude-mcp-elicitation.ts`。`providers/interactions.rs` 复用现有问答，空表单须人确认，最多四个简单字段；当前所有显示字段均需填写。URL、复杂约束和无法完整展示的表单拒绝，未移植 URL 打开流程。
+
+`providers/orca_claude_patch.rs` 局部适配 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/native-chat/transcript-decoding/claude-edit-patch.ts` 和 `src/main/claude/structured/journal/claude-message-journaling.ts`。单个成功结果的原生补丁转统一差异，不读取现有文件；未移植上游制表符推断。
+
+Claude 任务与上下文参考 Orca `bab3c9a4` 的 `src/main/claude/child-work/claude-child-work-decoder.ts`、`context-usage/claude-context-usage.ts` 和 `structured/permissions/claude-prompt-registry.ts`（Lovecast Inc., MIT）。仅匹配主回答模型的窗口，不以总用量代替上下文；任务按当前连接的任务和调用身份归属，尚未移植重委派和自动唤醒。
+
+`providers/claude.rs` 参考 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/claude/structured/journal/claude-streamed-block-identity.ts`：按原生消息 ID 和同类块次序关联流式及完整正文，未移植 Relay 续传；不按正文猜测或删除标签。
+
 Cursor ACP 参考 Orca `src/main/cursor/cursor-acp-workspace-trust.ts` 的启动参数位置。tedr 按个人项目约定，所有 Cursor ACP 进程默认 `--trust --force`，不维护目录授权表，不修改 Cursor 全局配置；明确拒绝的命令仍由 CLI 拦截。
 
 `protocol/src/timeline/orca_quote.rs` 局部移植 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/shared/native-chat/input/quotes/native-chat-quote-selection.ts` 的格式化与追加函数。测试复用 `input/commands/native-chat-side-chat-command.test.ts` 中的单段及连续引用输入与引用部分断言，不移植侧聊命令和 DOM 选区。

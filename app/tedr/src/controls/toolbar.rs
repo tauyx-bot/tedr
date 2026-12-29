@@ -218,6 +218,7 @@ impl Desk {
                         "codex" => "Codex",
                         "pi" => "Pi",
                         "cursor" => "Cursor",
+                        "claude" => "Claude Code",
                         _ => "",
                     }),
             );

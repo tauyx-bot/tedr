@@ -6,6 +6,7 @@ pub(super) enum Agent {
     Codex,
     Pi,
     Cursor,
+    Claude,
     Custom,
 }
 
@@ -15,6 +16,7 @@ impl Agent {
             Self::Codex => "Codex",
             Self::Pi => "Pi",
             Self::Cursor => "Cursor",
+            Self::Claude => "Claude Code",
             Self::Custom => "自定义命令",
         }
     }
@@ -23,6 +25,7 @@ impl Agent {
             Self::Codex => Some("codex"),
             Self::Pi => Some("pi"),
             Self::Cursor => Some("cursor-agent"),
+            Self::Claude => Some("claude"),
             Self::Custom => None,
         }
     }
@@ -56,7 +59,7 @@ pub(super) fn launch(
         if !model.is_empty() {
             args.extend(["--model".to_owned(), model.to_owned()]);
         }
-        if agent == Agent::Codex && plan {
+        if matches!(agent, Agent::Codex | Agent::Claude) && plan {
             args.push("--plan".into());
         }
         args
@@ -100,6 +103,7 @@ impl Controls {
         self.agent = match machine.and_then(|m| self.agents.get(m)).map(String::as_str) {
             Some("pi") => Agent::Pi,
             Some("cursor") => Agent::Cursor,
+            Some("claude") => Agent::Claude,
             _ => Agent::Codex,
         };
     }

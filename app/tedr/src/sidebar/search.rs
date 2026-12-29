@@ -18,6 +18,7 @@ impl Desk {
             (Some("codex"), "Codex"),
             (Some("pi"), "Pi"),
             (Some("cursor"), "Cursor"),
+            (Some("claude"), "Claude Code"),
         ] {
             menu = menu.child(
                 self.item(

@@ -75,7 +75,9 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 |S26|按钮与 Enter 同时禁用或可用|`first_send_waits_for_ime_commit`、`composer_ime_stays_with_its_draft` 对比组字与确认时的按钮截图并验证提交；`unavailable_keeps_editor`、`timeout_keeps_editor` 验证禁用按钮与 Enter 保留草稿和光标|`ime-preedit` 禁用态与焦点|系统输入法下两种发送入口待验|
 |S27|正式启动和模拟启动差异|部分：非 automation 专项|检查错误分类|核对快捷方式环境、工作区信任、模型配置|
 
-Windows 真实桌面专项仅在获准使用真实模型时执行。先构建隐藏桌面，再单独构建使用正式 Provider 的隔离 Core。`isolated-history` 隔离 tedr 历史扫描并关闭 Codex 目录探测附带的 `thread/list`，不隔离 Agent 自己的登录和原生存储。每次使用全新临时项目，显式设置 `TEDR_REAL_AGENT` 为 `codex`、`cursor` 或 `pi`，执行最后一行。不可用 automation Core 替代 verified 产物。
+Windows 真实桌面专项仅在获准使用真实模型时执行。先构建隐藏桌面，再单独构建使用正式 Provider 的隔离 Core。`isolated-history` 隔离 tedr 历史扫描并关闭 Codex 目录探测附带的 `thread/list`，不隔离 Agent 自己的登录和原生存储。每次使用全新临时项目，显式设置 `TEDR_REAL_AGENT` 为 `codex`、`cursor`、`pi` 或 `claude`。不可用 automation Core 替代 verified 产物。
+
+Claude 专项仅在隔离配置、网关和模型与授权范围一致时执行。先用 `--no-run` 编译，凭据只通过测试进程环境 `TEDR_TEST_MAGPIE_KEY` 注入，不传给 Cargo。`TEDR_REAL_CASE` 留空执行三轮，`read` 验证临时文件与工具身份，`interrupt` 在桌面出现首段正文后通过隔离 Core IPC 中断并从桌面续发，未覆盖系统确认框。遇审批须由用户决定。
 
 ```powershell
 cargo build --release --locked --target-dir target/isolated -p tedr --features automation

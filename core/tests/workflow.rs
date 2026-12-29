@@ -129,6 +129,162 @@ fn has(v: &V, sub: u64, word: &str) -> bool {
             .any(|e| e["text"].as_str().is_some_and(|t| t.contains(word)))
 }
 
+#[tokio::test]
+async fn claude_early_notifications_and_reversed_replies() -> Result<()> {
+    use tedr_core::process::{Incoming, Pipe};
+    let dir = tempfile::tempdir()?;
+    let (pipe, mut rx) = Pipe::mock_claude(dir.path(), env!("CARGO_BIN_EXE_tedr-core"))?;
+    let (a, b) = tokio::try_join!(
+        pipe.call("claude:fixture_reverse", json!({"tag":"a"})),
+        pipe.call("claude:fixture_reverse", json!({"tag":"b"}))
+    )?;
+    assert_eq!((a, b), (json!("a"), json!("b")));
+    for kind in ["system", "control_request"] {
+        assert!(matches!(rx.try_recv(),Ok(Incoming::Notification(v,Some(_))) if v["type"]==kind));
+    }
+    Ok(())
+}
+
+async fn claude_ready(b: &mut Backend, root: &std::path::Path) -> Result<()> {
+    b.call(json!({"type":"models","provider":"claude","cwd":root}))
+        .await?;
+    b.wait(|v| {
+        v["catalogs"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r["agent"] == "claude" && r["models"][0]["id"] == "mock/claude")
+        })
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_interrupt_followup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut b = Backend::launch(dir.path()).await?;
+    claude_ready(&mut b, dir.path()).await?;
+    let reply=b.call(json!({"type":"run","argv":["claude","--model","mock/claude","interrupt-me"],"cwd":dir.path()})).await?;
+    let id = reply["sessionId"].as_str().unwrap();
+    let page = b.watch(id, 1).await?;
+    if !has(&page, 1, "partial reply") {
+        b.wait(|v| has(v, 1, "partial reply")).await?;
+    }
+    b.call(json!({"type":"interrupt","sessionId":id})).await?;
+    recovery::idle(&mut b, id).await?;
+    b.call(json!({"type":"send","sessionId":id,"text":"continue"}))
+        .await?;
+    recovery::idle(&mut b, id).await?;
+    let page = b.watch(id, 2).await?;
+    let rows = entries(&page);
+    let turns = rows
+        .iter()
+        .filter(|r| r["kind"] == "user")
+        .collect::<Vec<_>>();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["turn"]["status"], "interrupted");
+    assert_eq!(turns[1]["turn"]["status"], "completed");
+    assert!(rows.iter().any(|r| r["text"] == "partial reply"));
+    assert_eq!(rows.last().unwrap()["text"], "Mock answer");
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_mcp_answer_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut b = Backend::launch(dir.path()).await?;
+    claude_ready(&mut b, dir.path()).await?;
+    let reply=b.call(json!({"type":"run","argv":["claude","--model","mock/claude","mcp-form"],"cwd":dir.path()})).await?;
+    let id = reply["sessionId"].as_str().unwrap();
+    let sub = 100;
+    b.watch(id, sub).await?;
+    let ask = b
+        .wait(|v| v["sessions"][0]["questionnaire"]["questions"][0]["id"] == "count")
+        .await?;
+    let mut answer = json!({"type":"answer","sessionId":id,"askId":ask["sessions"][0]["questionnaire"]["id"],"answers":{"count":["bad"]}});
+    ensure!(b.call(answer.clone()).await.is_err());
+    answer["answers"]["count"] = json!(["3"]);
+    b.call(answer.clone()).await?;
+    b.wait(|v| has(v, sub, "typed form received")).await?;
+    ensure!(b.call(answer).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_same_input_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut b = Backend::launch(root).await?;
+    claude_ready(&mut b, root).await?;
+    let reply = b
+        .call(json!({"type":"run","argv":["claude","--model","mock/claude","你好"],"cwd":root}))
+        .await?;
+    let id = reply["sessionId"].as_str().unwrap();
+    ensure!(id.starts_with("local:claude:"));
+    recovery::idle(&mut b, id).await?;
+    let mismatch = b
+        .call(json!({"type":"setting","op":"set_model","value":"mock/unconfirmed","sessionId":id}))
+        .await
+        .unwrap_err();
+    ensure!(
+        mismatch.to_string().contains("未确认模型变更"),
+        "{mismatch}"
+    );
+    for n in 1..=3 {
+        if n == 3 {
+            drop(b);
+            b = Backend::launch(root).await?;
+            let saved = b.watch(id, 100).await?;
+            assert_eq!(
+                entries(&saved)
+                    .iter()
+                    .filter(|e| e["text"] == "Mock answer")
+                    .count(),
+                2
+            );
+            b.call(json!({"type":"check","sessionId":id})).await?;
+        }
+        if n > 1 {
+            b.call(json!({"type":"send","sessionId":id,"text":"你好"}))
+                .await?;
+        }
+        recovery::idle(&mut b, id).await?;
+        let page = b.watch(id, n as u64).await?;
+        for (kind, body) in [("user", "你好"), ("assistant", "Mock answer")] {
+            let rows = entries(&page)
+                .iter()
+                .filter(|e| e["kind"] == kind)
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), n, "{kind}: {rows:?}");
+            assert!(rows.iter().all(|e| e["text"] == body));
+        }
+    }
+    b.call(json!({"type":"send","sessionId":id,"text":"parallel-tools"}))
+        .await?;
+    recovery::idle(&mut b, id).await?;
+    drop(b);
+    let mut b = Backend::launch(root).await?;
+    let page = b.watch(id, 104).await?;
+    let all = entries(&page);
+    assert_eq!(all.iter().filter(|v| v["kind"] == "user").count(), 4);
+    assert_eq!(all.last().unwrap()["text"], "Mock answer");
+    assert_eq!(all.iter().filter(|v| v["text"] == "检查文件").count(), 1);
+    for (call, path, status, output) in [
+        ("first", "a.txt", "completed", "found"),
+        ("second", "b.txt", "failed", "missing"),
+    ] {
+        let rows = all
+            .iter()
+            .filter(|v| v["callId"] == call)
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 2, "{all:?}");
+        assert_eq!(rows[0]["name"], "Read");
+        assert_eq!(rows[0]["text"], path);
+        assert_eq!(rows[0]["status"], status);
+        assert_eq!(rows[1]["text"], output);
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn machine_crud_and_read_only_subscription() -> Result<()> {

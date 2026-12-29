@@ -43,6 +43,8 @@ pub struct Model {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Machine {
     #[serde(default)]
+    pub providers: Vec<String>,
+    #[serde(default)]
     pub detail: Option<MachineDetail>,
     pub id: String,
     pub name: String,

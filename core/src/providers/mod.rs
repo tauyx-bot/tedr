@@ -3,12 +3,14 @@ use anyhow::{Result, bail, ensure};
 use serde_json::{Value as V, json};
 use std::{path::Path, time::Duration};
 use tedr_protocol::{Provider, Settings};
+pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod cursor;
 pub(crate) mod events;
 pub(crate) mod interactions;
 mod models;
 pub(crate) mod orca_acp_replay;
+mod orca_claude_patch;
 pub(crate) mod orca_codex_helpers;
 pub(crate) mod orca_codex_image;
 mod orca_pi_failure;
@@ -38,6 +40,7 @@ pub fn items(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 pub struct Agent {
+    claude_blocks: claude::Blocks,
     codex_activity: codex::Activity,
     pi_failure: orca_pi_failure::Failure,
     cursor_activity: cursor::Activity,
@@ -55,8 +58,26 @@ pub struct Agent {
 }
 impl Agent {
     pub async fn start(kind: &str, cwd: &Path) -> Result<(Self, crate::process::Notifications)> {
+        Self::start_session(kind, cwd, None).await
+    }
+    pub async fn start_session(
+        kind: &str,
+        cwd: &Path,
+        native: Option<&str>,
+    ) -> Result<(Self, crate::process::Notifications)> {
         let start = std::time::Instant::now();
-        let (pipe, events) = Pipe::spawn(kind, cwd)?;
+        #[cfg(all(feature = "isolated-history", not(feature = "automation")))]
+        if let Ok(allowed) = std::env::var("TEDR_REAL_AGENT") {
+            ensure!(kind == allowed, "隔离测试未授权此 Agent");
+        }
+        let mut session = String::new();
+        let (pipe, events) = if kind == "claude" {
+            let (cmd, id) = claude::launch(native)?;
+            session = id;
+            Pipe::launch(kind, cwd, cmd)?
+        } else {
+            Pipe::spawn(kind, cwd)?
+        };
         let kind: Provider = kind.parse().map_err(|_| anyhow::anyhow!("未知 Agent"))?;
         let info = json!({"name":"tedr","version":env!("CARGO_PKG_VERSION")});
         let handshake = async {
@@ -66,6 +87,12 @@ impl Agent {
                     ""
                 }
                 Provider::Pi => "",
+                Provider::Claude => {
+                    let init = pipe.call("claude:initialize", json!({})).await?;
+                    ensure!(init.is_object(), "Claude 初始化失败");
+                    let _ = pipe.claude_models.set(claude::models(&init));
+                    ""
+                }
                 Provider::Cursor => cursor::initialize(&pipe, info).await?,
             })
         };
@@ -85,13 +112,14 @@ impl Agent {
             .saturating_sub(pipe.spawn_us.iter().sum());
         Ok((
             Self {
+                claude_blocks: Default::default(),
                 pi_failure: Default::default(),
                 codex_activity: Default::default(),
                 cursor_activity: Default::default(),
                 pipe: pipe.into(),
                 init_us,
                 kind,
-                native: String::new(),
+                native: session,
                 path: None,
                 settings: Settings::default(),
                 full: false,
@@ -106,6 +134,7 @@ impl Agent {
         match self.kind {
             Provider::Codex => self.open_codex(cwd, native).await?,
             Provider::Pi => self.open_pi(native).await?,
+            Provider::Claude => (),
             Provider::Cursor => self.open_cursor(cwd, native).await?,
         }
         ensure!(
@@ -127,6 +156,7 @@ impl Agent {
         match self.kind {
             Provider::Codex => self.configure_codex(field, value).await?,
             Provider::Pi => return self.configure_pi(field, value).await,
+            Provider::Claude => return self.configure_claude(field, value).await,
             Provider::Cursor => return self.configure_cursor(field, value).await,
         }
         if field == "model" && self.settings.model.as_deref() != Some(value) {
@@ -138,6 +168,9 @@ impl Agent {
             _ => self.settings.permission = Some(value.into()),
         };
         Ok(())
+    }
+    pub(crate) fn requires_echo(&self) -> bool {
+        self.kind == Provider::Claude
     }
     pub fn can_steer(&self) -> bool {
         matches!(self.kind, Provider::Codex | Provider::Pi) && !self.turn.is_empty()
@@ -159,7 +192,7 @@ impl Agent {
         let mut input = Vec::new();
         let mut acp = Vec::new();
         match self.kind {
-            Provider::Codex => input.push(json!({"type":"text","text":message})),
+            Provider::Codex | Provider::Claude => input.push(json!({"type":"text","text":message})),
             Provider::Cursor => acp.push(ContentBlock::from(message.to_owned())),
             Provider::Pi => {}
         }
@@ -220,11 +253,15 @@ impl Agent {
                 }
                 Provider::Codex => input.push(json!({"type":"localImage","path":path})),
                 Provider::Pi => input.push(json!({"type":"image","mimeType":mime,"data":data})),
+                Provider::Claude => input.push(json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}})),
                 Provider::Cursor => acp.push(ContentBlock::Image(ImageContent::new(data, mime))),
             }
             saved.push(image);
         }
         if !steer {
+            if self.kind == Provider::Claude {
+                self.claude_blocks.next_turn();
+            }
             self.turn = id.into();
             self.pi_failure = Default::default();
         }
@@ -232,7 +269,8 @@ impl Agent {
             Provider::Codex if steer => self.steer_codex(id, input).await?,
             Provider::Codex => self.send_codex(id, input).await?,
             Provider::Pi => return Ok((saved, self.send_pi(message, input, steer).await?)),
-            Provider::Cursor if steer => bail!("当前会话不支持追加"),
+            Provider::Claude | Provider::Cursor if steer => bail!("当前会话不支持追加"),
+            Provider::Claude => self.pipe.write(json!({"type":"user","session_id":self.native,"uuid":id,"parent_tool_use_id":null,"message":{"role":"user","content":input}})).await?,
             Provider::Cursor => self.send_cursor(id, acp, stop).await?,
         }
         Ok((saved, false))
@@ -241,6 +279,11 @@ impl Agent {
         match self.kind {
             Provider::Codex => self.interrupt_codex().await,
             Provider::Pi => self.interrupt_pi().await,
+            Provider::Claude => self
+                .pipe
+                .call("claude:interrupt", json!({}))
+                .await
+                .map(drop),
             Provider::Cursor => self.interrupt_cursor().await,
         }
     }

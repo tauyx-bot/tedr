@@ -30,6 +30,7 @@ impl Agent {
     pub async fn models(kind: &str, pipe: &Pipe) -> Result<Vec<tedr_protocol::Model>> {
         let mut rows = vec![];
         match kind {
+            "claude" => return Ok(pipe.claude_models.get().cloned().unwrap_or_default()),
             "codex" => {
                 let mut cursor = V::Null;
                 let mut seen = HashSet::new();

@@ -34,10 +34,18 @@ struct MachineForm {
     paused: bool,
 }
 impl Desk {
+    fn machine_supports(&self, machine: &str, name: &str) -> bool {
+        name != "claude"
+            || self
+                .state
+                .data
+                .machines
+                .iter()
+                .any(|m| m.id == machine && m.providers.iter().any(|p| p == name))
+    }
     pub(crate) fn agent_enabled(&self, name: &str) -> bool {
-        self.settings
-            .options
-            .enabled(self.state.machine.as_deref().unwrap_or("local"), name)
+        let machine = self.state.machine.as_deref().unwrap_or("local");
+        self.settings.options.enabled(machine, name) && self.machine_supports(machine, name)
     }
     pub(crate) fn can_chat(&self) -> bool {
         self.provider().is_some_and(|a| self.agent_enabled(a))
@@ -437,8 +445,12 @@ impl Desk {
             ("codex", "Codex   ·   OpenAI App Server"),
             ("pi", "Pi   ·   JSONL RPC"),
             ("cursor", "Cursor   ·   ACP"),
+            ("claude", "Claude Code   ·   Stream JSON"),
         ] {
             let machine = self.settings.selected.clone();
+            if !self.machine_supports(&machine, key) {
+                continue;
+            }
             let enabled = self.settings.options.enabled(&machine, key);
             let toggle = Switch::new(key).checked(enabled).on_change(cx.listener(
                 move |d, on: &bool, _, cx| {

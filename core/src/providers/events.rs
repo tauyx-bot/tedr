@@ -56,6 +56,8 @@ pub(crate) fn tool_status(status: &str, exit: Option<i64>, failed: bool) -> &str
 }
 
 pub(crate) enum Event {
+    IdentityMismatch,
+    Batch(Vec<Event>),
     Receipt(String),
     ReplaceDraft {
         old: String,
@@ -90,6 +92,7 @@ pub(crate) enum Event {
         body: String,
     },
     MessageEnd(Vec<(usize, &'static str, String)>),
+    TextSnapshots(Vec<(String, &'static str, String)>),
     BlockDelta {
         index: usize,
         kind: &'static str,
@@ -103,6 +106,7 @@ pub(crate) enum Event {
     },
     Tool(Vec<Entry>),
     Interaction(Result<Option<Interaction>>),
+    Withdraw(String),
     Usage(tedr_protocol::Usage),
     Config(V),
     Ack(V),
@@ -111,6 +115,29 @@ pub(crate) enum Event {
         error: String,
     },
 }
+impl Agent {
+    pub(crate) fn apply_config(&mut self, config: &V) {
+        match self.kind {
+            Provider::Cursor => {
+                self.config(config);
+            }
+            Provider::Claude => {
+                if let Some(model) = config["model"].as_str().filter(|v| !v.is_empty())
+                    && self.settings.model.as_deref() != Some(model)
+                {
+                    self.settings.model = Some(model.into());
+                    self.settings.thinking = None;
+                    self.settings.usage = None;
+                }
+                if let Some(mode) = config["permission"].as_str().filter(|v| !v.is_empty()) {
+                    self.settings.permission = Some(mode.into());
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
 impl Event {
     pub fn decode<'a>(
         agent: &mut Agent,
@@ -121,6 +148,7 @@ impl Event {
         match agent.kind {
             Provider::Codex => agent.codex_activity.decode(raw, native, turn),
             Provider::Pi => agent.pi_failure.observe(raw, pi::event(raw, tool)),
+            Provider::Claude => agent.claude_blocks.decode(raw, native, turn),
             Provider::Cursor => {
                 let update = &raw["params"]["update"];
                 let previous = cursor::previous(update, tool);

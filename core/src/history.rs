@@ -2,6 +2,7 @@
 use crate::providers::events::{command_text, tool_call, tool_input, tool_result, tool_status};
 use crate::providers::{items, text};
 use anyhow::Result;
+mod claude;
 mod index;
 mod orca_codex;
 pub(crate) use index::codex_index;
@@ -56,6 +57,7 @@ fn mtime(path: &Path) -> u64 {
 /// Lists sessions. `seen` holds file times from the last pass, so unchanged files are not reopened.
 pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>, initial: Option<Vec<V>>) -> Vec<V> {
     let mut out = initial.unwrap_or_else(|| codex_index(home).unwrap_or_default());
+    claude::discover(home, seen, &mut out);
     let mut fresh = |path: &Path| {
         let time = mtime(path);
         seen.insert(path.to_owned(), time) != Some(time)
@@ -181,6 +183,10 @@ pub struct Mark {
     started: Option<u64>,
     native_turn: bool,
     pi_leaf: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claude_leaf: Option<String>,
+    #[serde(skip_serializing_if="HashMap::is_empty")]
+    claude_blocks:HashMap<String,u64>,
     pi_owner: Option<String>,
     pi_notify: Option<String>,
     pi_tree: bool,
@@ -324,7 +330,7 @@ pub(crate) use preview::tail_preview;
 pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     let cursor = path.extension().is_some_and(|x| x == "db");
     let packed = packed(path);
-    let mut pi = if agent == "pi" {
+    let mut branch = if matches!(agent, "pi" | "claude") {
         Some(if let Some(archive) = &packed {
             // Pi's active branch index seeks back to selected records.
             let mut file = tempfile::tempfile()?;
@@ -347,6 +353,7 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
         "codex" => 23,
         "pi" => 22,
         "cursor" => 18,
+        "claude" => 4,
         _ => 3,
     };
     let mut input = None;
@@ -355,7 +362,7 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
         Some(m) if m.offset == 0 => true,
         Some(m) if m.version == version && cursor => true,
         Some(m) if m.version == version && m.checkpoint.is_some() => {
-            let file: &mut dyn Read = match pi.as_mut() {
+            let file: &mut dyn Read = match branch.as_mut() {
                 Some(file) => file,
                 None => input.insert(open()?).as_mut(),
             };
@@ -383,9 +390,13 @@ pub fn read(path: &Path, agent: &str, mark: Option<Mark>) -> Result<News> {
     }
     if cursor {
         reader.cursor(path)?;
-    } else if let Some(mut file) = pi {
+    } else if let Some(mut file) = branch {
         let start = reader.mark.offset;
-        reader.pi_file(&mut file)?;
+        if agent == "claude" {
+            reader.claude_file(&mut file, path)?;
+        } else {
+            reader.pi_file(&mut file)?;
+        }
         let from = if reader.replace {
             digest.reset();
             0
@@ -516,7 +527,7 @@ fn cursor_prose(block: &V) -> Option<(&'static str, &str)> {
         _ => None,
     }
 }
-fn cut(mut s: String) -> String {
+pub(crate) fn cut(mut s: String) -> String {
     if s.len() > OUTPUT {
         s.truncate(s.floor_char_boundary(OUTPUT));
         s.push_str("\n…（输出过长，已截断）");
@@ -679,7 +690,7 @@ impl Reader {
             _ => {}
         }
     }
-    fn pi_image(&mut self, id: String, image: String, output: bool) {
+    fn image(&mut self, id: String, image: String, output: bool) {
         let mut row = json!({"id":id,"kind":"image","text":"","image":image});
         if output {
             row["blocks"] = json!([tedr_protocol::timeline::ContentBlock::OutputImage]);
@@ -709,7 +720,7 @@ impl Reader {
                 self.input(id.clone(), None, &content(&m["content"]), receipt);
                 for (n, block) in items(&m["content"]).iter().enumerate() {
                     if let Some(("image", image)) = crate::providers::pi::block(block) {
-                        self.pi_image(format!("{id}:image:{n}"), image, false);
+                        self.image(format!("{id}:image:{n}"), image, false);
                     }
                 }
             }
@@ -760,7 +771,7 @@ impl Reader {
                 for (n, b) in items(&m["content"]).iter().enumerate() {
                     let id = format!("{id}:{n}");
                     match crate::providers::pi::block(b) {
-                        Some(("image", image)) => self.pi_image(id, image, true),
+                        Some(("image", image)) => self.image(id, image, true),
                         Some((kind, body)) => self.say(id, kind, body),
                         None if b["type"] == "toolCall" => {
                             self.call(text(&b["id"]), text(&b["name"]), &b["arguments"])
