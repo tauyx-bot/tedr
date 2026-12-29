@@ -1,5 +1,5 @@
 use super::model::Row;
-use crate::Desk;
+use crate::timeline::ChatView;
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_kit_assets::IconName;
@@ -20,7 +20,7 @@ pub(super) fn icon(name: IconName, size: f32) -> Svg {
         .text_color(rgb(0x667085))
 }
 
-impl Desk {
+impl ChatView {
     pub(super) fn chat_action(
         &self,
         id: String,
@@ -28,7 +28,7 @@ impl Desk {
         title: &'static str,
         size: f32,
         cx: &Context<Self>,
-        action: impl Fn(&mut Desk, &mut Window, &mut Context<Desk>) + 'static,
+        action: impl Fn(&mut ChatView, &mut Window, &mut Context<ChatView>) + 'static,
     ) -> Div {
         let p = self.p;
         let copied = self.chat.as_ref().and_then(|c| c.display.copied.as_ref()) == Some(&id);
@@ -85,7 +85,7 @@ impl Desk {
                     if let Some(chat) = &desk.chat
                         && let Some(row) = chat.data.rows.iter().find(|r| r.id == id)
                     {
-                        desk.resend(row.id.to_string(), cx);
+                        desk.request(super::view::Action::Resend(row.id.to_string()), cx);
                     }
                 },
             )
@@ -97,32 +97,15 @@ impl Desk {
             "放回输入框编辑",
             22.,
             cx,
-            move |desk, w, cx| {
-                if desk
-                    .state
-                    .current
-                    .as_ref()
-                    .is_none_or(|s| s.write_state != tedr_protocol::WriteState::Writable)
-                {
-                    return;
-                }
-                let Some(field) = &desk.input else { return };
-                if field.read(cx).is_composing() {
-                    return;
-                }
+            move |desk, _, cx| {
                 let Some(chat) = &desk.chat else { return };
                 let Some(row) = chat.data.rows.iter().find(|r| r.id == id) else {
                     return;
                 };
-                let mut text = chat.data.text(row).to_owned();
-                let end = text.len();
-                let draft = field.read(cx).text();
-                if !draft.is_empty() && draft != text {
-                    text.push('\n');
-                    text.push_str(draft);
-                }
-                field.update(cx, |input, cx| input.rewrite(&text, end..end, cx));
-                w.focus(&field.read(cx).focus.clone(), cx);
+                desk.request(
+                    super::view::Action::Edit(chat.data.text(row).to_owned()),
+                    cx,
+                );
             },
         );
         let id = row.id.clone();
@@ -157,7 +140,7 @@ impl Desk {
         &mut self,
         id: &str,
         action: AnswerAction,
-        w: &mut Window,
+        _w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(chat) = &mut self.chat else { return };
@@ -173,20 +156,14 @@ impl Desk {
         if matches!(action, AnswerAction::Retry) {
             if let Some(prompt) = row.prompt {
                 let source = chat.data.prompt_id(prompt);
-                self.resend(source, cx);
+                self.request(super::view::Action::Resend(source), cx);
             }
         } else if let Some(parts) = row.answer.as_deref() {
             let text = chat.data.answer(parts);
             if matches!(action, AnswerAction::Copy) {
                 self.copy_chat(format!("copy-a:{id}"), text, cx);
-            } else if !text.trim().is_empty()
-                && let Some(field) = &self.input
-                && !field.read(cx).is_composing()
-            {
-                let draft = tedr_protocol::timeline::append_quote(field.read(cx).text(), &text);
-                let end = draft.len();
-                field.update(cx, |input, cx| input.rewrite(&draft, end..end, cx));
-                w.focus(&field.read(cx).focus.clone(), cx);
+            } else if !text.trim().is_empty() {
+                self.request(super::view::Action::Quote(text), cx);
             }
         }
         cx.notify();
@@ -229,7 +206,8 @@ impl Desk {
             ("quote", "引用回答", AnswerAction::Quote),
         ] {
             if matches!(action, AnswerAction::Retry) && !retry
-                || matches!(action, AnswerAction::Quote) && self.input.is_none()
+                || matches!(action, AnswerAction::Quote)
+                    && self.mode != tedr_protocol::WatchMode::Interactive
             {
                 continue;
             }

@@ -1,6 +1,6 @@
 # tedr 组件来源表
 
-只读子会话面板参考 Zeron `b0e62255` 的 `shell.rs`、`shell/tabs.rs`、`shell/side_chats.rs`，适配标题栏开关、右侧标签、拖动与任务入口；没有引入文件面板或旁聊写入。主区和右栏复用 `Desk::chat_body`、`Chat`、Sheprd ListState/Glide，各自拥有 GPUI 阅读实例，子视图不连接桌面事件源或草稿后端。
+只读子会话面板参考 Zeron `b0e62255` 的 `shell.rs`、`shell/tabs.rs`、`shell/side_chats.rs`，适配标题栏开关、标签拖动、最近访问回退与任务入口；不引入文件面板或旁聊写入。主区和右栏独立实例化 `ChatView`，共用 Sheprd ListState/Glide 实现、文档缓存和书签预算。仅主区通过 Request 请求桌面编辑草稿。隐藏标签暂停订阅，热书签保留列表，不保存拖动和预览。
 
 会话书签使用 `hashlink::LinkedHashMap`，按机器与会话联合键直接取回。宿主保留 32 个书签、最近 6 个视图和 48 MiB 估算预算，并在替换或淘汰时释放图片。
 

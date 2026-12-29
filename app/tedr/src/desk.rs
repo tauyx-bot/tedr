@@ -88,26 +88,21 @@ impl Desk {
             })
             .detach();
         }
-        let mut desk = Self::reader(state, p, cx);
+        let mut desk = Self::workspace(state, p, cx);
         desk.preferences = drafts::backend(demo, Drafts::preferences);
         desk.store = store;
         desk.settings.loaded = demo;
         desk.sync(cx);
         desk
     }
-    pub(super) fn reader(state: State, p: Palette, cx: &mut Context<Self>) -> Self {
-        cx.on_release(|desk, cx| desk.release_chat_images(cx))
-            .detach();
+    pub(super) fn workspace(state: State, p: Palette, cx: &mut Context<Self>) -> Self {
         Self {
             right: Default::default(),
-            host: None,
+            reader: Self::new_reader(p, cx),
             settings: Default::default(),
             nav: Default::default(),
             preferences: None,
             preference_error: false,
-            rich: Default::default(),
-            bookmarks: Default::default(),
-            chat: None,
             controls: Default::default(),
             #[cfg(feature = "automation")]
             layout: None,
@@ -210,6 +205,7 @@ impl Desk {
         }
     }
     pub(super) fn update_font(&mut self, cx: &mut Context<Self>) {
+        self.update_reader_fonts(cx);
         let p = self.p;
         let size = f32::from(self.state.font);
         for input in self.drafts.values() {
@@ -232,7 +228,8 @@ impl Desk {
         cx.notify();
     }
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
-        self.sync_page();
+        self.sync_page(cx);
+        self.sync_children();
         self.sync_controls(cx);
         self.controls.sync_machine(self.state.machine.as_deref());
         self.select_enabled_agent();

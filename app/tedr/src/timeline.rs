@@ -7,12 +7,39 @@ mod sheprd_pictures;
 mod sheprd_view;
 mod viewport;
 mod zeron_groups;
-use crate::{Desk, Link};
+use crate::{Desk, Link, Palette, Session};
+mod view;
 use gpui::*;
 use model::Transcript;
 use std::collections::HashSet;
 use std::time::Duration;
 use tedr_protocol::timeline::Timeline;
+pub(crate) use view::ChatView;
+
+pub(crate) fn task_state(
+    status: Option<&str>,
+    fallback: tedr_protocol::SessionStatus,
+) -> (tedr_protocol::SessionStatus, &'static str) {
+    use tedr_protocol::SessionStatus::*;
+    let state = match status {
+        Some("running") => Working,
+        Some("waiting" | "blocked") => Blocked,
+        Some("completed") => Finished,
+        Some("failed" | "error") => Error,
+        Some("interrupted" | "stopped") => return (Error, "已中断"),
+        _ => fallback,
+    };
+    (
+        state,
+        match state {
+            Working => "运行中",
+            Blocked => "等待中",
+            Finished => "已结束",
+            Error => "失败",
+            _ => "",
+        },
+    )
+}
 
 #[derive(Default)]
 struct Display {
@@ -23,6 +50,7 @@ struct Display {
 }
 
 pub(crate) struct Bookmark {
+    anchor: Option<navigation::SearchAnchor>,
     view: Option<Box<(Transcript, sheprd_pictures::Pictures)>>,
     groups: HashSet<String>,
     expanded: HashSet<String>,
@@ -66,7 +94,7 @@ pub(super) struct Chat {
 }
 
 impl Chat {
-    fn new(key: (String, String), phase: Phase, cx: &mut Context<Desk>) -> Self {
+    fn new(key: (String, String), phase: Phase, cx: &mut Context<ChatView>) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
@@ -101,6 +129,14 @@ impl Chat {
             };
         }
     }
+    fn restore_position(&mut self) {
+        if self.data.loaded
+            && let Some(mark) = self.restore.take()
+            && let Some(anchor) = mark.anchor
+        {
+            anchor.restore_bookmark(&mut self.data);
+        }
+    }
 
     pub(crate) fn engage(&mut self, text: String) -> Option<u64> {
         if self.phase != Phase::Blank {
@@ -121,12 +157,22 @@ impl Chat {
     }
 }
 
-impl Desk {
+impl ChatView {
     #[cfg(test)]
     pub(crate) fn fixture_chat(&mut self, cx: &mut Context<Self>) -> ListState {
+        let prefix = self.session.as_ref().unwrap().id.clone();
+        self.fixture_text(&prefix, cx)
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_text(&mut self, prefix: &str, cx: &mut Context<Self>) -> ListState {
         use tedr_protocol::timeline::{Batch, Entry};
-        let s = self.state.current.as_ref().unwrap();
-        let mut chat = Chat::new((s.machine_id.clone(), s.id.clone()), Phase::Active, cx);
+        let s = self.session.as_ref().unwrap();
+        let key = (s.machine_id.clone(), s.id.clone());
+        let mut chat = self
+            .chat
+            .take()
+            .filter(|c| c.key == key && c.restore.is_some())
+            .unwrap_or_else(|| Chat::new(key, Phase::Active, cx));
         chat.data.apply(Batch {
             reset: true,
             stale: false,
@@ -137,16 +183,198 @@ impl Desk {
             entries: (0..60)
                 .map(|i| Entry {
                     id: i.to_string(),
-                    text: format!("{} message {i}", s.id),
+                    text: format!("{prefix} message {i}"),
                     kind: if i % 2 == 0 { "user" } else { "assistant" }.into(),
                     ..Default::default()
                 })
                 .collect(),
         });
+        chat.restore_position();
         chat.sync_reading(&self.rich);
         let list = chat.data.feed.list.clone();
         self.chat = Some(chat);
         list
+    }
+    #[cfg(test)]
+    pub(crate) fn active_subscription(&self) -> Option<u64> {
+        let chat = self.chat.as_ref()?;
+        assert_eq!(chat.active, chat.poll.is_some());
+        if !chat.active {
+            return None;
+        }
+        assert_eq!(chat.mode, tedr_protocol::WatchMode::ReadOnly);
+        Some(chat.subscription)
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_delegate(&mut self, complete: bool, cx: &mut Context<Self>) {
+        use tedr_protocol::timeline::{Batch, Entry, MessagePhase, TurnStatus};
+        let key = self.chat.as_ref().unwrap().key.clone();
+        let prompt = String::from("review and verify");
+        if !complete {
+            self.pending_send(&key, "question", Some(&prompt), cx);
+        }
+        let mut entries = vec![Entry {
+            id: "question".into(),
+            kind: "user".into(),
+            text: prompt,
+            ..Default::default()
+        }];
+        entries[0].turn.status = Some(if complete {
+            TurnStatus::Completed
+        } else {
+            TurnStatus::Running
+        });
+        for (id, status) in [("a", "completed"), ("b", "failed")] {
+            let call = format!("helper:{id}");
+            entries.push(Entry {
+                id: call.clone(),
+                call_id: Some(call),
+                name: Some("subagent".into()),
+                kind: "tool".into(),
+                text: format!("task {id}"),
+                status: Some(if complete { status } else { "running" }.into()),
+                ..Default::default()
+            });
+        }
+        if complete {
+            let mut answer = Entry {
+                id: "final".into(),
+                kind: "assistant".into(),
+                text: "review finished".into(),
+                ..Default::default()
+            };
+            answer.turn.phase = MessagePhase::FinalAnswer;
+            entries.push(answer);
+        }
+        for entry in &mut entries {
+            entry.turn.id = "parallel".into();
+        }
+        let chat = self.chat.as_mut().unwrap();
+        chat.data.apply(Batch {
+            reset: false,
+            stale: false,
+            has_more: None,
+            own_turn: None,
+            reason: None,
+            prepend: false,
+            entries,
+        });
+        chat.sync_reading(&self.rich);
+        assert!(chat.data.sending.is_none());
+        let process = chat
+            .data
+            .rows
+            .iter()
+            .find(|r| r.kind.as_ref() == "process")
+            .unwrap();
+        assert_eq!(process.expanded, !complete);
+        if complete {
+            let last = chat.data.rows.last().unwrap();
+            assert_eq!(
+                chat.data.answer(last.answer.as_deref().unwrap()),
+                "review finished"
+            );
+        }
+        self.request(view::Action::TasksChanged, cx);
+        cx.notify();
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_open(&self, id: &str, cx: &mut Context<Self>) {
+        self.request(view::Action::Open(id.into()), cx);
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_task(&mut self, status: &str, cx: &mut Context<Self>) {
+        use tedr_protocol::timeline::{Batch, Entry};
+        self.fixture_chat(cx);
+        self.chat.as_mut().unwrap().data.apply(Batch {
+            reset: true,
+            stale: false,
+            has_more: Some(false),
+            own_turn: None,
+            reason: None,
+            prepend: false,
+            entries: vec![Entry {
+                id: "helper:a".into(),
+                call_id: Some("helper:a".into()),
+                name: Some("subagent".into()),
+                kind: "tool".into(),
+                status: Some(status.into()),
+                ..Default::default()
+            }],
+        });
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_attachment(&mut self, cx: &mut Context<Self>) {
+        use tedr_protocol::timeline::{Batch, ContentBlock, Entry};
+        self.fixture_chat(cx);
+        let data = &mut self.chat.as_mut().unwrap().data;
+        data.apply(Batch {
+            reset: true,
+            stale: false,
+            has_more: Some(false),
+            own_turn: None,
+            reason: None,
+            prepend: false,
+            entries: vec![Entry {
+                id: "attachment".into(),
+                kind: "user".into(),
+                blocks: vec![ContentBlock::InlineImage {
+                    data: "A".repeat(9 * 1024 * 1024),
+                }],
+                ..Default::default()
+            }],
+        });
+        assert!(data.size >= 9 * 1024 * 1024);
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_markdown(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.fixture_chat(cx);
+        let chat = self.chat.as_mut().unwrap();
+        chat.data.rows.truncate(1);
+        chat.data.rows[0].body = text.to_owned().into();
+        chat.data.rows[0].kind = "assistant".into();
+        chat.sync_reading(&self.rich);
+        self.prepare_rich(cx);
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_copy(&mut self) -> String {
+        let chat = self.chat.as_mut().unwrap();
+        let mut copied = String::new();
+        for key in ["ctrl-a", "ctrl-c"] {
+            assert!(chat.reading.reader_key(
+                &Keystroke::parse(key).unwrap(),
+                &chat.data.feed.list,
+                &chat.data.feed.glide,
+                |text| copied = text
+            ));
+        }
+        copied
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_reveal(&mut self, id: &str) {
+        assert!(self.chat.as_mut().unwrap().data.reveal(id, ""));
+    }
+    #[cfg(test)]
+    pub(crate) fn check_fixture(&self, id: &str) {
+        let chat = self.chat.as_ref().unwrap();
+        assert_eq!(chat.key.1, id);
+        assert!(chat.data.loaded);
+        assert_eq!(chat.data.rows.len(), 60);
+        for (i, row) in chat.data.rows.iter().enumerate() {
+            assert_eq!(chat.data.text(row), format!("{id} message {i}"));
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn cached_views(&self) -> (usize, Vec<String>) {
+        let marks = self.bookmarks.borrow();
+        (
+            marks.len(),
+            marks
+                .iter()
+                .filter(|(_, m)| m.view.is_some())
+                .map(|(k, _)| k.1.clone())
+                .collect(),
+        )
     }
     pub(crate) fn pending_send(
         &mut self,
@@ -174,32 +402,34 @@ impl Desk {
             .as_ref()
             .is_some_and(|c| c.phase == Phase::Engaging)
     }
-
-    pub(crate) fn bind_chat(&mut self, machine: &str, id: &str) {
-        let Some(chat) = self
-            .chat
-            .as_mut()
-            .filter(|c| c.phase == Phase::Engaging && c.key.0 == machine)
-        else {
-            return;
-        };
+}
+impl Desk {
+    pub(crate) fn bind_chat(&mut self, machine: &str, id: &str, cx: &mut Context<Self>) {
         let key = (machine.to_owned(), id.to_owned());
-        if let Some(field) = self.drafts.remove(&chat.key) {
+        let old = self.reader.update(cx, |view, _| {
+            let chat = view
+                .chat
+                .as_mut()
+                .filter(|c| c.phase == Phase::Engaging && c.key.0 == machine)?;
+            Some(std::mem::replace(&mut chat.key, key.clone()))
+        });
+        if let Some(field) = old.and_then(|old| self.drafts.remove(&old)) {
             self.drafts.insert(key.clone(), field);
         }
-        chat.key = key;
     }
-    pub(super) fn mark_read(&mut self) {
-        if let Some(chat) = &self.chat
+    pub(super) fn mark_read(&mut self, cx: &App) {
+        if let Some(chat) = &self.reader.read(cx).chat
             && chat.data.loaded
             && chat.data.feed.following()
         {
             self.settings.unread.remove(&chat.key);
         }
     }
+}
+impl ChatView {
     pub(super) fn copy_last_answer(&mut self, cx: &mut Context<Self>) {
         if let Some(chat) = &self.chat {
-            let busy = self.state.current.as_ref().is_some_and(|s| {
+            let busy = self.session.as_ref().is_some_and(|s| {
                 matches!(
                     s.status,
                     tedr_protocol::SessionStatus::Working | tedr_protocol::SessionStatus::Blocked
@@ -221,7 +451,19 @@ impl Desk {
         if let Some(chat) = self.chat.take() {
             chat.pictures.release(cx);
         }
-        for (_, mark) in self.bookmarks.drain() {
+        let mut cache = self.bookmarks.borrow_mut();
+        if !self.primary
+            && let Some(s) = &self.session
+            && let Some(view) = cache
+                .remove(&(s.machine_id.clone(), s.id.clone()))
+                .and_then(|b| b.view)
+        {
+            view.1.release(cx);
+        }
+        if std::rc::Rc::strong_count(&self.bookmarks) > 1 {
+            return;
+        }
+        for (_, mark) in cache.drain() {
             if let Some(view) = mark.view {
                 view.1.release(cx);
             }
@@ -240,9 +482,14 @@ impl Desk {
         chat.pictures.suspend(cx);
         chat.display.menu = None;
         chat.display.copied = None;
-        let cache = &mut self.bookmarks;
+        let mut cache = self.bookmarks.borrow_mut();
         let cacheable = !chat.data.pending_prompt() && chat.data.sending.is_none();
         let mark = Bookmark {
+            anchor: if self.primary {
+                None
+            } else {
+                navigation::SearchAnchor::bookmark(&chat.data)
+            },
             groups: chat.data.groups.clone(),
             expanded: chat.data.expanded.clone(),
             display: chat.display,
@@ -296,19 +543,12 @@ impl Desk {
             "active":c.key.1,"top":list.logical_scroll_top().item_ix,"first":c.data.edge_id(-1),"last":c.data.edge_id(1)})
     }
 
-    pub(super) fn pause_reader(&mut self, cx: &mut App) {
-        if let Some(chat) = self.chat.as_mut()
-            && chat.active
-        {
-            chat.pictures.suspend(cx);
-            chat.active = false;
-            chat.poll = None;
-            chat.reading.release();
-        }
+    pub(super) fn pause_reader(&mut self, cx: &mut Context<Self>) {
+        self.remember_chat(cx);
     }
     pub(super) fn sync_chat(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = &self.state.current else {
-            if let Some(key) = self.composer_key() {
+        let Some(s) = &self.session else {
+            if let Some(key) = self.draft.clone() {
                 if self
                     .chat
                     .as_ref()
@@ -325,32 +565,29 @@ impl Desk {
         };
         let key = (s.machine_id.clone(), s.id.clone());
         let capable = s.capabilities.iter().any(|v| v == "timeline");
-        let mode = if self.host.is_some()
-            || !self.settings.loaded
-            || !self.settings.options.enabled(&key.0, &s.agent)
-            || (s.write_state == tedr_protocol::WriteState::Unavailable
-                && !self.state.sessions.iter().any(|row| row.id == s.id))
-        {
-            tedr_protocol::WatchMode::ReadOnly
-        } else {
-            tedr_protocol::WatchMode::Interactive
-        };
-        #[cfg(feature = "automation")]
-        let mode = if std::env::var_os("TEDR_AUDIT_READ_ONLY").is_some() {
-            tedr_protocol::WatchMode::ReadOnly
-        } else {
-            mode
-        };
+        let mode = self.mode;
         if self.chat.as_ref().is_some_and(|c| c.key != key) {
             self.remember_chat(cx);
         }
-        let online = self.state.link == Link::Live
-            && self
-                .state
-                .data
-                .machines
-                .iter()
-                .any(|m| m.id == key.0 && m.online);
+        if self.chat.is_none()
+            && let Some(mut mark) = self.bookmarks.borrow_mut().remove(&key)
+        {
+            let mut chat = Chat::new(key.clone(), Phase::Active, cx);
+            if let Some(view) = mark.view.take() {
+                (chat.data, chat.pictures) = *view;
+                if self.primary {
+                    chat.data.feed.jump();
+                }
+                chat.nav.dirty = true;
+                chat.sync_reading(&self.rich);
+            }
+            chat.display = std::mem::take(&mut mark.display);
+            if !chat.data.loaded {
+                chat.restore = Some(mark);
+            }
+            self.chat = Some(chat);
+        }
+        let online = self.online;
         if !online || !capable {
             if let Some(chat) = &mut self.chat {
                 chat.poll = None;
@@ -364,17 +601,9 @@ impl Desk {
             }
             return;
         }
-        let cache = &mut self.bookmarks;
-        let chat = self.chat.get_or_insert_with(|| {
-            let mut chat = Chat::new(key.clone(), Phase::Active, cx);
-            chat.restore = cache.remove(&key);
-            if let Some(view) = chat.restore.as_mut().and_then(|b| b.view.take()) {
-                (chat.data, chat.pictures) = *view;
-                chat.data.feed.jump();
-                chat.nav.dirty = true;
-            }
-            chat
-        });
+        let chat = self
+            .chat
+            .get_or_insert_with(|| Chat::new(key.clone(), Phase::Active, cx));
         if chat.active && chat.mode == mode {
             return;
         }
@@ -431,6 +660,18 @@ impl Desk {
                                     chat.append_outline(e);
                                 }
                             }
+                            if batch.reset
+                                || batch
+                                    .entries
+                                    .iter()
+                                    .any(|e| e.name.as_deref() == Some("subagent"))
+                            {
+                                cx.emit(view::Request {
+                                    key: chat.key.clone(),
+                                    instance: chat.local_id,
+                                    action: view::Action::TasksChanged,
+                                });
+                            }
                             let browsing = chat.live.is_some();
                             if let Some(live) = &mut chat.live {
                                 if batch.own_turn.is_none() {
@@ -470,11 +711,7 @@ impl Desk {
                                 desk.sync_chat(cx);
                                 return false;
                             }
-                            if chat.data.loaded
-                                && let Some(mark) = chat.restore.take()
-                            {
-                                chat.display = mark.display;
-                            }
+                            chat.restore_position();
                             chat.sync_from(
                                 &desk.rich,
                                 if browsing { 0 } else { chat.data.changed_from },

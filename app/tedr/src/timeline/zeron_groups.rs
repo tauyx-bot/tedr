@@ -105,16 +105,62 @@ pub(super) fn rows_for_entry(
     let mut segments = Vec::new();
     let helpers = visible
         .iter()
-        .all(|&i| entry(i).tool_class() == ToolClass::SubAgent);
+        .any(|&i| entry(i).name.as_deref() == Some("subagent"))
+        && visible
+            .iter()
+            .all(|&i| entry(i).tool_class() == ToolClass::SubAgent);
     if helpers {
-        let label = if running.is_some() {
-            "正在执行"
-        } else if failed > 0 {
-            "已结束"
+        let mut tasks = HashMap::new();
+        for &i in &visible {
+            let e = entry(i);
+            if e.name.as_deref() != Some("subagent") {
+                continue;
+            }
+            let key = e
+                .call_id
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .unwrap_or(&e.id);
+            let status = e.status.as_deref();
+            if !tedr_protocol::timeline::Entry::stale_snapshot(
+                tasks.get(key).copied().flatten(),
+                status,
+                false,
+                false,
+            ) {
+                tasks.insert(key, status);
+            }
+        }
+        let count = tasks.len();
+        let mut totals = [0usize; 6];
+        for state in tasks.values() {
+            totals[match state {
+                Some("completed") => 0,
+                Some("running") => 1,
+                Some("waiting" | "blocked") => 2,
+                Some("failed" | "error") => 3,
+                Some("interrupted" | "stopped") => 4,
+                _ => 5,
+            }] += 1;
+        }
+        failed = totals[3];
+        running = (totals[1] + totals[2] > 0).then_some("subagent");
+        if totals[0] == count {
+            segments.push(format!("已完成 {count} 个子任务"));
+        } else if totals[1] == count {
+            segments.push(format!("正在执行 {count} 个子任务"));
         } else {
-            "已完成"
-        };
-        segments.push(format!("{label} {} 个子任务", visible.len()));
+            segments.push(format!("{count} 个子任务"));
+            for (n, status) in
+                totals
+                    .into_iter()
+                    .zip(["完成", "运行中", "等待中", "失败", "中断", "状态未知"])
+            {
+                if n > 0 {
+                    segments.push(format!("{n} 个{status}"));
+                }
+            }
+        }
         other = 0;
     }
     if thoughts > 0 {
@@ -144,7 +190,7 @@ pub(super) fn rows_for_entry(
     if other > 0 {
         segments.push(format!("调用 {other} 次工具"));
     }
-    if failed > 0 {
+    if failed > 0 && !helpers {
         segments.push(format!("{failed} 项失败"));
     }
     if running.is_some() && !helpers {

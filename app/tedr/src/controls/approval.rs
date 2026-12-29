@@ -51,7 +51,7 @@ impl Desk {
                     chat_list::rows::patch(&change.diff)
                         .render(chat_list::Ink {
                             surface: p.sidebar,
-                            ..self.chat_ink()
+                            ..crate::rich::ink(p)
                         })
                         .rounded_md(),
                 );

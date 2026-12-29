@@ -13,6 +13,8 @@ pub(crate) struct Helpers {
     parents: HashMap<String, String>,
     #[serde(default)]
     settled: std::collections::HashSet<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    retired: HashMap<String, std::collections::HashSet<String>>,
 }
 
 fn label(prompt: &str) -> String {
@@ -60,11 +62,12 @@ impl Helpers {
         let status = match state {
             "notFound" | "not_found" => return vec![],
             "completed" => "completed",
+            "blocked" | "waiting" => "waiting",
             "errored" | "failed" => "failed",
             "shutdown" | "interrupted" => "interrupted",
             _ => "running",
         };
-        if status == "running" {
+        if matches!(status, "running" | "waiting") {
             if self.settled.contains(id) {
                 return vec![];
             }
@@ -151,6 +154,25 @@ impl Helpers {
         let states = item.get("agentsStates").unwrap_or(&item["agents_states"]);
         let mut rows = Vec::new();
         for id in receivers {
+            if self
+                .retired
+                .get(&id)
+                .is_some_and(|turns| turns.contains(turn))
+            {
+                continue;
+            }
+            if matches!(text(&item["tool"]), "spawnAgent" | "spawn_agent")
+                && !turn.is_empty()
+                && let Some(old) = self.parents.get_mut(&id)
+                && old != turn
+            {
+                self.retired
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(std::mem::replace(old, turn.into()));
+                self.settled.remove(&id);
+                self.labels.remove(&id);
+            }
             if !turn.is_empty() {
                 self.parents
                     .entry(id.clone())
@@ -166,6 +188,33 @@ impl Helpers {
         }
         rows
     }
+}
+
+#[test]
+fn helper_wait_is_not_terminal_and_only_new_spawn_reopens() {
+    use serde_json::json;
+    let mut h = Helpers::default();
+    let spawn = json!({"tool":"spawnAgent","id":"s","receiverThreadIds":["a"]});
+    let wait = json!({"tool":"wait","id":"w","receiverThreadIds":["a"],"agentsStates":{"a":{"status":"blocked"}}});
+    h.call(&spawn, false, "first");
+    assert_eq!(
+        h.call(&wait, false, "first")[0].status.as_deref(),
+        Some("waiting")
+    );
+    assert_eq!(h.rows("a", "running", "").len(), 1);
+    h.rows("a", "completed", "ok");
+    assert!(h.call(&wait, false, "second").is_empty());
+    assert!(h.call(&spawn, false, "first").is_empty());
+    let mut next = spawn.clone();
+    next["id"] = json!("new");
+    let rows = h.call(&next, false, "second");
+    assert_eq!(rows[0].turn.id, "second");
+    assert_eq!(rows[0].status.as_deref(), Some("running"));
+    h.rows("a", "completed", "new result");
+    let mut restored: Helpers = serde_json::from_value(json!(h)).unwrap();
+    assert!(restored.call(&spawn, false, "first").is_empty());
+    assert_eq!(restored.parents["a"], "second");
+    assert!(restored.rows("a", "running", "").is_empty());
 }
 
 #[test]

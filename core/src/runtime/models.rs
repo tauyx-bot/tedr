@@ -181,6 +181,7 @@ impl Core {
                     this.index(items(&v["data"]).iter().filter(|t|t["id"].is_string()).map(|t|json!({
                         "native":t["id"],"source":t["source"],"threadSource":t["threadSource"],
                         "parentThreadId":t["parentThreadId"],"agent":"codex","cwd":t["cwd"],
+                        "agentNickname":t["agentNickname"],"agentRole":t["agentRole"],
                         "title":t["name"].as_str().unwrap_or(text(&t["preview"])),
                         "updatedAt":t["updatedAt"].as_u64().unwrap_or(0)*1000,"path":t["path"]
                     })).collect()).await;

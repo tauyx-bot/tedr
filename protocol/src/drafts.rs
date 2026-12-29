@@ -29,6 +29,7 @@ pub struct Preferences {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
 #[serde(default)]
 pub struct DesktopOptions {
+    pub right_width: Option<f32>,
     pub placement: Option<[i32; 5]>,
     pub disabled: std::collections::HashMap<String, Vec<String>>,
     pub tray: bool,
@@ -41,6 +42,7 @@ pub struct DesktopOptions {
 impl Default for DesktopOptions {
     fn default() -> Self {
         Self {
+            right_width: None,
             placement: None,
             disabled: Default::default(),
             tray: true,
@@ -59,6 +61,16 @@ impl DesktopOptions {
             .get(machine)
             .is_some_and(|v| v.iter().any(|a| a == agent))
     }
+}
+
+#[test]
+fn right_width_round_trips_and_missing_values_use_default() {
+    let mut prefs: Preferences = serde_json::from_str(r#"{"desktop":{}}"#).unwrap();
+    assert_eq!(prefs.desktop.right_width, None);
+    prefs.desktop.right_width = Some(614.);
+    let saved = serde_json::to_vec(&prefs).unwrap();
+    let restored: Preferences = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(restored.desktop.right_width, Some(614.));
 }
 
 pub struct Drafts {

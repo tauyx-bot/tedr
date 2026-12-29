@@ -1,4 +1,4 @@
-use crate::Desk;
+use crate::timeline::ChatView;
 use chat_list::{Document, Ink};
 use gpui::{AppContext, Context, SharedString};
 use hashlink::LinkedHashMap;
@@ -14,14 +14,31 @@ struct Cached {
 }
 #[derive(Default)]
 pub(crate) struct Cache {
-    pending: Vec<Job>,
-    entries: LinkedHashMap<Job, Cached>,
+    pub docs: std::rc::Rc<std::cell::RefCell<Documents>>,
     pub scanned: Option<(u64, u64, usize)>,
+}
+#[derive(Default)]
+pub(crate) struct Documents {
+    pending: std::collections::HashMap<Job, Vec<(gpui::WeakEntity<ChatView>, u64)>>,
+    deferred: Vec<gpui::WeakEntity<ChatView>>,
+    entries: LinkedHashMap<Job, Cached>,
     bytes: usize,
 }
 impl Cache {
+    fn insert(&self, job: Job, doc: Option<Document>) {
+        self.docs.borrow_mut().insert(job, doc);
+    }
     pub fn contains(&self, job: &Job) -> bool {
-        self.entries.contains_key(job)
+        self.docs.borrow().entries.contains_key(job)
+    }
+}
+impl Documents {
+    #[cfg(test)]
+    pub(crate) fn outstanding(&self) -> (usize, usize) {
+        (
+            self.pending.len(),
+            self.pending.values().map(Vec::len).sum(),
+        )
     }
     pub fn get(&self, body: &SharedString, user: bool) -> Option<&Document> {
         self.entries
@@ -48,7 +65,7 @@ impl Cache {
 }
 #[test]
 fn replacing_and_evicting_documents_releases_the_old_keys() {
-    let mut cache = Cache::default();
+    let cache = Cache::default();
     let key = |i: usize| Job {
         text: format!("# {i}").into(),
         user: false,
@@ -60,26 +77,29 @@ fn replacing_and_evicting_documents_releases_the_old_keys() {
     cache.insert(key(256), None);
     assert!(cache.contains(&key(0)));
     assert!(!cache.contains(&key(1)));
-    assert!(cache.entries.front().is_some_and(|(k, _)| k == &key(2)));
-    assert_eq!(cache.entries.len(), 256);
-    assert_eq!(cache.bytes, 0);
+    let docs = cache.docs.borrow();
+    assert!(docs.entries.front().is_some_and(|(k, _)| k == &key(2)));
+    assert_eq!(docs.entries.len(), 256);
+    assert_eq!(docs.bytes, 0);
 }
 
-impl Desk {
+pub(crate) fn ink(p: crate::Palette) -> Ink {
+    Ink {
+        text: p.text,
+        surface: p.hover,
+        border: p.border,
+        muted: p.muted,
+        accent: p.accent,
+        added: p.online,
+        removed: 0xc93a3a,
+    }
+}
+impl ChatView {
     pub(crate) fn chat_ink(&self) -> Ink {
-        let p = self.p;
-        Ink {
-            text: p.text,
-            surface: p.hover,
-            border: p.border,
-            muted: p.muted,
-            accent: p.accent,
-            added: p.online,
-            removed: 0xc93a3a,
-        }
+        ink(self.p)
     }
     pub(super) fn prepare_rich(&mut self, cx: &mut Context<Self>) {
-        #[cfg(all(windows, not(feature = "automation")))]
+        #[cfg(all(windows, not(test), not(feature = "automation")))]
         if crate::tray::hidden() {
             return;
         }
@@ -88,13 +108,22 @@ impl Desk {
         };
         let mut changed = false;
         for job in jobs {
-            if self.rich.pending.contains(&job) {
-                continue;
-            }
             let structured = job.text.len() <= 8192;
-            if self.rich.pending.len() >= if structured { 8 } else { 2 } {
-                self.rich.scanned = None;
-                continue;
+            let reader = cx.weak_entity();
+            {
+                let mut docs = self.rich.docs.borrow_mut();
+                if let Some(waiting) = docs.pending.get_mut(&job) {
+                    waiting.retain(|(v, _)| v != &reader);
+                    waiting.push((reader, local));
+                    continue;
+                }
+                if docs.pending.len() >= if structured { 8 } else { 2 } {
+                    self.rich.scanned = None;
+                    if !docs.deferred.contains(&reader) {
+                        docs.deferred.push(reader);
+                    }
+                    continue;
+                }
             }
             let ink = self.chat_ink();
             let finish = if structured {
@@ -113,8 +142,13 @@ impl Desk {
                 None
             };
             let staged = finish.is_some();
-            self.rich.pending.push(job.clone());
-            cx.spawn(async move |this, cx| {
+            self.rich
+                .docs
+                .borrow_mut()
+                .pending
+                .insert(job.clone(), vec![(reader, local)]);
+            let shared = std::rc::Rc::downgrade(&self.rich.docs);
+            cx.spawn(async move |_, cx| {
                 let (job, doc) = cx
                     .background_spawn(async move {
                         let doc = match finish {
@@ -124,34 +158,41 @@ impl Desk {
                         (job, doc)
                     })
                     .await;
-                let _ = this.update(cx, |desk, cx| {
-                    desk.rich.pending.retain(|j| j != &job);
-                    if !desk.rich_target(local, &job) {
-                        // Finish a shared provisional document without touching the active list.
-                        if staged && desk.rich.contains(&job) {
-                            desk.rich.insert(job, doc);
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                let new_structure = !staged && doc.is_some();
+                let measure = new_structure || doc.as_ref().is_some_and(|d| d.texture_bytes() != 0);
+                let (waiting, deferred) = {
+                    let mut docs = shared.borrow_mut();
+                    let waiting = docs.pending.remove(&job).unwrap_or_default();
+                    docs.insert(job.clone(), doc);
+                    (waiting, std::mem::take(&mut docs.deferred))
+                };
+                for (reader, local) in waiting {
+                    let _ = reader.update(cx, |view, cx| {
+                        if !view.rich_target(local, &job) {
+                            return;
                         }
-                        desk.rich.scanned = None;
+                        if measure {
+                            view.remeasure_rich(&job);
+                        }
+                        if new_structure && let Some(chat) = &mut view.chat {
+                            chat.sync_reading(&view.rich);
+                        }
                         cx.notify();
-                        return;
-                    }
-                    let new_structure = !staged && doc.is_some();
-                    if new_structure || doc.as_ref().is_some_and(|d| d.texture_bytes() != 0) {
-                        desk.remeasure_rich(&job);
-                    }
-                    desk.rich.insert(job, doc);
-                    if new_structure && let Some(chat) = &mut desk.chat {
-                        chat.sync_reading(&desk.rich);
-                    }
-                    cx.notify();
-                });
+                    });
+                }
+                for reader in deferred {
+                    let _ = reader.update(cx, |_, cx| cx.notify());
+                }
             })
             .detach();
         }
         if changed && let Some(chat) = &mut self.chat {
             chat.sync_reading(&self.rich);
         }
-        if self.rich.scanned.is_none() && self.rich.pending.is_empty() {
+        if self.rich.scanned.is_none() && self.rich.docs.borrow().pending.is_empty() {
             cx.notify();
         }
     }

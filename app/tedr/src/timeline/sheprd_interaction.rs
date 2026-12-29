@@ -1,6 +1,6 @@
-// Modified for tedr: route sheprd's chat selection through the one active Desk pane.
+// Each ChatView owns its selection; prepared documents are workspace-wide.
 use super::Chat;
-use crate::{Desk, rich::Cache};
+use crate::{rich::Cache, timeline::ChatView};
 use gpui::*;
 
 impl Chat {
@@ -8,6 +8,7 @@ impl Chat {
         self.sync_from(rich, 0);
     }
     pub(super) fn sync_from(&mut self, rich: &Cache, first: usize) {
+        let rich = rich.docs.borrow();
         self.reading.sync(
             first,
             self.data.rows[first..].iter().map(|r| {
@@ -30,7 +31,7 @@ impl Chat {
     }
 }
 
-impl Desk {
+impl ChatView {
     pub(super) fn press_text(
         &mut self,
         e: &MouseDownEvent,

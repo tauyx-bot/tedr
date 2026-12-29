@@ -4,7 +4,7 @@ use super::*;
 
 impl Desk {
     pub(super) fn warm_agent(&mut self, cx: &mut Context<Self>) {
-        if !self.is_home() || self.engaging() || !self.settings.loaded {
+        if !self.is_home() || self.reader.read(cx).engaging() || !self.settings.loaded {
             return;
         }
         let (Some(machine), Some(cwd), Some(provider)) = (
@@ -303,7 +303,7 @@ impl Desk {
         }
         let (settings, send) = self.toolbar(&key, self.body_width(window), cx);
         let card = super::sheprd_composer::ComposerParts {
-            chips: if self.engaging() && self.is_home() {
+            chips: if self.reader.read(cx).engaging() && self.is_home() {
                 None
             } else {
                 self.attachment_strip(&key, cx)

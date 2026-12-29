@@ -68,6 +68,7 @@ pub(super) struct Transcript {
     pub sending: Option<String>,
     tail: (usize, usize),
     messages: Vec<Message>,
+    helpers: std::collections::HashMap<String, usize>,
     pub expanded: HashSet<String>,
     pub groups: HashSet<String>,
     pub preserve_reading: bool,
@@ -191,6 +192,22 @@ impl Transcript {
     }
     pub fn preview(&self, row: &Row) -> &str {
         &self.messages[row.message].entry.text
+    }
+    pub(super) fn helper_status(&self, native: &str) -> Option<&str> {
+        self.messages
+            .get(*self.helpers.get(native)?)?
+            .entry
+            .status
+            .as_deref()
+    }
+    pub(super) fn task_row_status(&self, row: &Row) -> Option<&str> {
+        let e = &self.messages.get(row.message)?.entry;
+        let latest = self
+            .helpers
+            .get(self.helper(row)?)
+            .and_then(|i| self.messages.get(*i))
+            .filter(|m| m.entry.turn.id == e.turn.id);
+        latest.map_or(e, |m| &m.entry).status.as_deref()
     }
     pub(super) fn helper(&self, row: &Row) -> Option<&str> {
         self.messages
@@ -434,6 +451,8 @@ impl Transcript {
                         && tool.turn.id == entry.turn.id
                         && !tool.removed()
                         && tool.status != entry.status
+                        && !(tool.tool_class() == tedr_protocol::timeline::ToolClass::SubAgent
+                            && entry.stale_replay(tool))
                     {
                         tool.status = entry.status;
                         changed = true;
@@ -476,6 +495,12 @@ impl Transcript {
                     continue;
                 }
                 let m = &mut self.messages[index];
+                if entry.same_item(&m.entry)
+                    && entry.tool_class() == tedr_protocol::timeline::ToolClass::SubAgent
+                    && entry.stale_replay(&m.entry)
+                {
+                    continue;
+                }
                 if m.entry != entry {
                     update_blocks(&entry, &mut m.blocks);
                     m.entry = entry;
@@ -527,7 +552,27 @@ impl Transcript {
             self.has_more = true;
         }
         self.size = total;
-        let live: HashSet<_> = self.messages.iter().map(|m| m.entry.id.as_str()).collect();
+        self.helpers.clear();
+        let mut live = HashSet::with_capacity(self.messages.len());
+        for (i, m) in self.messages.iter().enumerate() {
+            let e = &m.entry;
+            live.insert(e.id.as_str());
+            if e.name.as_deref() == Some("subagent")
+                && let Some(native) = e.call_id.as_deref().and_then(|s| s.strip_prefix("helper:"))
+                && !self.helpers.get(native).is_some_and(|&old| {
+                    let prev = &self.messages[old].entry;
+                    prev.turn.id == e.turn.id
+                        && Entry::stale_snapshot(
+                            prev.status.as_deref(),
+                            e.status.as_deref(),
+                            false,
+                            false,
+                        )
+                })
+            {
+                self.helpers.insert(native.to_owned(), i);
+            }
+        }
         self.expanded.retain(|id| live.contains(id.as_str()));
         self.groups
             .retain(|id| id.starts_with("turn:") || live.contains(id.as_str()));

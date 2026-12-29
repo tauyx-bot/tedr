@@ -1,6 +1,75 @@
 use super::*;
 
 #[test]
+fn single_helper_exposes_direct_entry_and_linked_output() {
+    let mut t = Transcript::default();
+    let mut b = batch("");
+    b.entries = vec![
+        Entry {
+            id: "helper:a".into(),
+            kind: "tool".into(),
+            call_id: Some("helper:a".into()),
+            name: Some("subagent".into()),
+            text: "review".into(),
+            status: Some("running".into()),
+            ..Default::default()
+        },
+        Entry {
+            id: "result".into(),
+            kind: "result".into(),
+            call_id: Some("helper:a".into()),
+            text: "details".into(),
+            ..Default::default()
+        },
+    ];
+    for entry in &mut b.entries {
+        entry.turn.id = "review".into();
+    }
+    b.entries[0].turn.status = Some(tedr_protocol::timeline::TurnStatus::Running);
+    t.apply(b);
+    assert!(!t.rows.iter().any(|r| r.kind.as_ref() == "tools"));
+    let task = t.rows.iter().find(|r| r.kind.as_ref() == "tool").unwrap();
+    assert_eq!(t.helper(task), Some("a"));
+    assert_eq!(t.task_row_status(task), Some("running"));
+    t.toggle("helper:a");
+    assert!(t.rows.iter().any(|r| r.body.as_ref() == "details"));
+}
+
+#[test]
+fn task_summary_deduplicates_delegates_not_followups() {
+    let mut t = Transcript::default();
+    let tool = |id: &str, call: &str, name: &str, status: &str| Entry {
+        id: id.into(),
+        kind: "tool".into(),
+        name: Some(name.into()),
+        call_id: Some(call.into()),
+        status: Some(status.into()),
+        text: "review".into(),
+        ..Default::default()
+    };
+    let mut b = batch("");
+    b.entries = vec![
+        tool("1", "helper:a", "subagent", "completed"),
+        tool("2", "helper:b", "subagent", "failed"),
+        tool("3", "send", "send_input", "completed"),
+        tool("4", "helper:a", "subagent", "running"),
+    ];
+    t.apply(b);
+    let group = super::super::zeron_groups::rows_for_entry(&t.messages, 0..4, false).unwrap();
+    assert_eq!(group.summary, "2 个子任务 · 1 个完成 · 1 个失败");
+    assert_eq!(group.visible.len(), 4);
+    let settled = super::super::zeron_groups::rows_for_entry(&t.messages, 0..4, true).unwrap();
+    assert!(settled.done && settled.failed);
+    assert_eq!(t.helper_status("a"), Some("completed"));
+    assert_eq!(t.helper_status("b"), Some("failed"));
+    assert_eq!(t.helper_status("send"), None);
+    let mut late = batch("");
+    late.entries = vec![tool("1", "helper:a", "subagent", "running")];
+    t.apply(late);
+    assert_eq!(t.messages[0].entry.status.as_deref(), Some("completed"));
+}
+
+#[test]
 fn host_only_positions_for_navigation() {
     use std::path::Path;
     fn check(path: &Path) {

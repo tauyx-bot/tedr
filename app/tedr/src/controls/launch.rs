@@ -226,7 +226,10 @@ impl Desk {
                 message.push_str(&file.name());
             }
         }
-        let Some(local_id) = self.chat.as_mut().and_then(|chat| chat.engage(message)) else {
+        let Some(local_id) = self.reader.update(cx, |v, cx| {
+            cx.notify();
+            v.chat.as_mut().and_then(|chat| chat.engage(message))
+        }) else {
             return;
         };
         self.controls.menu = None;
@@ -239,10 +242,20 @@ impl Desk {
             let reply = receive(rx, cx).await;
             let _ = this.update(cx, |desk, cx| {
                 desk.controls.pending.remove(&key);
-                let owns = desk.chat.as_ref().is_some_and(|c| c.owns_send(local_id));
+                let owns = desk
+                    .reader
+                    .read(cx)
+                    .chat
+                    .as_ref()
+                    .is_some_and(|c| c.owns_send(local_id));
                 if !matches!(&reply, Reply::Started(_)) {
-                    if let Some(chat) = desk.chat.as_mut().filter(|c| c.owns_send(local_id)) {
-                        chat.reject();
+                    if owns {
+                        desk.reader.update(cx, |v, cx| {
+                            if let Some(chat) = &mut v.chat {
+                                chat.reject();
+                                cx.notify();
+                            }
+                        });
                     }
                     field.update(cx, |f, cx| {
                         if !f.is_composing() {

@@ -7,7 +7,7 @@ use gpui_component::{
 use tedr_protocol::control::{Action, Reply, submit};
 
 type Hit = (i64, String, String);
-struct SearchAnchor {
+pub(super) struct SearchAnchor {
     row_id: chat_list::EntryId,
     entry_id: SharedString,
     fallback_ix: usize,
@@ -15,6 +15,25 @@ struct SearchAnchor {
 }
 
 impl SearchAnchor {
+    pub(super) fn bookmark(data: &Transcript) -> Option<Self> {
+        if data.feed.following() {
+            return None;
+        }
+        Self::capture(&data.rows, data.feed.list.logical_scroll_top())
+    }
+    pub(super) fn restore_bookmark(self, data: &mut Transcript) {
+        if data.rows.iter().any(|row| row.id == self.entry_id) {
+            self.restore(data);
+        }
+    }
+    fn restore(self, data: &mut Transcript) -> bool {
+        if let Some(top) = self.resolve(&data.rows) {
+            data.feed.hold();
+            data.feed.list.scroll_to(top);
+            return true;
+        }
+        false
+    }
     fn capture(rows: &[model::Row], scroll_top: ListOffset) -> Option<Self> {
         let fallback_ix = scroll_top.item_ix.min(rows.len().checked_sub(1)?);
         let row = &rows[fallback_ix];
@@ -158,7 +177,7 @@ impl Chat {
     }
 }
 
-impl Desk {
+impl ChatView {
     fn close_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.chat.as_mut() else { return };
         c.nav.query = None;
@@ -178,10 +197,7 @@ impl Desk {
             c.data.groups = origin.groups;
             c.data.expanded = origin.expanded;
             c.data.restore_folds();
-            if let Some(top) = origin.anchor.and_then(|a| a.resolve(&c.data.rows)) {
-                c.data.feed.hold();
-                c.data.feed.list.scroll_to(top);
-            } else {
+            if !origin.anchor.is_some_and(|a| a.restore(&mut c.data)) {
                 c.data.feed.jump();
             }
             c.sync_reading(&self.rich);
@@ -440,13 +456,20 @@ impl Desk {
         self.navigate_to(id, 0, cx);
     }
 
+    pub(crate) fn reading_overlay(&self) -> bool {
+        self.preview_open()
+            || self
+                .chat
+                .as_ref()
+                .is_some_and(|c| c.nav.query.is_some() || c.display.menu.is_some())
+    }
     pub(crate) fn chat_find_key(
         &mut self,
         e: &KeyDownEvent,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.state.current.is_none() || self.nav.edit.is_some() {
+        if self.session.is_none() {
             return false;
         }
         let Some(c) = self.chat.as_mut() else {
@@ -458,11 +481,7 @@ impl Desk {
                 if c.nav.query.is_none() {
                     c.nav.origin = Some(Origin {
                         browsing: c.live.is_some(),
-                        anchor: SearchAnchor::capture(
-                            &c.data.rows,
-                            c.data.feed.list.logical_scroll_top(),
-                        )
-                        .filter(|_| !c.data.feed.following()),
+                        anchor: SearchAnchor::bookmark(&c.data),
                         groups: c.data.groups.clone(),
                         expanded: c.data.expanded.clone(),
                         window: None,

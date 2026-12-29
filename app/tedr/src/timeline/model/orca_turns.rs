@@ -227,13 +227,16 @@ impl Transcript {
         let Some(&first) = group.visible.first() else {
             return;
         };
-        let key = &self.messages[first].entry.id;
-        let open = self.groups.contains(key);
-        let mut header = self.header(first, key, "tools", group.summary, open, group.done);
-        header.failed = group.failed;
-        rows.push(header);
-        if !open {
-            return;
+        let first_entry = &self.messages[first].entry;
+        if group.visible.len() != 1 || first_entry.name.as_deref() != Some("subagent") {
+            let key = &first_entry.id;
+            let open = self.groups.contains(key);
+            let mut header = self.header(first, key, "tools", group.summary, open, group.done);
+            header.failed = group.failed;
+            rows.push(header);
+            if !open {
+                return;
+            }
         }
         for i in group.visible {
             let entry = &self.messages[i].entry;

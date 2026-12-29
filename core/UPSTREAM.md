@@ -1,5 +1,7 @@
 # Rust Core 来源与验证
 
+`providers/orca_codex_helpers.rs` 适配 Orca `bab3c9a4` 的 `codex/structured/items/codex-collab-agent-{tool-call,item-translation}.ts`。tedr 将派发与追加投递分开；等待不视为终态，显式跨轮派发更新所属轮次，恢复时拒绝已退出轮次的重放。验证见 `helper_wait_is_not_terminal_and_only_new_spawn_reopens`。
+
 Codex 子线程归属参考 Orca `bab3c9a4` (MIT) `codex-state-thread-info.ts` 与 `session-scanner-codex-non-user-origin.ts`。只读 SQLite 的 `thread_spawn_edges`、原生来源和 `thread/list` 汇入同一记录；`sideChat` / `side_chat` 为显式旁聊标签适配，不根据 fork、历史分段、标题或正文推断。缺少可靠关系的其他 Provider 不作推断。
 
 同一 Claude 子任务的再委派参考 Orca `bab3c9a4`（Lovecast Inc., MIT）`src/main/claude/background-tasks/claude-task-invocations.ts`。只接受当前轮已观察到的新 `SendMessage` 调用和明确的 `local_agent` 启动，未覆盖隐式唤醒及任务名册恢复。

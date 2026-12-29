@@ -1,11 +1,11 @@
 // Adapted from sheprd-gpui chat/view.rs, view/entries.rs and view/entries/questions.rs.
 use super::Paging;
-use crate::Desk;
 use crate::rich::Job;
+use crate::timeline::ChatView;
 use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants};
 
-impl Desk {
+impl ChatView {
     pub(crate) fn rich_jobs(&mut self) -> Option<(u64, Vec<Job>)> {
         let chat = self.chat.as_ref()?;
         let data = &chat.data;
@@ -299,7 +299,7 @@ impl Desk {
         } else {
             format!("block:{id}")
         };
-        let font = f32::from(self.state.font);
+        let font = f32::from(self.font);
         let mut body = div()
             .flex()
             .flex_col()
@@ -485,7 +485,7 @@ impl Desk {
                 }
                 "image" => body = body.child(self.thumbnail(row, cx)),
                 "assistant" | "user" | "plan" | "compaction" => {
-                    if let Some(doc) = self.rich.get(&row.body, k == "user") {
+                    if let Some(doc) = self.rich.docs.borrow().get(&row.body, k == "user") {
                         let mut number = 0;
                         let cards =
                             doc.cards(window, font, Some(&scope), |_, lang, source, lines| {
@@ -574,7 +574,7 @@ impl Desk {
         if k == "user"
             && index + 1 == chat.data.rows.len()
             && (self.engaging()
-                || self.state.current.as_ref().is_some_and(|s| {
+                || self.session.as_ref().is_some_and(|s| {
                     s.status == tedr_protocol::SessionStatus::Working
                         && s.write_state == tedr_protocol::WriteState::Writable
                 }))
@@ -587,7 +587,7 @@ impl Desk {
                     .pt_3()
                     .text_size(px(13.))
                     .text_color(rgb(p.muted))
-                    .child(if self.engaging() && self.is_home() {
+                    .child(if self.engaging() && self.session.is_none() {
                         "正在启动…"
                     } else {
                         "正在处理…"

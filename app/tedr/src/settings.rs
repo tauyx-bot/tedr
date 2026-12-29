@@ -52,6 +52,7 @@ impl Desk {
     }
     pub(crate) fn open_settings(&mut self, tab: usize, cx: &mut Context<Self>) {
         self.settings.open = true;
+        self.sync_right(cx);
         self.settings.tab = tab;
         self.settings.form = None;
         self.settings.message.clear();
@@ -59,11 +60,12 @@ impl Desk {
         self.settings.selected = self.state.machine.clone().unwrap_or_else(|| "local".into());
         cx.notify();
     }
-    fn back_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn back_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.settings.seq += 1;
         self.settings.message.clear();
         if self.settings.form.take().is_none() {
             self.settings.open = false;
+            self.sync_right(cx);
             if let Some(input) = &self.input {
                 w.focus(&input.read(cx).focus.clone(), cx);
             }

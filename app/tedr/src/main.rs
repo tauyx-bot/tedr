@@ -249,14 +249,11 @@ fn main() {
 
 struct Desk {
     right: right::Pane,
-    host: Option<WeakEntity<Desk>>,
     settings: settings::SettingsPage,
     nav: sidebar::Navigation,
     preferences: Option<Drafts>,
     preference_error: bool,
-    rich: rich::Cache,
-    bookmarks: hashlink::LinkedHashMap<(String, String), timeline::Bookmark>,
-    chat: Option<timeline::Chat>,
+    reader: Entity<timeline::ChatView>,
     controls: controls::Controls,
     #[cfg(feature = "automation")]
     layout: Option<automation::Layout>,

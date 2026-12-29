@@ -154,6 +154,7 @@ fn execute(
         .downcast::<Desk>()
         .map_err(|_| "invalid desk")?;
     let desk = root.read(cx);
+    let reader = desk.reader.read(cx);
     let nodes = desk
         .layout
         .as_ref()
@@ -195,15 +196,15 @@ fn execute(
             w.dispatch_keystroke(key, cx);
             return Ok(json!({"text": cx.global::<multiline_input::IsolatedClipboard>().0}));
         }
-        "reading" => return Ok(desk.reading_metrics()),
+        "reading" => return Ok(reader.reading_metrics()),
         "tree" => {
             return Ok(
-                json!({"width":f32::from(size.width),"height":f32::from(size.height),"scale":scale,"frame":frame,"theme":"light","link":format!("{:?}",desk.state.link).to_lowercase(),"status":desk.state.current.as_ref().map(|s|&s.status),"nodes":nodes,"timelineRows":desk.timeline_rows(),"selection":desk.selected_text()}),
+                json!({"width":f32::from(size.width),"height":f32::from(size.height),"scale":scale,"frame":frame,"theme":"light","link":format!("{:?}",desk.state.link).to_lowercase(),"status":desk.state.current.as_ref().map(|s|&s.status),"nodes":nodes,"timelineRows":reader.timeline_rows(),"selection":reader.selected_text()}),
             );
         }
         "metrics" => {
             return Ok(
-                json!({"frame":frame,"nodes":nodes.len(),"machines":desk.state.data.machines.len(),"sessions":desk.state.sessions.len(),"drafts":desk.drafts.len(),"lastBatch":desk.last_batch()}),
+                json!({"frame":frame,"nodes":nodes.len(),"machines":desk.state.data.machines.len(),"sessions":desk.state.sessions.len(),"drafts":desk.drafts.len(),"lastBatch":reader.last_batch()}),
             );
         }
         "screenshot" | "highlight-pixels" => {
@@ -260,7 +261,7 @@ fn execute(
                 _ => return Err("expected text or key"),
             };
             if matches!(a,[id,_] if id=="find-input") {
-                let field = desk.find_input().ok_or("find closed")?;
+                let field = reader.find_input().ok_or("find closed")?;
                 field.update(cx, |input, cx| input.set_value(text.to_owned(), w, cx));
             } else if matches!(a,[id,_] if id=="nav-input") {
                 let field = desk

@@ -3,7 +3,7 @@ use super::{
     Chat,
     model::{Row, Transcript},
 };
-use crate::Desk;
+use crate::timeline::ChatView;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chat_list::{
     EntryId,
@@ -185,7 +185,7 @@ impl Pictures {
     }
 }
 impl Chat {
-    pub(super) fn load_picture(&mut self, cx: &mut Context<Desk>) {
+    pub(super) fn load_picture(&mut self, cx: &mut Context<ChatView>) {
         let viewer = self.pictures.viewer;
         if self.pictures.loading.is_some() {
             return;
@@ -256,9 +256,69 @@ impl Chat {
         }));
     }
 }
-impl Desk {
+impl ChatView {
+    #[cfg(test)]
+    pub(crate) fn fixture_png(&mut self, valid: bool, cx: &mut Context<Self>) {
+        use tedr_protocol::timeline::{Batch, Entry};
+        let url = if valid {
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        } else {
+            "data:image/png;base64,AA=="
+        };
+        let chat = self.chat.as_mut().unwrap();
+        chat.data.apply(Batch {
+            reset: true,
+            stale: false,
+            has_more: Some(false),
+            own_turn: None,
+            reason: None,
+            prepend: false,
+            entries: vec![Entry {
+                id: "photo".into(),
+                kind: "image".into(),
+                image: Some(url.into()),
+                ..Default::default()
+            }],
+        });
+        chat.pictures.retain(&chat.data, cx);
+        chat.load_picture(cx);
+        assert!(chat.pictures.loading.is_some());
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_preview(&mut self, cx: &mut Context<Self>) {
+        let chat = self.chat.as_mut().unwrap();
+        chat.pictures.set_viewer(Some(key(&chat.data.rows[0])), cx);
+        chat.load_picture(cx);
+    }
+    #[cfg(test)]
+    pub(crate) fn decoded_bytes(&self) -> (usize, usize) {
+        let pics = &self.chat.as_ref().unwrap().pictures;
+        assert!(pics.loading.is_none());
+        (
+            pics.bytes(),
+            pics.preview
+                .as_ref()
+                .and_then(|p| p.as_ref())
+                .map_or(0, Picture::bytes),
+        )
+    }
     pub(crate) fn preview_open(&self) -> bool {
         self.chat.as_ref().is_some_and(|c| c.pictures.opened())
+    }
+    fn open_thumbnail(&mut self, target: Key, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = &mut self.chat
+            && matches!(chat.pictures.get(target), Some(Some(_)))
+        {
+            chat.pictures.set_viewer(Some(target), cx);
+            chat.pictures.return_focus = w.focused(cx);
+            chat.reading.release();
+            w.focus(&chat.focus, cx);
+            cx.notify();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn open_fixture_thumbnail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_thumbnail(key(&self.chat.as_ref().unwrap().data.rows[0]), w, cx);
     }
     pub(super) fn thumbnail(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         let target = key(row);
@@ -279,15 +339,7 @@ impl Desk {
                         .cursor_pointer()
                         .child(pic.thumbnail())
                         .on_click(cx.listener(move |desk, _, w, cx| {
-                            if let Some(chat) = &mut desk.chat
-                                && matches!(chat.pictures.get(target), Some(Some(_)))
-                            {
-                                chat.pictures.set_viewer(Some(target), cx);
-                                chat.pictures.return_focus = w.focused(cx);
-                                chat.reading.release();
-                                w.focus(&chat.focus, cx);
-                                cx.notify();
-                            }
+                            desk.open_thumbnail(target, w, cx);
                         })),
                     format!("image:{}", row.id),
                     "image",

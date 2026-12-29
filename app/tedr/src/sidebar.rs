@@ -8,7 +8,7 @@ use super::*;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::{
-    Icon,
+    Icon, Selectable,
     button::{Button, ButtonVariants},
 };
 use gpui_component::{list::ListItem, popover::Popover};
@@ -573,12 +573,18 @@ impl Desk {
         label: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
-        let b = Button::new(id).ghost().compact().tooltip(label).icon(
-            Icon::default()
-                .path(format!("icons/{name}.svg"))
-                .size(px(16.))
-                .text_color(rgb(self.p.muted)),
-        );
+        let selected = id == "right-toggle" && self.right_open();
+        let b = Button::new(id)
+            .ghost()
+            .compact()
+            .selected(selected)
+            .tooltip(label)
+            .icon(
+                Icon::default()
+                    .path(format!("icons/{name}.svg"))
+                    .size(px(16.))
+                    .text_color(rgb(self.p.muted)),
+            );
         let b = b.on_click(cx.listener(move |this, _, w, cx| match id {
             "right-toggle" => this.toggle_right(w, cx),
             "sidebar-toggle" => {
@@ -601,7 +607,7 @@ impl Desk {
             id,
             "button",
             label,
-            false,
+            selected,
         )
         .child(b)
     }

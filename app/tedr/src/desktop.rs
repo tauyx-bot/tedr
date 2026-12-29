@@ -66,7 +66,7 @@ impl Desk {
         self.nav.pending = Some((machine.into(), id.into()));
         self.sync(cx);
     }
-    pub(super) fn sync_page(&mut self) {
+    pub(super) fn sync_page(&mut self, cx: &mut Context<Self>) {
         if self.nav.home
             && self.state.project.is_none()
             && !self
@@ -85,7 +85,7 @@ impl Desk {
                 .any(|s| s.id == *id && s.machine_id == *machine)
         {
             let (machine, id) = (machine.clone(), id.clone());
-            self.bind_chat(&machine, &id);
+            self.bind_chat(&machine, &id, cx);
             self.state.choose(&machine, Some(&id), None);
             self.nav.home = false;
             self.nav.pending = None;
@@ -102,7 +102,7 @@ impl Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.remember_chat(cx);
+        self.reader.update(cx, |v, cx| v.remember_chat(cx));
         self.nav.home = true;
         self.nav.pending = None;
         self.nav.menu = Menu::None;
@@ -166,6 +166,7 @@ impl Desk {
                     }))
                     .context_menu(self.topic_menu(s, cx)),
             )
+            .children(self.task_badge(cx))
             .child(self.nav_icon("right-toggle", "panel-right", "子任务与旁聊", cx))
     }
 }
@@ -177,17 +178,6 @@ impl Render for Desk {
             layout.begin();
         }
         let p = self.p;
-        if self.host.is_some() {
-            return div()
-                .size_full()
-                .overflow_hidden()
-                .children(self.chat_body(window, cx))
-                .capture_key_down(cx.listener(|d, e, w, cx| {
-                    if !d.preview_open() {
-                        d.chat_find_key(e, w, cx);
-                    }
-                }));
-        }
         let home = self.is_home();
         if let Some((Edit::Session(target), _)) = &self.nav.edit
             && (home || self.state.current.as_ref().is_none_or(|s| &s.id != target))
@@ -198,7 +188,7 @@ impl Render for Desk {
             return self.settings_page(cx);
         }
         if window.is_window_active() {
-            self.mark_read();
+            self.mark_read(cx);
         }
         let request = self
             .state
@@ -239,7 +229,7 @@ impl Render for Desk {
             .min_w_0()
             .h_full()
             .bg(rgb(p.canvas));
-        if home && !self.engaging() {
+        if home && !self.reader.read(cx).engaging() {
             if self.nav.collapsed {
                 main = main.child(div().absolute().top_3().left_4().child(self.nav_icon(
                     "sidebar-toggle",
@@ -282,10 +272,10 @@ impl Render for Desk {
                 )));
             }
             let center = || div().flex_1().min_h_0().overflow_hidden();
-            if let Some(body) = self.chat_body(window, cx) {
+            if self.reader.read(cx).present() {
                 main = main.child(
                     self.tracked(center(), "timeline", "list", "", false)
-                        .child(body),
+                        .child(self.reader.clone()),
                 );
             } else {
                 let hint = if self
@@ -361,13 +351,30 @@ impl Render for Desk {
         }
         root.child(main)
             .on_drag_move::<right::Resize>(cx.listener(Self::resize_right))
+            .on_drop::<right::Resize>(cx.listener(|d, _, _, _| d.save_preferences()))
+            .on_key_down(cx.listener(|d, e: &KeyDownEvent, w, cx| {
+                let mods = e.keystroke.modifiers;
+                if mods.control
+                    && !mods.shift
+                    && !mods.alt
+                    && e.keystroke.key == "r"
+                    && !d.is_home()
+                    && d.nav.edit.is_none()
+                    && !d.reader_overlay(cx)
+                    && !d.input.as_ref().is_some_and(|f| f.read(cx).is_composing())
+                {
+                    d.toggle_right(w, cx);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+            }))
             .children(self.right_panel(window, cx))
             .children(self.project_dialog(cx))
             .children(self.search_dialog(cx))
             .capture_key_down(cx.listener(|d, e: &KeyDownEvent, w, cx| {
                 if d.right_focused(w, cx)
                     || d.input.as_ref().is_some_and(|f| f.read(cx).is_composing())
-                    || d.preview_open()
+                    || d.reader.read(cx).preview_open()
                     || d.model_keydown(e, w, cx)
                 {
                     return;
@@ -380,7 +387,7 @@ impl Render for Desk {
                     return;
                 }
                 let mods = e.keystroke.modifiers;
-                if d.chat_find_key(e, w, cx) {
+                if d.nav.edit.is_none() && d.reader.update(cx, |v, cx| v.chat_find_key(e, w, cx)) {
                     return;
                 }
                 if mods.control && !mods.alt && d.nav.edit.is_none() {
@@ -402,7 +409,7 @@ impl Render for Desk {
                             d.save_preferences();
                             cx.notify();
                         }
-                        ("c", true) => d.copy_last_answer(cx),
+                        ("c", true) => d.reader.update(cx, |v, cx| v.copy_last_answer(cx)),
                         _ => return,
                     }
                     cx.stop_propagation();

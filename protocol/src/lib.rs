@@ -131,8 +131,27 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRelation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     pub parent: Option<String>,
     pub side_chat: bool,
+}
+
+impl Session {
+    pub fn task_label(&self) -> Option<&str> {
+        let relation = self.relation.as_ref()?;
+        [relation.label.as_deref(), Some(self.title.as_str())]
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.lines().next())
+            .map(str::trim)
+            .find(|s| {
+                !s.is_empty()
+                    && *s != self.id
+                    && self.id.rsplit(':').next() != Some(*s)
+                    && uuid::Uuid::parse_str(s).is_err()
+            })
+    }
 }
 
 pub enum Update {

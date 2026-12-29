@@ -1,5 +1,5 @@
 use super::{actions::icon, model::Row};
-use crate::Desk;
+use crate::timeline::ChatView;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::{
@@ -25,7 +25,7 @@ fn language(info: &str) -> String {
     .to_owned()
 }
 
-impl Desk {
+impl ChatView {
     pub(super) fn block_fill(&self) -> u32 {
         self.p.hover
     }
@@ -54,8 +54,9 @@ impl Desk {
                             key,
                         );
                     } else {
+                        let docs = d.rich.docs.borrow();
                         for (i, row) in c.data.rows.iter().enumerate() {
-                            if d.rich
+                            if docs
                                 .get(&row.body, row.kind.as_ref() == "user")
                                 .is_some_and(chat_list::Document::has_code)
                             {
@@ -116,7 +117,7 @@ impl Desk {
             language(lang),
             [toggle.into_any_element(), button.into_any_element()],
         );
-        let size = f32::from(self.state.font) - 1.;
+        let size = f32::from(self.font) - 1.;
         let mut block = chat_list::code_block::frame(&ink)
             .w_full()
             .child(header)
@@ -172,7 +173,7 @@ impl Desk {
                     };
                     if result.is_err() {
                         let _ = desk.update(cx, |d, cx| {
-                            d.nav.error = Some("无法导出计划，请检查保存位置".into());
+                            d.request(super::view::Action::ExportFailed, cx);
                             cx.notify();
                         });
                     }
@@ -294,8 +295,20 @@ impl Desk {
                     .when(r.failed && !summary, |v| v.text_color(rgb(p.warning)))
                     .child(label.clone()),
             );
+        let helper = self
+            .chat
+            .as_ref()
+            .filter(|_| r.kind.as_ref() == "tool")
+            .and_then(|chat| chat.data.helper(r));
+        let target = helper
+            .zip(self.session.as_ref())
+            .and_then(|(native, current)| {
+                self.children
+                    .get_key_value(&format!("{}:codex:{native}", current.machine_id))
+            });
         if !summary && !plan && !failure && !matches!(r.kind.as_ref(), "thinking" | "compaction") {
             let preview = match &self.chat {
+                _ if helper.is_some() => target.map_or("子任务", |(_, title)| title.as_str()),
                 Some(chat) if r.kind.as_ref() == "tool" => chat.data.preview(r),
                 _ => r.body.as_ref(),
             };
@@ -318,40 +331,40 @@ impl Desk {
                             .child(format!("−{minus}")),
                     );
             }
-            if r.failed {
+            if helper.is_some()
+                && let Some(chat) = &self.chat
+            {
+                use tedr_protocol::SessionStatus::{Blocked, Error, Unknown, Working};
+                let (state, text) = super::task_state(chat.data.task_row_status(r), Unknown);
+                let color = match state {
+                    Working => p.accent,
+                    Blocked | Error => p.warning,
+                    _ => p.muted,
+                };
+                head = head.child(div().flex_none().text_color(rgb(color)).child(
+                    if text.is_empty() {
+                        "状态未知"
+                    } else {
+                        text
+                    },
+                ));
+            } else if r.failed {
                 head = head.child(div().text_color(rgb(p.warning)).child("失败"));
             }
         }
-        if r.kind.as_ref() == "tool"
-            && let Some(native) = self.chat.as_ref().and_then(|chat| chat.data.helper(r))
-            && let Some(current) = &self.state.current
-        {
-            let id = format!("{}:codex:{native}", current.machine_id);
-            let available = |desk: &Desk| {
-                desk.state.data.sessions.iter().any(|s| {
-                    s.machine_id == current.machine_id
-                        && s.id == id
-                        && s.relation.as_ref().and_then(|r| r.parent.as_ref()) == Some(&current.id)
-                })
-            };
-            if self
-                .host
-                .as_ref()
-                .and_then(|h| h.upgrade())
-                .map_or_else(|| available(self), |h| available(h.read(cx)))
-            {
-                head = head.child(
-                    Button::new(("open-child", r.key.0))
-                        .ghost()
-                        .compact()
-                        .icon(Icon::default().path("icons/arrow-up-right.svg"))
-                        .tooltip("查看子任务")
-                        .on_click(cx.listener(move |d, _, _, cx| {
-                            cx.stop_propagation();
-                            d.open_child(id.clone(), cx);
-                        })),
-                );
-            }
+        if let Some((id, _)) = target {
+            let id = id.clone();
+            head = head.child(
+                Button::new(("open-child", r.key.0))
+                    .ghost()
+                    .compact()
+                    .icon(Icon::default().path("icons/arrow-up-right.svg"))
+                    .tooltip("查看子任务")
+                    .on_click(cx.listener(move |d, _, _, cx| {
+                        cx.stop_propagation();
+                        d.request(super::view::Action::Open(id.clone()), cx);
+                    })),
+            );
         }
         if !summary {
             head = head.child(icon(arrow, 13.));

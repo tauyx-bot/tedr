@@ -22,6 +22,7 @@ pub enum Link {
 }
 
 pub struct State {
+    pub(crate) relations_changed: bool,
     pub deliveries: Vec<tedr_protocol::Delivery>,
     pub recent: Vec<(String, String)>,
     pub removed: std::collections::HashSet<(String, String)>,
@@ -38,6 +39,7 @@ pub struct State {
 impl State {
     pub fn new(data: Snapshot, link: Link) -> Self {
         let mut view = Self {
+            relations_changed: true,
             deliveries: Vec::new(),
             recent: Vec::new(),
             removed: Default::default(),
@@ -175,6 +177,20 @@ impl State {
                 self.link
             }
             Update::Snapshot(data) => {
+                self.relations_changed |= self.data.sessions.len() != data.sessions.len()
+                    || self
+                        .data
+                        .sessions
+                        .iter()
+                        .zip(&data.sessions)
+                        .any(|(old, new)| {
+                            old.machine_id != new.machine_id
+                                || old.id != new.id
+                                || old.agent != new.agent
+                                || old.relation.as_ref().map(|r| &r.parent)
+                                    != new.relation.as_ref().map(|r| &r.parent)
+                                || (new.relation.is_some() && old.updated_at != new.updated_at)
+                        });
                 if data.machines.is_empty() {
                     self.data = data;
                     self.sessions.clear();
@@ -254,11 +270,37 @@ mod tests {
         }
     }
     #[test]
+    fn relation_projection_tracks_order_and_parent_not_status() {
+        let mut state = State::new(fixture(), Link::Live);
+        state.relations_changed = false;
+        let mut next = fixture();
+        next.sessions[1].status = tedr_protocol::SessionStatus::Working;
+        next.sessions[1].updated_at = 3;
+        state.apply(Update::Snapshot(next));
+        assert!(!state.relations_changed);
+        let mut next = fixture();
+        next.sessions.swap(0, 1);
+        state.apply(Update::Snapshot(next));
+        assert!(state.relations_changed);
+        state.apply(Update::Snapshot(fixture()));
+        state.relations_changed = false;
+        let mut next = fixture();
+        next.sessions[1].relation = Some(tedr_protocol::SessionRelation {
+            parent: Some("1".into()),
+            side_chat: false,
+            label: None,
+        });
+        state.apply(Update::Snapshot(next.clone()));
+        state.apply(Update::Snapshot(next));
+        assert!(state.relations_changed);
+    }
+    #[test]
     fn late_child_relation_leaves_main_selection_and_recent_list() {
         let mut state = State::new(fixture(), Link::Live);
         state.choose("a", Some("1"), None);
         let mut next = fixture();
         next.sessions[0].relation = Some(tedr_protocol::SessionRelation {
+            label: None,
             parent: Some("2".into()),
             side_chat: true,
         });

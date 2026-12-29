@@ -34,6 +34,7 @@ fn indexed_threads(db: &rusqlite::Connection) -> Result<Vec<V>> {
         Ok(json!({
             "agent":"codex", "native":id, "source":source, "spawnParent":parents.get(&id),
             "threadSource":field("thread_source"), "parentThreadId":field("parent_thread_id"),
+            "agentNickname":field("agent_nickname"), "agentRole":field("agent_role"),
             "archived":false,"cwd":field("cwd"),"title":field("title"),
             "updatedAt":r.get::<_,i64>("updated_at")?*1000,"path":field("rollout_path"),
             "settings":{"model":field("model"),"thinking":field("reasoning_effort")}

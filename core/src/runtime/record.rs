@@ -53,7 +53,25 @@ fn relation(record: &V) -> Option<tedr_protocol::SessionRelation> {
         .or_else(|| record["parentThreadId"].as_str())
         .filter(|id| !id.is_empty() && *id != record["native"])
         .map(|id| key("codex", id));
-    Some(tedr_protocol::SessionRelation { parent, side_chat })
+    let label = [
+        &meta["agent_nickname"],
+        &meta["agentNickname"],
+        &record["agentNickname"],
+        &meta["agent_role"],
+        &meta["agentRole"],
+        &record["agentRole"],
+        &meta["agent_type"],
+    ]
+    .into_iter()
+    .filter_map(V::as_str)
+    .map(str::trim)
+    .find(|s| !s.is_empty())
+    .map(str::to_owned);
+    Some(tedr_protocol::SessionRelation {
+        parent,
+        side_chat,
+        label,
+    })
 }
 
 #[test]
@@ -108,15 +126,19 @@ impl Record {
     }
     pub(crate) fn learn(&mut self, found: &Self, idle: bool) -> bool {
         let mut changed = false;
-        if let Some(next) = &found.view.relation
-            && self
-                .view
-                .relation
-                .as_ref()
-                .is_none_or(|old| old != next && next.parent.is_some())
-        {
-            self.view.relation = Some(next.clone());
-            changed = true;
+        if let Some(mut next) = found.view.relation.clone() {
+            if let Some(old) = &self.view.relation {
+                if next.parent.is_none() {
+                    next.parent.clone_from(&old.parent);
+                }
+                if next.label.is_none() {
+                    next.label.clone_from(&old.label);
+                }
+            }
+            if self.view.relation.as_ref() != Some(&next) {
+                self.view.relation = Some(next);
+                changed = true;
+            }
         }
         if idle && found.view.updated_at > self.view.updated_at {
             self.view.updated_at = found.view.updated_at;

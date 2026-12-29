@@ -7,6 +7,35 @@
 - S83–S88：运行 `headless_dual_chat_independent_wheels`，四组逻辑尺寸分别三轮小幅滚动和反向。另检查搜索、选区、预览、输入法和侧栏拖动；右栏没有写入控件，只订阅读取。
 - S89–S90：运行 `nested_orphan_and_cycle_never_cross_roots` 和标签释放测试；补测断线、迟到响应、反复收起展开后的订阅数量及图片资源。原生交互只能在获授权的专用桌面验证。
 
+| 编号 | 行为与检查入口 |
+|---|---|
+| S91 | 主右使用独立 ChatView，`headless_tabs_reuse_readers_and_drop_closed_views` |
+| S92 | 只读实例不创建 Desk、草稿或写入后端；检查 `new_reader`、请求权限和只读模式 |
+| S93 | `headless_width_round_trip_keeps_preference_when_constrained` 对比等净宽下两栏最后四行实际高度和 60 条相同消息的复制结果；`headless_dual_chat_independent_wheels` 检查独立滚动、选区和两栏字号 15→18→15 的行高变化 |
+| S94 | 双栏隔离剪贴板、搜索及 Ctrl+R 优先级；`headless_width_round_trip_keeps_preference_when_constrained` 三轮验证预览聚焦、Ctrl+R 不关闭右栏、Esc 恢复原阅读器焦点。系统输入法另验 |
+| S95 | 最近访问回退，`headless_reorder_preserves_recent_visit_and_skips_stale_tabs` |
+| S96 | `headless_dual_chat_independent_wheels` 按实际标签边界模拟三轮拖出释放、交换和拖回，核对顺序与活动项；`headless_reorder_preserves_recent_visit_and_skips_stale_tabs` 检查访问历史 |
+| S97 | `right_width_round_trips_and_missing_values_use_default` 验证偏好读写；`headless_width_round_trip_keeps_preference_when_constrained` 验证窄窗不覆盖用户宽度 |
+| S98 | `headless_root_switch_restores_tabs_and_prunes_invalid_links` 三轮切换、重排快照、删除关联后核对标签集合与活动项 |
+| S99 | 并行任务统计及五种状态，`headless_task_badge_and_picker_use_parent_execution` |
+| S100 | `single_helper_exposes_direct_entry_and_linked_output` 单项直达且保留输出；`task_summary_deduplicates_delegates_not_followups` 检查追加指令和重复通知不增加任务数 |
+| S101 | 等待、再次派发和恢复后迟到事件，`helper_wait_is_not_terminal_and_only_new_spawn_reopens` |
+| S102 | 多级路径、祖先切换及父标签暂停，`headless_nested_task_survives_parent_pause` |
+| S103 | `headless_parallel_delegation_fold_and_revisit` 检查完成折叠、最终回答、部分失败、通过面板打开任务以及关闭回退 |
+| S104 | `headless_dual_chat_independent_wheels` 三轮更新运行、失败、完成，检查右栏保持关闭、主栏焦点及位置 |
+| S105 | `headless_read_only_watch_resumes_once_after_disconnect` 检查三轮重复同步、断线、重连的只读订阅编号和任务生命周期；设置页进出后恢复原文。Core 只读历史异常和恢复由 workflow 的 `broken_parent_keeps_cached_rows_then_recovers` 验证；桌面模拟批次不证明远端连接数 |
+| S106 | `headless_tabs_share_bounded_history`：淘汰热视图，重载后恢复消息和行内偏移，锚点误差 ≤ 2px |
+| S107 | `headless_png_decode_preview_and_reopen_are_instance_scoped` 同 ID 换图、解码中暂停、重开、预览、释放。1×1 PNG 缩略图和预览各计 4 字节，暂停只保留缩略图，关闭后检查弱引用和书签 |
+| S108 | 35 个标签共用 32 个书签、6 个热视图和估算 48 MiB；两栏长文只解析一次，发起者关闭后全文可复制 |
+| S109 | `relation_projection_tracks_order_and_parent_not_status` 检查状态更新不重建关系，重排、增删和父级变化使关系失效 |
+| S110 | 四组逻辑尺寸测滚动和切换；`headless_parallel_delegation_fold_and_revisit` 在 1280×788 运行三轮模拟发送、并行任务、上滚、嵌套、拖动、搜索开关、复制、折叠、设置和主会话切换。输入在 `pending_send` 接入，回复为模拟 Batch；不代表真实 GPU、系统输入法、原生截图或远端全文检索 |
+
+多阅读器基准：`cargo test --release --locked --target-dir target/timeline-check -p tedr --bins -- right:: --nocapture`，GPUI TestAppContext，主区和右栏各 60 条模拟消息。`d5ba7b5` 的 48 次滚动 / 20 次切换 P95 为 2.3427 / 2.9318 ms；独立 ChatView 的一次复测为 2.1127 / 2.4622 ms。计时包含内存窗口绘制，不包含原生显示、GPU 或冷读取。重构后额外验证上滚 36px 的位置恢复，切换前状态与旧基线有差异，不能据此推断加速比例。
+
+`headless_attachment_budget_evicts_before_count_limit` 载入三份 9 MiB 模拟附件，按正文两倍加行开销计费，第三个隐藏视图令总估算超过 48 MiB，仅保留最近两个。关闭后四个阅读器弱引用全部失效、书签归零。这不是进程驻留内存或真实图片纹理测量。`headless_shared_parse_survives_closed_initiator` 检查两个等待者共用一次解析，关闭发起者后另一栏能复制完整解析正文。
+
+资源采样：使用同一个 release 单元测试二进制，每项以 `--exact right::tests::<用例名>` 单独运行，读取进程 `PeakWorkingSet64`。一次观测：纯名称测试 7.38 MiB，35 标签 10.30 MiB，附件淘汰 35.80 MiB，三轮协作 32.91 MiB。各场景工作负载不同，不以差值推算每个标签的成本，也不据此推断原生 GPU 占用。旧版右侧每项持有完整 Desk；当前每个打开标签只持有阅读器，隐藏时移出 Chat，工作区统一淘汰热视图。
+
 恢复专项：`anonymous_history_does_not_disable_cursor` 检查带身份和匿名输入混合时整批放弃、重启后缓存不变且仍可写。另检查不可写提示无通用重试，诊断支持跨行拖选、双击和 Ctrl+C，草稿不变。
 
 ## 按改动范围验收
