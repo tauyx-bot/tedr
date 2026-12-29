@@ -385,6 +385,9 @@ impl Live {
         if seen == Some(signature) {
             return Ok(issue);
         }
+        if agent == "codex" && seen.is_some() {
+            core.look.notify_one();
+        }
         let mark = serde_json::from_value(core.db.get("native", id).await?)?;
         let Ok((path, news)) = tokio::task::spawn_blocking(move || {
             history::read(&path, &agent, mark).map(|news| (path, news))
@@ -404,6 +407,13 @@ impl Live {
             .db
             .import(id, news.rows, json!(news.mark), news.replace)
             .await?;
+        if s.kind() == "codex"
+            && s.row.view.title.is_empty()
+            && let Ok(Some(title)) = core.db.first_prompt(id.to_owned()).await
+        {
+            s.row.view.title = title;
+            s.publish(core);
+        }
         s.seen = Some((
             signature,
             unmatched.then_some(tedr_protocol::timeline::HistoryIssue::HistoryUnmatched),

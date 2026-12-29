@@ -6,42 +6,9 @@ fn risk_confirmed(answer: Option<usize>) -> bool {
     answer == Some(1)
 }
 
-fn agent_activity(s: &Session, online: bool) -> Option<&'static str> {
-    use tedr_protocol::{SessionStatus::*, WriteState};
-    if !online || s.approval.is_some() || s.questionnaire.is_some() {
-        return None;
-    }
-    match s.status {
-        Working => Some("正在思考…"),
-        Idle | Unknown if s.write_state == WriteState::Occupied => Some("等待外部更新…"),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod confirmation_tests {
     use super::risk_confirmed;
-
-    #[test]
-    fn activity_follows_execution_not_write_access() {
-        use tedr_protocol::{SessionStatus::*, WriteState};
-        let mut s = super::Session::default();
-        for access in [WriteState::Writable, WriteState::Occupied] {
-            s.write_state = access;
-            s.status = Working;
-            assert_eq!(super::agent_activity(&s, true), Some("正在思考…"));
-            assert_eq!(super::agent_activity(&s, false), None);
-            for status in [Blocked, Error, Finished] {
-                s.status = status;
-                assert_eq!(super::agent_activity(&s, true), None);
-            }
-            s.status = Idle;
-            assert_eq!(
-                super::agent_activity(&s, true),
-                (access == WriteState::Occupied).then_some("等待外部更新…")
-            );
-        }
-    }
 
     #[test]
     fn only_explicit_confirmation_runs_a_risky_action() {
@@ -188,10 +155,13 @@ impl Desk {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title)
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title.clone())
                     .id("session-title")
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(title.clone()).build(w, cx)
+                    })
                     .on_click(cx.listener(move |d, e: &ClickEvent, w, cx| {
                         if e.click_count() == 2 {
                             d.edit_nav(Edit::Session(edit.clone()), w, cx);
@@ -199,17 +169,7 @@ impl Desk {
                     }))
                     .context_menu(self.topic_menu(s, cx)),
             )
-            .children(
-                agent_activity(s, crate::controls::online(&self.state, &s.machine_id)).map(
-                    |label| {
-                        self.tracked(div(), "agent-activity", "status", label, false)
-                            .flex_none()
-                            .text_size(px(13.))
-                            .text_color(rgb(self.p.muted))
-                            .child(label)
-                    },
-                ),
-            )
+            .children(self.session_marker(s, "header"))
             .children(self.task_badge(cx))
             .child(self.nav_icon("right-toggle", "panel-right", "子任务与旁聊", cx))
     }
@@ -356,7 +316,7 @@ impl Render for Desk {
                     .flex()
                     .flex_none()
                     .justify_center()
-                    .pt(px(8.))
+                    .pt(px(24.))
                     .pb(px(20.))
                     .child(
                         div()

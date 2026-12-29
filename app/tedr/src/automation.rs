@@ -38,6 +38,10 @@ use std::{
 #[derive(Default, Clone)]
 pub struct Layout(Rc<RefCell<Vec<Value>>>);
 impl Layout {
+    #[cfg(test)]
+    pub(crate) fn visible_rect(&self, id: &str) -> Option<[f32; 4]> {
+        rect(&self.0.borrow(), id).ok()
+    }
     pub fn begin(&self) {
         self.0.borrow_mut().clear();
     }

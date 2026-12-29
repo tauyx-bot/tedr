@@ -1,5 +1,4 @@
 use super::*;
-use gpui::prelude::FluentBuilder;
 impl Desk {
     pub(super) fn session_row(
         &self,
@@ -23,12 +22,7 @@ impl Desk {
                 "session"
             }
         );
-        let (right, color) = self.session_marker(s);
-        let hint = if s.write_reason.is_empty() {
-            "会话发生错误".to_string()
-        } else {
-            s.write_reason.clone()
-        };
+        let full_title = title.clone();
         let star = self.nav.pin_rank(s).map(|_| {
             let target = (mid.clone(), id.clone());
             let button = format!("unpin:{mid}:{id}");
@@ -73,29 +67,18 @@ impl Desk {
                     .mr(px(7.))
                     .text_color(rgb(0x626265)),
             )
-            .child(div().flex_1().min_w_0().truncate().child(title.clone()))
             .child(
                 div()
-                    .flex_none()
-                    .text_size(px(12.))
-                    .text_color(rgb(color))
-                    .id(SharedString::from(format!("marker:{key}")))
-                    .when(right == "!", |el| {
-                        el.ml_1()
-                            .size(px(17.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(rgb(0xc62e38))
-                            .text_color(rgb(0xffffff))
-                            .font_weight(FontWeight::BOLD)
-                            .tooltip(move |w, cx| {
-                                gpui_component::tooltip::Tooltip::new(hint.clone()).build(w, cx)
-                            })
-                    })
-                    .child(right.to_owned()),
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(title.clone())
+                    .id("row-title")
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(full_title.clone()).build(w, cx)
+                    }),
             )
+            .children(self.session_marker(s, "sidebar"))
             .children(star)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.nav.home = false;
@@ -149,6 +132,47 @@ fn display_text(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::display_text;
+    #[test]
+    fn activity_tracks_execution_and_ownership() {
+        use crate::sidebar::{Marker, activity};
+        use tedr_protocol::{Session, SessionStatus::*, WriteState, timeline::TurnStatus};
+        for _ in 0..3 {
+            let mut local = Session {
+                status: Working,
+                write_state: WriteState::Writable,
+                ..Default::default()
+            };
+            let mut remote = Session {
+                status: Unknown,
+                write_state: WriteState::Occupied,
+                ..Default::default()
+            };
+            assert_eq!(activity(&remote, true), Some(Marker::Occupied));
+            remote.external_turn = Some(TurnStatus::Running);
+            assert_eq!(activity(&remote, true), Some(Marker::External));
+            assert_eq!(activity(&local, true), Some(Marker::Local));
+            assert_eq!(activity(&remote, false), None);
+            assert_eq!(activity(&local, false), None);
+            local.status = Blocked;
+            assert_eq!(activity(&local, true), Some(Marker::Pending));
+            local.status = Error;
+            assert_eq!(activity(&local, true), Some(Marker::Failed));
+            local.status = Idle;
+            assert_eq!(activity(&local, true), None);
+            remote.questionnaire = Some(tedr_protocol::Questionnaire {
+                id: "ask".into(),
+                questions: vec![],
+            });
+            assert_eq!(activity(&remote, true), Some(Marker::Pending));
+            remote.questionnaire = None;
+            for status in [TurnStatus::Completed, TurnStatus::Interrupted] {
+                remote.external_turn = Some(status);
+                assert_eq!(activity(&remote, true), Some(Marker::Occupied));
+            }
+            remote.external_turn = Some(TurnStatus::Failed);
+            assert_eq!(activity(&remote, true), Some(Marker::Failed));
+        }
+    }
     #[test]
     fn native_title_as_plain_text() {
         assert_eq!(

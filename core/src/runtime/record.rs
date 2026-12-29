@@ -111,7 +111,11 @@ impl Record {
                 machine_id: "local".into(),
                 id: key(agent, native),
                 agent: agent.into(),
-                title: text(&record["title"]).into(),
+                title: if agent == "codex" {
+                    history::codex_title(text(&record["title"])).unwrap_or_default()
+                } else {
+                    text(&record["title"]).into()
+                },
                 cwd: text(&record["cwd"]).into(),
                 updated_at: record["updatedAt"].as_i64().unwrap_or_default(),
                 settings,
@@ -126,6 +130,19 @@ impl Record {
     }
     pub(crate) fn learn(&mut self, found: &Self, idle: bool) -> bool {
         let mut changed = false;
+        if idle
+            && self.view.write_state != WriteState::Writable
+            && self.view.agent == "codex"
+            && self.path == found.path
+            && (self.view.external_turn != found.view.external_turn
+                || self.view.external_turn_id != found.view.external_turn_id)
+        {
+            self.view.external_turn = found.view.external_turn;
+            self.view
+                .external_turn_id
+                .clone_from(&found.view.external_turn_id);
+            changed = true;
+        }
         if let Some(mut next) = found.view.relation.clone() {
             if let Some(old) = &self.view.relation {
                 if next.parent.is_none() {
@@ -140,9 +157,19 @@ impl Record {
                 changed = true;
             }
         }
+        if self.view.agent == "codex"
+            && !found.view.title.is_empty()
+            && self.view.title != found.view.title
+            && history::codex_title(&self.view.title).as_deref() != Some(self.view.title.as_str())
+        {
+            self.view.title.clone_from(&found.view.title);
+            changed = true;
+        }
         if idle && found.view.updated_at > self.view.updated_at {
             self.view.updated_at = found.view.updated_at;
-            self.view.title.clone_from(&found.view.title);
+            if !found.view.title.is_empty() {
+                self.view.title.clone_from(&found.view.title);
+            }
             changed = true;
         }
         if !found.view.cwd.is_empty() && (self.view.cwd.is_empty() || changed) {

@@ -686,6 +686,78 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(feature = "automation")]
+    fn headless_activity_markers_survive_long_titles_and_panels() {
+        use gpui::{px, size};
+        use tedr_protocol::{Machine, SessionStatus, WriteState, timeline::TurnStatus};
+        let mut app = TestAppContext::single();
+        app.update(gpui_component::init);
+        let layout = crate::automation::Layout::default();
+        let (host, view) = app.add_window_view(|_, cx| {
+            let mut a = session("a", None);
+            a.title = "带附件的长标题".repeat(60);
+            a.status = SessionStatus::Working;
+            a.write_state = WriteState::Writable;
+            let mut b = session("b", None);
+            b.write_state = WriteState::Occupied;
+            b.external_turn = Some(TurnStatus::Running);
+            let snapshot = Snapshot {
+                machines: vec![Machine {
+                    id: "local".into(),
+                    name: "demo".into(),
+                    detail: None,
+                    online: true,
+                    providers: vec![],
+                }],
+                sessions: vec![a, b, session("child", Some("a"))],
+                ..Default::default()
+            };
+            let mut state = State::new(snapshot, Link::Demo);
+            state.choose("local", Some("a"), None);
+            let mut d = Desk::workspace(state, palette(), cx);
+            d.nav.home = false;
+            d.index_children();
+            d.sync_chat(cx);
+            d.open_child("child".into(), cx);
+            d.layout = Some(layout.clone());
+            d
+        });
+        for (width, height) in [(700., 460.), (1200., 780.), (1280., 788.), (1707., 889.)] {
+            view.simulate_resize(size(px(width), px(height)));
+            for _ in 0..3 {
+                for (collapsed, online, right) in [
+                    (false, true, true),
+                    (true, true, true),
+                    (false, true, false),
+                    (false, false, false),
+                ] {
+                    host.update(view, |d, cx| {
+                        d.nav.collapsed = collapsed;
+                        let key = d.right_key().unwrap();
+                        d.right.groups.get_mut(&key).unwrap().open = right;
+                        d.state.link = if online { Link::Live } else { Link::Offline };
+                        cx.notify();
+                    });
+                    view.update(|w, cx| w.draw(cx).clear(cx));
+                    let header = layout.visible_rect("marker:header:local:a");
+                    assert_eq!(header.is_some(), online);
+                    if let Some([x, _, w, h]) = header {
+                        assert_eq!((w, h), (15., 15.));
+                        assert!(x >= 0. && x + w <= width);
+                    }
+                    for id in ["a", "b"] {
+                        let badge = layout.visible_rect(&format!("marker:sidebar:local:{id}"));
+                        assert_eq!(
+                            badge.is_some(),
+                            online && !collapsed && !(right && width == 700.),
+                            "{width} {id} {right}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn headless_prompt_rail_long_jumps() {
         use gpui::{px, size};
         let mut app = TestAppContext::single();

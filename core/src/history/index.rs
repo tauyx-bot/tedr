@@ -1,4 +1,97 @@
 use super::*;
+use tedr_protocol::timeline::TurnStatus;
+
+// Only observe events appended during this Core lifetime. Old logs may end
+// mid-turn after a crash. Never use the file timestamp as an execution signal.
+#[derive(Default)]
+pub(crate) struct ActivityCursor {
+    offset: u64,
+    turn: String,
+    status: Option<TurnStatus>,
+}
+
+impl ActivityCursor {
+    fn advance(&mut self, path: &Path, end: u64) -> Result<()> {
+        if self.offset == end {
+            return Ok(());
+        }
+        let mut file = fs::File::open(path)?;
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut input = BufReader::new(file.take(end - self.offset));
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let n = orca_lineage::rollout_line(&mut input, &mut line, orca_lineage::LINE_LIMIT)?;
+            if n == 0 || line.last() != Some(&b'\n') {
+                return Ok(());
+            }
+            self.offset += n as u64;
+            if memchr::memmem::find(&line, b"event_msg").is_none() {
+                continue;
+            }
+            let event: V = serde_json::from_slice(&line)?;
+            if event["type"] != "event_msg" {
+                continue;
+            }
+            let p = &event["payload"];
+            let Some(status) = orca_codex::task_status(p) else {
+                continue;
+            };
+            let id = p["turn_id"]
+                .as_str()
+                .or(p["turnId"].as_str())
+                .unwrap_or_default();
+            if status == TurnStatus::Running {
+                if id.is_empty() || id == self.turn {
+                    continue;
+                }
+                id.clone_into(&mut self.turn);
+            } else if self.status != Some(TurnStatus::Running)
+                || (!id.is_empty() && id != self.turn)
+            {
+                continue;
+            }
+            self.status = Some(status);
+        }
+    }
+}
+
+pub(crate) fn observe_codex(rows: &mut [V], cursors: &mut HashMap<PathBuf, ActivityCursor>) {
+    if !rows.iter().any(|r| r["agent"] == "codex") {
+        return;
+    }
+    let mut next = HashMap::new();
+    for row in rows
+        .iter_mut()
+        .filter(|r| r["agent"] == "codex" && r["archived"] != true)
+    {
+        row["externalTurn"] = V::Null;
+        let Some(path) = row["path"].as_str().map(PathBuf::from) else {
+            continue;
+        };
+        if path.extension().is_none_or(|s| s != "jsonl") {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let end = meta.len();
+        let mut cursor = cursors.remove(&path).unwrap_or_else(|| ActivityCursor {
+            offset: end,
+            ..Default::default()
+        });
+        if end < cursor.offset || cursor.advance(&path, end).is_err() {
+            cursor = ActivityCursor {
+                offset: end,
+                ..Default::default()
+            };
+        }
+        row["externalTurn"] = json!(cursor.status);
+        row["externalTurnId"] = json!(cursor.turn);
+        next.insert(path, cursor);
+    }
+    *cursors = next;
+}
 
 // Only an explicit native archive flag can hide a record. A failed scan changes nothing.
 pub(crate) fn codex_index(home: &Path) -> Result<Vec<V>> {
@@ -31,16 +124,44 @@ fn indexed_threads(db: &rusqlite::Connection) -> Result<Vec<V>> {
             return Ok(json!({"agent":"codex","native":id,"archived":true}));
         }
         let source = field("source").map(|v| serde_json::from_str::<V>(&v).unwrap_or(V::String(v)));
+        let title = field("title").as_deref().and_then(codex_title).or_else(|| {
+            field("first_user_message")
+                .as_deref()
+                .and_then(codex_title)
+                .map(|s| s.chars().take(160).collect())
+        });
         Ok(json!({
             "agent":"codex", "native":id, "source":source, "spawnParent":parents.get(&id),
             "threadSource":field("thread_source"), "parentThreadId":field("parent_thread_id"),
             "agentNickname":field("agent_nickname"), "agentRole":field("agent_role"),
-            "archived":false,"cwd":field("cwd"),"title":field("title"),
+            "archived":false,"cwd":field("cwd"),"title":title,
             "updatedAt":r.get::<_,i64>("updated_at")?*1000,"path":field("rollout_path"),
             "settings":{"model":field("model"),"thinking":field("reasoning_effort")}
         }))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[test]
+fn codex_prompt_title_repairs_existing_cache() -> Result<()> {
+    use crate::runtime::Record;
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE threads(id,updated_at,archived,title,first_user_message);")?;
+    let broken = "# Files mentioned by the user:\n## pic.png: C:/Temp/pic.png";
+    db.execute(
+        "INSERT INTO threads VALUES ('a',1,0,?,?)",
+        [
+            broken,
+            &format!("{broken}\nImage attachment: true\n## My request:\n修复标题"),
+        ],
+    )?;
+    let row = Record::from_history(&indexed_threads(&db)?[0]);
+    assert_eq!(row.view.title, "修复标题");
+    let mut old = row.clone();
+    old.view.title = broken.into();
+    assert!(old.learn(&row, false));
+    assert_eq!(old.view.title, "修复标题");
+    Ok(())
 }
 
 #[test]

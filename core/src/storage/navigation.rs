@@ -92,7 +92,32 @@ async fn older_search_result_can_be_located() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn cached_prompt_skips_broken_envelopes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path())?;
+    db.upsert("s",vec![json!({"id":"a","kind":"user","text":"# Files mentioned by the user:\n## a.png: C:/Temp/a.png"}),json!({"id":"b","kind":"user","text":"# Context from my IDE:\r\n## My request for Codex:\r\n检查 C:/project/a.rs"})]).await?;
+    assert_eq!(
+        db.first_prompt("s".into()).await?.as_deref(),
+        Some("检查 C:/project/a.rs")
+    );
+    Ok(())
+}
+
 impl Store {
+    pub(crate) async fn first_prompt(&self, key: String) -> Result<Option<String>> {
+        Self::run(&self.search, move |db| {
+            let mut stmt = db.prepare("SELECT json_extract(body,'$.text') FROM messages WHERE session=? AND json_extract(body,'$.kind')='user' ORDER BY seq")?;
+            let mut rows = stmt.query([key])?;
+            while let Some(row) = rows.next()? {
+                if let Some(title) = row.get_ref(0)?.as_str_or_null()?.and_then(crate::history::codex_title) {
+                    return Ok(Some(title.chars().take(160).collect()));
+                }
+            }
+            Ok(None)
+        }).await
+    }
+
     pub async fn outline(&self, key: String, query: String, after: i64) -> Result<V> {
         ensure!(query.len() <= 4096);
         Self::run(&self.search,move |db| {

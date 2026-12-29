@@ -91,7 +91,13 @@ impl Core {
             if !Self::supported_history(&row) {
                 continue;
             }
-            let row = Record::from_history(&row).disconnected();
+            let mut row = Record::from_history(&row).disconnected();
+            if row.view.agent == "codex"
+                && row.view.title.is_empty()
+                && let Some(title) = db.first_prompt(row.view.id.clone()).await?
+            {
+                row.view.title = title;
+            }
             // Older builds listed Pi records under a path Pi itself never reports.
             if row.view.agent == "pi"
                 && PathBuf::from_iter(Path::new(&row.native).components()).to_str()
@@ -126,9 +132,13 @@ impl Core {
             core.state.write().unwrap().archived = serde_json::from_value(archived)?;
         }
         let root = home.clone();
-        let initial = tokio::task::spawn_blocking(move || history::codex_index(&root))
-            .await?
-            .unwrap_or_default();
+        let (initial, mut activity) = tokio::task::spawn_blocking(move || {
+            let mut rows = history::codex_index(&root).unwrap_or_default();
+            let mut activity = HashMap::new();
+            history::observe_codex(&mut rows, &mut activity);
+            (rows, activity)
+        })
+        .await?;
         // Resolve cached children before the first desktop snapshot.
         core.index(initial).await;
         let mut initial = Some(Vec::new());
@@ -139,12 +149,16 @@ impl Core {
                 let home = home.clone();
                 let codex = initial.take();
                 let found = tokio::task::spawn_blocking(move || {
-                    let rows = history::discover(&home, &mut seen, codex);
-                    (rows, seen)
+                    let mut rows = history::discover(&home, &mut seen, codex);
+                    history::observe_codex(&mut rows, &mut activity);
+                    (rows, seen, activity)
                 })
                 .await;
                 let Some(core) = weak.upgrade() else { break };
-                let Ok((rows, next)) = found else { break };
+                let Ok((rows, next, cursors)) = found else {
+                    break;
+                };
+                activity = cursors;
                 seen = next;
                 core.index(rows).await;
                 let look = core.look.clone();
@@ -225,7 +239,29 @@ impl Core {
             }
             let mut row = Record::from_history(&record);
             let id = row.view.id.clone();
-            let open = self.state.read().unwrap().live.get(&id).cloned();
+            let open = {
+                let book = self.state.read().unwrap();
+                // A provider catalog response carries metadata, not journal activity.
+                row.view.external_turn_id = if record.get("externalTurn").is_some() {
+                    record["externalTurnId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    book.sessions
+                        .get(&id)
+                        .map(|old| old.view.external_turn_id.clone())
+                        .unwrap_or_default()
+                };
+                row.view.external_turn = match record.get("externalTurn") {
+                    Some(status) => serde_json::from_value(status.clone()).ok(),
+                    None => book
+                        .sessions
+                        .get(&id)
+                        .and_then(|old| old.view.external_turn),
+                };
+                book.live.get(&id).cloned()
+            };
             if let Some(slot) = open {
                 let learned = slot.try_lock().ok().and_then(|mut s| {
                     let row = s.learn(&row)?;
@@ -577,6 +613,48 @@ mod lifecycle_tests {
             core.snapshot()["sessions"][0]["settings"]["thinking"],
             "high"
         );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn external_codex_activity_without_open_reader() -> Result<()> {
+        use std::io::Write;
+        let dir = tempfile::tempdir()?;
+        let core = Core::start(dir.path().into(), dir.path().into()).await?;
+        let path = dir.path().join("external.jsonl");
+        let mut file = std::fs::File::create(&path)?;
+        let mut cursors = HashMap::new();
+        let mut rows =
+            vec![json!({"agent":"codex","native":"external","path":path,"title":"test"})];
+        for (event, turn, expected) in [
+            ("task_started", "historical", V::Null),
+            ("task_started", "a", json!("running")),
+            ("agent_message", "a", json!("running")),
+            ("item_completed", "a", json!("running")),
+            ("task_complete", "a", json!("completed")),
+            ("task_started", "a", json!("completed")),
+            ("task_started", "b", json!("running")),
+            ("task_failed", "a", json!("running")),
+            ("turn_aborted", "b", json!("interrupted")),
+            ("task_started", "c", json!("running")),
+            ("task_failed", "c", json!("failed")),
+        ] {
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"event_msg","payload":{"type":event,"turn_id":turn}})
+            )?;
+            history::observe_codex(&mut rows, &mut cursors);
+            core.index(rows.clone()).await;
+            let snapshot = core.snapshot();
+            let s = snapshot["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["id"] == "local:codex:external")
+                .unwrap();
+            assert_eq!(s["externalTurn"], expected, "{event} {turn}");
+            assert_ne!(s["status"], "working");
+        }
         Ok(())
     }
     #[tokio::test]

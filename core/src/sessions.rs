@@ -331,7 +331,11 @@ impl Live {
             _ => WriteState::Unavailable,
         };
         self.row.view.write_reason = error.to_string().chars().take(160).collect();
-        self.row.view.status = SessionStatus::Error;
+        self.row.view.status = if self.row.view.write_state == WriteState::Occupied {
+            SessionStatus::Unknown
+        } else {
+            SessionStatus::Error
+        };
         self.agent = None;
         self.generation += 1;
         self.waiting.clear();
@@ -494,6 +498,8 @@ impl Live {
                 s.row.path = s.row.path.take().or_else(|| a.path.clone());
                 s.agent = Some(a);
                 s.row.view.write_state = WriteState::Writable;
+                s.row.view.external_turn = None;
+                s.row.view.external_turn_id.clear();
                 s.row.view.status = SessionStatus::Idle;
                 if let Err(e) = s.save(core).await {
                     s.fail(core, &e).await;

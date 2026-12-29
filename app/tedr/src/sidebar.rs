@@ -407,22 +407,91 @@ impl Default for Navigation {
         }
     }
 }
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+enum Marker {
+    Local,
+    External,
+    Occupied,
+    Pending,
+    Failed,
+    Unread,
+}
+
+fn activity(s: &Session, online: bool) -> Option<Marker> {
+    use tedr_protocol::{SessionStatus::*, WriteState, timeline::TurnStatus};
+    if !online || s.status == Finished {
+        return None;
+    }
+    if s.approval.is_some() || s.questionnaire.is_some() || s.status == Blocked {
+        return Some(Marker::Pending);
+    }
+    let occupied = s.write_state == WriteState::Occupied;
+    match s.status {
+        Working if occupied => Some(Marker::External),
+        Working => Some(Marker::Local),
+        _ if s.external_turn == Some(TurnStatus::Running) => Some(Marker::External),
+        _ if s.external_turn == Some(TurnStatus::Failed) => Some(Marker::Failed),
+        _ if occupied => Some(Marker::Occupied),
+        Error => Some(Marker::Failed),
+        _ => None,
+    }
+}
+
 impl Desk {
-    fn session_marker(&self, s: &Session) -> (&'static str, u32) {
-        let p = self.p;
-        match s.status {
-            tedr_protocol::SessionStatus::Working => ("●", p.accent),
-            tedr_protocol::SessionStatus::Blocked => ("◉", p.warning),
-            tedr_protocol::SessionStatus::Error => ("!", p.warning),
-            _ if self
-                .settings
-                .unread
-                .contains(&(s.machine_id.clone(), s.id.clone())) =>
-            {
-                ("•", p.accent)
+    pub(crate) fn session_marker(&self, s: &Session, location: &str) -> Option<AnyElement> {
+        use gpui_component::{Sizable, spinner::Spinner};
+        let marker =
+            activity(s, crate::controls::online(&self.state, &s.machine_id)).or_else(|| {
+                (location == "sidebar"
+                    && self
+                        .settings
+                        .unread
+                        .contains(&(s.machine_id.clone(), s.id.clone())))
+                .then_some(Marker::Unread)
+            })?;
+        let (hint, color) = match marker {
+            Marker::Local => ("tedr 正在执行", self.p.accent),
+            Marker::External => ("其他客户端正在执行", 0xe0a000),
+            Marker::Occupied => ("其他客户端占用，执行状态未知", 0xe0a000),
+            Marker::Pending => ("等待审批或回答", self.p.warning),
+            Marker::Failed if s.external_turn.is_some() => ("外部任务执行失败", 0xc62e38),
+            Marker::Failed if !s.write_reason.is_empty() => (s.write_reason.as_str(), 0xc62e38),
+            Marker::Failed => ("会话发生错误", 0xc62e38),
+            Marker::Unread => ("有未读消息", self.p.accent),
+        };
+        let id = format!("marker:{location}:{}:{}", s.machine_id, s.id);
+        let label = hint.to_owned();
+        let el = self
+            .tracked(div(), id.clone(), "status", label.clone(), false)
+            .id(SharedString::from(id))
+            .flex_none()
+            .ml_1()
+            .size(px(15.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.))
+            .text_color(rgb(color))
+            .tooltip(move |w, cx| {
+                gpui_component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+            });
+        Some(
+            match marker {
+                Marker::Local | Marker::External => {
+                    el.child(Spinner::new().with_size(px(15.)).color(rgb(color).into()))
+                }
+                Marker::Occupied => el.rounded_full().border_2().border_color(rgb(color)),
+                Marker::Pending => el.child("◉"),
+                Marker::Failed => el
+                    .rounded_full()
+                    .bg(rgb(color))
+                    .text_color(rgb(0xffffff))
+                    .font_weight(FontWeight::BOLD)
+                    .child("!"),
+                Marker::Unread => el.child("•"),
             }
-            _ => ("", p.muted),
-        }
+            .into_any_element(),
+        )
     }
 }
 pub(super) fn icon(name: &'static str, n: f32, color: u32) -> impl IntoElement {

@@ -333,8 +333,10 @@ async fn machine_crud_and_read_only_subscription() -> Result<()> {
             .any(|v| v["type"] == "patch" && v["sessions"][0]["id"] == key)
     );
     b.watch(key, 10).await?;
-    b.wait(|v| v["sessions"][0]["writeState"] == "occupied")
+    let occupied = b
+        .wait(|v| v["sessions"][0]["writeState"] == "occupied")
         .await?;
+    ensure!(occupied["sessions"][0]["status"] != "error");
     Ok(())
 }
 

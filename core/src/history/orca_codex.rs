@@ -95,6 +95,26 @@ impl Journal {
     }
 }
 
+fn wrapped(body: &str) -> bool {
+    [
+        "# Files mentioned by the user:",
+        "# Context from my IDE:",
+        "# Chrome tabs:",
+        "<page-comment-context>",
+        "# Active file:",
+    ]
+    .iter()
+    .any(|prefix| body.starts_with(prefix))
+}
+
+pub(crate) fn codex_title(source: &str) -> Option<String> {
+    let (body, _) = request(source)?;
+    if body.is_empty() || wrapped(&body) || body.starts_with("Files mentioned by the user:") {
+        return None;
+    }
+    Some(body)
+}
+
 fn request(source: &str) -> Option<(String, Vec<String>)> {
     let normalized = source.replace("\r\n", "\n");
     let body = normalized.trim_start();
@@ -112,15 +132,7 @@ fn request(source: &str) -> Option<(String, Vec<String>)> {
         return None;
     }
     let mut names = Vec::new();
-    if [
-        "# Files mentioned by the user:",
-        "# Context from my IDE:",
-        "# Chrome tabs:",
-        "<page-comment-context>",
-        "# Active file:",
-    ]
-    .iter()
-    .any(|s| body.starts_with(s))
+    if wrapped(body)
         && let Some((start, marker)) = ["\n## My request:\n", "\n## My request for Codex:\n"]
             .into_iter()
             .filter_map(|m| body.rfind(m).map(|i| (i, m)))
@@ -149,6 +161,17 @@ fn request(source: &str) -> Option<(String, Vec<String>)> {
     }
     Some((source.trim().to_owned(), names))
 }
+pub(super) fn task_status(p: &V) -> Option<TurnStatus> {
+    match text(&p["type"]) {
+        "task_started" => Some(TurnStatus::Running),
+        "turn_aborted" => Some(TurnStatus::Interrupted),
+        "task_failed" => Some(TurnStatus::Failed),
+        "task_complete" if !p["error"].is_null() => Some(TurnStatus::Failed),
+        "task_complete" => Some(TurnStatus::Completed),
+        _ => None,
+    }
+}
+
 fn millis(value: &V) -> Option<u64> {
     value
         .as_u64()
@@ -330,15 +353,9 @@ impl Reader {
                 .or_else(|| millis(&v["timestamp"]));
             return;
         }
-        if source == "event_msg" && matches!(kind, "task_complete" | "turn_aborted" | "task_failed")
+        if source == "event_msg"
+            && let Some(status) = task_status(p)
         {
-            // Orca journal-codex-history.endedTurnSource: a completed event may carry an error.
-            let status = match kind {
-                "turn_aborted" => TurnStatus::Interrupted,
-                "task_failed" => TurnStatus::Failed,
-                _ if !p["error"].is_null() => TurnStatus::Failed,
-                _ => TurnStatus::Completed,
-            };
             if status == TurnStatus::Failed && !p["error"].is_null() {
                 let reason = crate::providers::codex::turn_error(&p["error"]);
                 self.say(format!("{id}:error"), "error", cut(reason.into()));
