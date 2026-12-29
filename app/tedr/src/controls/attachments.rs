@@ -1,23 +1,6 @@
 use super::*;
 use std::path::PathBuf;
 
-#[cfg(test)]
-mod tests {
-    use super::Controls;
-    #[test]
-    fn attachments_are_scoped_and_use_only_uploaded_paths() {
-        let mut c = Controls::default();
-        let first = ("machine".into(), "new:/one".into());
-        let second = ("machine".into(), "new:/two".into());
-        c.add_file(&first, "local.png".into(), "/remote/a b.png".into());
-        c.add_file(&first, "file.txt".into(), "/remote/a b.txt".into());
-        assert_eq!(c.images(&first).len(), 1);
-        assert_eq!(c.with_files(&first, "draft"), "draft\n/remote/a b.txt");
-        assert_eq!(c.with_files(&second, "draft"), "draft");
-        assert_eq!(c.with_files(&first, ""), "/remote/a b.txt");
-    }
-}
-
 pub(super) struct Attachment {
     pub path: PathBuf,
     pub target: String,
@@ -185,5 +168,22 @@ impl Desk {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Controls;
+    #[test]
+    fn attachments_are_scoped_and_use_only_uploaded_paths() {
+        let mut c = Controls::default();
+        let first = ("machine".into(), "new:/one".into());
+        let second = ("machine".into(), "new:/two".into());
+        c.add_file(&first, "local.png".into(), "/remote/a b.png".into());
+        c.add_file(&first, "file.txt".into(), "/remote/a b.txt".into());
+        assert_eq!(c.images(&first).len(), 1);
+        assert_eq!(c.with_files(&first, "draft"), "draft\n/remote/a b.txt");
+        assert_eq!(c.with_files(&second, "draft"), "draft");
+        assert_eq!(c.with_files(&first, ""), "/remote/a b.txt");
     }
 }

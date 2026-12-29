@@ -84,7 +84,7 @@ impl ChatView {
         if let Some(layout) = self.layout.clone() {
             return host.on_children_prepainted(move |bounds, w, _| {
                 if let Some(b) = bounds.first() {
-                    layout.record(&_id, _role, &_text, _selected, false, *b, w);
+                    layout.record(&_id, _role, &_text, _selected, false, (*b, w));
                 }
             });
         }
@@ -535,8 +535,7 @@ impl ChatView {
                         &SharedString::default(),
                         false,
                         false,
-                        *b,
-                        w,
+                        (*b, w),
                     );
                 }
             })
@@ -609,8 +608,7 @@ impl ChatView {
                         &SharedString::default(),
                         false,
                         false,
-                        *b,
-                        w,
+                        (*b, w),
                     );
                 }
             })

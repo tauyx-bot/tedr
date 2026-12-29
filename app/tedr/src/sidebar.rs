@@ -312,8 +312,8 @@ impl Desk {
                 );
             }
         }
-        let nav = self
-            .tracked(div(), "nav", "navigation", "", false)
+
+        self.tracked(div(), "nav", "navigation", "", false)
             .flex()
             .flex_col()
             .text_size(px(14.))
@@ -344,8 +344,7 @@ impl Desk {
                                     .on_click(cx.listener(|d, _, _, cx| d.open_settings(0, cx))),
                             ),
                     ),
-            );
-        nav
+            )
     }
 }
 

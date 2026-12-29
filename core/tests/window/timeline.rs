@@ -453,7 +453,7 @@ fn rail_search() -> Result<()> {
         let record=fresh(&json!({"agent":"codex","native":"rail","title":"导航测试","cwd":root,"updatedAt":1}));
         let key=record["id"].as_str().unwrap();
         db.put("sessions",key,&record).await?;
-        let entries=(1..=300).map(|i|if i%2==1{row(i,"user",format!("第 {} 轮：如何验证滚动位置？",(i+1)/2))}else{row(i,"assistant",format!("第 {i} 条回答"))}).collect();
+        let entries=(1..=300).map(|i|if i%2==1{row(i,"user",format!("第 {} 轮：如何验证滚动位置？",i.div_ceil(2)))}else{row(i,"assistant",format!("第 {i} 条回答"))}).collect();
         db.upsert(key,entries).await
     })?;
     let _backend = spawn(root, false)?;

@@ -543,8 +543,7 @@ impl Desk {
                                         level,
                                         cursor == Some(i),
                                         false,
-                                        stop,
-                                        w,
+                                        (stop, w),
                                     );
                                 }
                             }

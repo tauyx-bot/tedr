@@ -57,7 +57,7 @@ impl Desk {
             let label = _label.to_owned();
             return host.on_children_prepainted(move |bounds, w, _| {
                 if let Some(b) = bounds.first() {
-                    layout.record(&id, _role, &label, _selected, false, *b, w);
+                    layout.record(&id, _role, &label, _selected, false, (*b, w));
                 }
             });
         }
@@ -314,51 +314,50 @@ impl Desk {
         }
         .render(p)
         .capture_key_down(cx.listener(Self::send_shortcut));
-        if let Some(s) = &self.state.current {
-            if !s.actions.is_empty() {
-                let mut bar = div().flex().flex_wrap().justify_end().gap_2().py_2();
-                for (i, (choice, label)) in s.actions.iter().enumerate() {
-                    let choice = choice.clone();
-                    let key = key.clone();
-                    let id = format!("choice:{i}");
-                    let button = Button::new(SharedString::from(id.clone()))
-                        .compact()
-                        .label(label.clone())
-                        .disabled(self.controls.busy(&key))
-                        .on_click(cx.listener(move |desk, _, _, cx| {
-                            let Some(input) = desk.input.as_ref() else {
-                                return;
-                            };
-                            if input.read(cx).is_composing() {
-                                return;
-                            }
-                            let value = String::new();
-                            desk.start_action(
-                                key.clone(),
-                                Action::Choose {
-                                    choice: choice.clone(),
-                                    value,
-                                },
-                                false,
-                                cx,
-                            );
-                        }));
-                    bar = bar.child(self.composer_node(button, &id, "button", label, false));
-                }
-                if let Some(request) = &s.approval {
-                    let panel = self.approval_panel(request, limit, bar);
-                    return root
-                        .px(px(tedr_theme::INSET))
-                        .children(self.notice(&key))
-                        .child(panel);
-                }
-                root = root.child(bar);
+        if let Some(s) = &self.state.current
+            && !s.actions.is_empty()
+        {
+            let mut bar = div().flex().flex_wrap().justify_end().gap_2().py_2();
+            for (i, (choice, label)) in s.actions.iter().enumerate() {
+                let choice = choice.clone();
+                let key = key.clone();
+                let id = format!("choice:{i}");
+                let button = Button::new(SharedString::from(id.clone()))
+                    .compact()
+                    .label(label.clone())
+                    .disabled(self.controls.busy(&key))
+                    .on_click(cx.listener(move |desk, _, _, cx| {
+                        let Some(input) = desk.input.as_ref() else {
+                            return;
+                        };
+                        if input.read(cx).is_composing() {
+                            return;
+                        }
+                        let value = String::new();
+                        desk.start_action(
+                            key.clone(),
+                            Action::Choose {
+                                choice: choice.clone(),
+                                value,
+                            },
+                            false,
+                            cx,
+                        );
+                    }));
+                bar = bar.child(self.composer_node(button, &id, "button", label, false));
             }
+            if let Some(request) = &s.approval {
+                let panel = self.approval_panel(request, limit, bar);
+                return root
+                    .px(px(tedr_theme::INSET))
+                    .children(self.notice(&key))
+                    .child(panel);
+            }
+            root = root.child(bar);
         }
-        let root = root
-            .children(self.queue_rows(&key, cx))
+
+        root.children(self.queue_rows(&key, cx))
             .children(self.notice(&key))
-            .child(self.tracked(card, "composer-card", "group", "", false));
-        root
+            .child(self.tracked(card, "composer-card", "group", "", false))
     }
 }

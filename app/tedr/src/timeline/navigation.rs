@@ -214,51 +214,6 @@ impl Navigator {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Navigator, Transcript};
-    #[test]
-    fn headless_prompt_rail_tracks_identity_across_reflow_and_prepend() {
-        use tedr_protocol::timeline::{Batch, Entry};
-        let mut data = Transcript::default();
-        let mut nav = Navigator::default();
-        let entries: Vec<Entry> = ["90", "2", "11"]
-            .into_iter()
-            .map(|id| {
-                nav.outline.push((0, id.into(), "same".into()));
-                Entry {
-                    id: id.into(),
-                    text: "same".into(),
-                    kind: "user".into(),
-                    ..Default::default()
-                }
-            })
-            .collect();
-        let batch = || Batch {
-            entries: entries.clone(),
-            reset: true,
-            stale: false,
-            has_more: None,
-            own_turn: None,
-            reason: None,
-            prepend: false,
-        };
-        data.apply(batch());
-        assert_eq!(nav.active_mark(&data, true), Some(2));
-        assert!(data.reveal("2", ""));
-        assert_eq!(nav.active_mark(&data, true), Some(1));
-        // Layout has settled at a different top in a bounded history window.
-        let mut data = Transcript::default();
-        data.apply(batch());
-        assert_eq!(nav.active_mark(&data, false), Some(1));
-        nav.outline.insert(0, (0, "a".into(), "same".into()));
-        assert_eq!(nav.active_mark(&data, false), Some(2));
-        assert_eq!(nav.active_prompt.as_deref(), Some("2"));
-        assert!(data.reveal("90", ""));
-        assert_eq!(nav.active_mark(&data, false), Some(1));
-    }
-}
-
 impl ChatView {
     #[cfg(test)]
     pub(crate) fn fixture_rail(&mut self) -> UniformListScrollHandle {
@@ -873,5 +828,50 @@ impl ChatView {
                         ),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Navigator, Transcript};
+    #[test]
+    fn headless_prompt_rail_tracks_identity_across_reflow_and_prepend() {
+        use tedr_protocol::timeline::{Batch, Entry};
+        let mut data = Transcript::default();
+        let mut nav = Navigator::default();
+        let entries: Vec<Entry> = ["90", "2", "11"]
+            .into_iter()
+            .map(|id| {
+                nav.outline.push((0, id.into(), "same".into()));
+                Entry {
+                    id: id.into(),
+                    text: "same".into(),
+                    kind: "user".into(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let batch = || Batch {
+            entries: entries.clone(),
+            reset: true,
+            stale: false,
+            has_more: None,
+            own_turn: None,
+            reason: None,
+            prepend: false,
+        };
+        data.apply(batch());
+        assert_eq!(nav.active_mark(&data, true), Some(2));
+        assert!(data.reveal("2", ""));
+        assert_eq!(nav.active_mark(&data, true), Some(1));
+        // Layout has settled at a different top in a bounded history window.
+        let mut data = Transcript::default();
+        data.apply(batch());
+        assert_eq!(nav.active_mark(&data, false), Some(1));
+        nav.outline.insert(0, (0, "a".into(), "same".into()));
+        assert_eq!(nav.active_mark(&data, false), Some(2));
+        assert_eq!(nav.active_prompt.as_deref(), Some("2"));
+        assert!(data.reveal("90", ""));
+        assert_eq!(nav.active_mark(&data, false), Some(1));
     }
 }

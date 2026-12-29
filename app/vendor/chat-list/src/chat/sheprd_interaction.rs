@@ -20,66 +20,6 @@ pub struct Reading {
     selected: Selection,
     geometry: Geometry,
 }
-#[cfg(test)]
-mod reader_tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test]
-    fn empty_copy_and_unknown_keys_propagate() {
-        let list = ListState::new(0, ListAlignment::Top, px(400.));
-        let glide = crate::glide::Glide::new(&list);
-        let mut reader = Reading::default();
-        for key in ["ctrl-a", "ctrl-c", "escape", "ctrl-f"] {
-            assert!(!reader.reader_key(
-                &Keystroke::parse(key).unwrap(),
-                &list,
-                &glide,
-                |_| panic!("unexpected copy")
-            ));
-        }
-        assert!(reader.reader_key(
-            &Keystroke::parse("home").unwrap(),
-            &list,
-            &glide,
-            |_| unreachable!()
-        ));
-        assert!(glide.stopped());
-    }
-    #[test]
-    fn selection_shortcuts_follow_document_lifetime() {
-        let list = ListState::new(2, ListAlignment::Top, px(400.));
-        let glide = crate::glide::Glide::new(&list);
-        let mut reader = Reading::default();
-        reader.sync(
-            0,
-            [
-                (EntryId(5), 1, "one", None, false),
-                (EntryId(2), 1, "two", None, false),
-            ]
-            .into_iter(),
-        );
-        let key = |reader: &mut Reading, key: &'static str| {
-            reader.reader_key(&Keystroke::parse(key).unwrap(), &list, &glide, |_| {
-                panic!("unexpected copy")
-            })
-        };
-        assert!(key(&mut reader, "ctrl-a"));
-        assert!(!reader.release());
-        let mut copied = None;
-        assert!(reader.reader_key(
-            &Keystroke::parse("ctrl-c").unwrap(),
-            &list,
-            &glide,
-            |text| copied = Some(text)
-        ));
-        assert_eq!(copied.as_deref(), Some("one\n\ntwo"));
-        assert!(key(&mut reader, "escape"));
-        assert!(!key(&mut reader, "escape"));
-        assert!(!key(&mut reader, "ctrl-c"));
-        reader.sync(0, std::iter::empty());
-        assert!(!key(&mut reader, "ctrl-a"));
-    }
-}
 impl Reading {
     // chat/reader.rs: only consume commands handled by the focused reader.
     pub fn reader_key(
@@ -280,5 +220,65 @@ impl Selectable<'_> {
         let run = f.styled(text, [], &self.ink);
         f.attach(div().min_w_0(), Some(run.layout().clone()))
             .child(run)
+    }
+}
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use core::prelude::v1::test;
+    #[test]
+    fn empty_copy_and_unknown_keys_propagate() {
+        let list = ListState::new(0, ListAlignment::Top, px(400.));
+        let glide = crate::glide::Glide::new(&list);
+        let mut reader = Reading::default();
+        for key in ["ctrl-a", "ctrl-c", "escape", "ctrl-f"] {
+            assert!(!reader.reader_key(
+                &Keystroke::parse(key).unwrap(),
+                &list,
+                &glide,
+                |_| panic!("unexpected copy")
+            ));
+        }
+        assert!(reader.reader_key(
+            &Keystroke::parse("home").unwrap(),
+            &list,
+            &glide,
+            |_| unreachable!()
+        ));
+        assert!(glide.stopped());
+    }
+    #[test]
+    fn selection_shortcuts_follow_document_lifetime() {
+        let list = ListState::new(2, ListAlignment::Top, px(400.));
+        let glide = crate::glide::Glide::new(&list);
+        let mut reader = Reading::default();
+        reader.sync(
+            0,
+            [
+                (EntryId(5), 1, "one", None, false),
+                (EntryId(2), 1, "two", None, false),
+            ]
+            .into_iter(),
+        );
+        let key = |reader: &mut Reading, key: &'static str| {
+            reader.reader_key(&Keystroke::parse(key).unwrap(), &list, &glide, |_| {
+                panic!("unexpected copy")
+            })
+        };
+        assert!(key(&mut reader, "ctrl-a"));
+        assert!(!reader.release());
+        let mut copied = None;
+        assert!(reader.reader_key(
+            &Keystroke::parse("ctrl-c").unwrap(),
+            &list,
+            &glide,
+            |text| copied = Some(text)
+        ));
+        assert_eq!(copied.as_deref(), Some("one\n\ntwo"));
+        assert!(key(&mut reader, "escape"));
+        assert!(!key(&mut reader, "escape"));
+        assert!(!key(&mut reader, "ctrl-c"));
+        reader.sync(0, std::iter::empty());
+        assert!(!key(&mut reader, "ctrl-a"));
     }
 }

@@ -54,7 +54,7 @@ impl Layout {
     ) -> impl IntoElement + use<> {
         let layout = self.clone();
         canvas(
-            move |b, w, _| layout.record(&id, role, &text, selected, false, b, w),
+            move |b, w, _| layout.record(&id, role, &text, selected, false, (b, w)),
             |_, _, _, _| {},
         )
         .absolute()
@@ -69,8 +69,7 @@ impl Layout {
         text: &str,
         selected: bool,
         focused: bool,
-        b: Bounds<Pixels>,
-        w: &Window,
+        (b, w): (Bounds<Pixels>, &Window),
     ) {
         let mask = w.content_mask().bounds;
         let clip = b.intersect(&mask);
@@ -503,8 +502,9 @@ pub async fn run(handle: AnyWindowHandle, cx: &mut AsyncApp) {
                 .unwrap_or(Err("window closed")),
             Err(_) => Err("expected string args"),
         };
-        if result.is_ok() && !matches!(cmd, "tree" | "metrics" | "screenshot" | "reading") {
-            if handle
+        if result.is_ok()
+            && !matches!(cmd, "tree" | "metrics" | "screenshot" | "reading")
+            && handle
                 .update(cx, |_, w, cx| {
                     w.refresh();
                     w.draw(cx).clear(cx);
@@ -514,9 +514,8 @@ pub async fn run(handle: AnyWindowHandle, cx: &mut AsyncApp) {
                     }
                 })
                 .is_err()
-            {
-                break;
-            }
+        {
+            break;
         }
         let reply = match result {
             Ok(data) => json!({"ok":true,"data":data}),

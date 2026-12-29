@@ -29,6 +29,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use tedr_protocol::control::trace_send;
 use tokio::sync::{Mutex, MutexGuard, Notify, TryLockError, mpsc};
 use uuid::Uuid;
 mod events;
@@ -306,8 +307,18 @@ impl Live {
     }
     async fn record_batch(&self, core: &Core, rows: Vec<V>, own: Option<&str>) -> Result<()> {
         if !rows.is_empty() {
-            let saved = core.db.upsert(self.id(), rows).await?;
+            let saved = core.db.upsert(self.id(), rows).await.inspect_err(|_| {
+                if let Some(id) = own {
+                    trace_send(id, "storage.failed");
+                }
+            })?;
+            if let Some(id) = own {
+                trace_send(id, "storage.saved");
+            }
             self.timeline(core, saved, own);
+            if let Some(id) = own {
+                trace_send(id, "timeline.published");
+            }
         }
         Ok(())
     }
@@ -617,12 +628,26 @@ impl Live {
             self.stream.cursor_window = history::CursorWindow::begin(path).await;
         }
         let agent = self.agent.as_mut().ok_or_else(|| anyhow!("连接不可用"))?;
+        trace_send(id, "provider.prompt");
         let (images, handled) = match agent
             .prompt(message, &r.images, id, &self.stop, steer)
             .await
         {
-            Ok(images) => images,
+            Ok(images) => {
+                trace_send(id, "provider.returned");
+                images
+            }
             Err(e) => {
+                trace_send(
+                    id,
+                    match AgentError::of(&e) {
+                        Some(AgentError::Timeout) => "provider.timeout",
+                        Some(AgentError::Disconnected) => "provider.disconnected",
+                        Some(AgentError::Occupied) => "provider.occupied",
+                        Some(AgentError::Unconfirmed) => "provider.unconfirmed",
+                        _ => "provider.failed",
+                    },
+                );
                 return Err(match AgentError::of(&e) {
                     Some(
                         AgentError::Timeout | AgentError::Disconnected | AgentError::Unconfirmed,
@@ -687,8 +712,12 @@ impl Live {
             Self::restore(core, &id.0).await?;
             return Ok(json!({"ok":true,"type":"check"}));
         }
+        let sending = matches!(action, Action::Send { .. } | Action::Resend { .. });
+        if sending && let Some(req) = &request {
+            trace_send(&req.0, "core.received");
+        }
         let slot = core.slot(&id.0)?;
-        if matches!(action, Action::Send { .. } | Action::Resend { .. }) {
+        if sending {
             let _connected = slot.connecting.lock().await;
             Self::refresh(core, &id.0).await?;
         }

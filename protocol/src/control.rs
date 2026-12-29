@@ -238,22 +238,54 @@ pub type PendingReply = oneshot::Receiver<Reply>;
 pub fn submit(machine: &str, session: Option<&str>, action: Action) -> PendingReply {
     submit_identified(machine, session, action).1
 }
+/// Only locally generated UUIDs can contribute to the diagnostic tag.
+pub fn trace_send(id: &str, stage: &'static str) {
+    static TRACE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("TEDR_TRACE_SEND").as_deref() == Ok("1"));
+    if !*TRACE {
+        return;
+    }
+    let Ok(request) = uuid::Uuid::parse_str(id) else {
+        return;
+    };
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr(),
+        "tedr.send ts_ms={ms} request={:012x} stage={stage}",
+        request.as_u128() >> 80
+    );
+}
+
 pub fn submit_identified(
     machine: &str,
     session: Option<&str>,
     action: Action,
 ) -> (String, PendingReply) {
     let id = uuid::Uuid::new_v4().to_string();
+    let sending = matches!(action, Action::Send { .. } | Action::Resend { .. });
+    if sending {
+        trace_send(&id, "desktop.submit");
+    }
     let request_id = Some(RequestId(id.clone()));
     let (tx, rx) = oneshot::channel();
     let Some(worker) = WORKER.get() else {
+        if sending {
+            trace_send(&id, "ipc.unavailable");
+        }
         return (id, rx);
     };
     let epoch = EPOCH.load(Ordering::Acquire);
     let machine = machine.to_owned();
     let session_id = session.map(|s| SessionId(s.into()));
     worker.spawn(async move {
-        if tx.is_closed() || epoch % 2 == 0 || EPOCH.load(Ordering::Acquire) != epoch {
+        if tx.is_closed() || epoch.is_multiple_of(2) || EPOCH.load(Ordering::Acquire) != epoch {
+            if sending && let Some(id) = &request_id {
+                trace_send(&id.0, "ipc.cancelled");
+            }
             return;
         }
         let result = match action {
@@ -265,7 +297,19 @@ pub fn submit_identified(
                     request_id,
                     action,
                 };
-                call("control", json!(request)).await.map(|v| decode(&v))
+                let result = call("control", json!(request)).await.map(|v| decode(&v));
+                if sending && let Some(id) = &request.request_id {
+                    trace_send(
+                        &id.0,
+                        match &result {
+                            Ok(Reply::Submitted) => "ipc.submitted",
+                            Ok(Reply::Queued) => "ipc.queued",
+                            Ok(Reply::Failed(_)) => "ipc.failed",
+                            _ => "ipc.unconfirmed",
+                        },
+                    );
+                }
+                result
             }
         };
         let _ = tx.send(result.unwrap_or(Reply::Unconfirmed));

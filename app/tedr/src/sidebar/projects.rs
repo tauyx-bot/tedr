@@ -50,7 +50,8 @@ impl Desk {
                     cx,
                 );
             }));
-        let group = div()
+
+        div()
             .group("project-row")
             .rounded(px(10.))
             .hover(|s| s.bg(rgb(0xefeff0)))
@@ -80,8 +81,7 @@ impl Desk {
                     .opacity(0.)
                     .group_hover("project-row", |s| s.opacity(1.))
                     .child(add),
-            );
-        group
+            )
     }
     pub(super) fn project_tree(&self, cx: &mut Context<Self>) -> Div {
         let mut list = div().flex().flex_col().flex_none();

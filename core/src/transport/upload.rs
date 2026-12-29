@@ -77,12 +77,13 @@ pub(super) async fn serve(
                     if let Some(link) = forwarding.take() {
                         result = link.call(method, V::Null).await.unwrap_or(V::Null);
                     }
-                    if let Some((mut f, path, left)) = upload.take() {
-                        if left == 0 && method == "commit" {
-                            f.flush().await?;
-                            drop(f);
-                            result = json!(path.keep()?)
-                        }
+                    if let Some((mut f, path, left)) = upload.take()
+                        && left == 0
+                        && method == "commit"
+                    {
+                        f.flush().await?;
+                        drop(f);
+                        result = json!(path.keep()?)
                     }
                     send(&c, &json!({"id":id,"data":result}));
                 }

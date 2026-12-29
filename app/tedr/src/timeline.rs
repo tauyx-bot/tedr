@@ -557,7 +557,7 @@ impl ChatView {
             return;
         };
         let key = (s.machine_id.clone(), s.id.clone());
-        let capable = s.capabilities.iter().any(|v| v == "timeline");
+        let capable = s.timeline;
         let mode = self.mode;
         if self.chat.as_ref().is_some_and(|c| c.key != key) {
             self.remember_chat(cx);
@@ -600,12 +600,7 @@ impl ChatView {
         let chat = self
             .chat
             .get_or_insert_with(|| Chat::new(key.clone(), Phase::Active, cx));
-        let external = self
-            .session
-            .as_ref()
-            .and_then(|s| s.external_turn.as_ref())
-            .filter(|t| t.status == tedr_protocol::timeline::TurnStatus::Running)
-            .map(|t| t.id.as_str());
+        let external = self.session.as_ref().and_then(|s| s.external.as_deref());
         if chat.external_activity(external) {
             chat.sync_reading(&self.rich);
             cx.notify();
@@ -707,7 +702,11 @@ impl ChatView {
                             }
                             chat.data.preserve_reading =
                                 !chat.data.feed.following() || chat.reading.active();
+                            let submitted = batch.own_turn.clone();
                             chat.data.apply(batch);
+                            if let Some(id) = submitted {
+                                tedr_protocol::control::trace_send(&id, "desktop.applied");
+                            }
                             if chat.phase == Phase::Engaging && !chat.data.pending_prompt() {
                                 chat.phase = Phase::Active;
                             }

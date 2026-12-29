@@ -163,17 +163,21 @@ impl ChatView {
                 };
                 let new_structure = !staged && doc.is_some();
                 let measure = new_structure || doc.as_ref().is_some_and(|d| d.texture_bytes() != 0);
-                let (waiting, deferred) = {
+                let (mut waiting, deferred) = {
                     let mut docs = shared.borrow_mut();
                     let waiting = docs.pending.remove(&job).unwrap_or_default();
-                    docs.insert(job.clone(), doc);
                     (waiting, std::mem::take(&mut docs.deferred))
                 };
-                for (reader, local) in waiting {
+                waiting.retain(|(reader, local)| {
+                    reader
+                        .read_with(cx, |view, _| view.rich_target(*local, &job))
+                        .unwrap_or(false)
+                });
+                if !waiting.is_empty() {
+                    shared.borrow_mut().insert(job.clone(), doc);
+                }
+                for (reader, _) in waiting {
                     let _ = reader.update(cx, |view, cx| {
-                        if !view.rich_target(local, &job) {
-                            return;
-                        }
                         if measure {
                             view.remeasure_rich(&job);
                         }

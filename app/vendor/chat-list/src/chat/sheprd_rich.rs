@@ -132,7 +132,6 @@ pub(crate) enum Block {
 
 impl Block {
     #[cfg(test)]
-
     /// The visuals this block draws: its own code or display formula, or the
     /// inline formulas in its text.
     pub(super) fn visuals(&self) -> impl Iterator<Item = VisualId> + '_ {

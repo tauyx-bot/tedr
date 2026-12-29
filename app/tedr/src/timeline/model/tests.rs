@@ -1,6 +1,78 @@
 use super::*;
 
 #[test]
+#[ignore = "release timing fixture"]
+fn baseline_projection() {
+    for n in [100, 10_000, 100_000] {
+        let mut t = Transcript::default();
+        let mut b = batch("");
+        b.entries = (0..n)
+            .map(|i| Entry {
+                id: format!("m{i}"),
+                kind: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                text: "example".into(),
+                ..Default::default()
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        t.apply(b);
+        let load_us = start.elapsed().as_micros();
+        assert_eq!(t.messages.len(), n.min(MAX_ENTRIES));
+        assert_eq!(t.messages.last().unwrap().entry.id, format!("m{}", n - 1));
+        let mut tools = batch("");
+        tools.entries = (0..500)
+            .map(|i| {
+                let mut e = Entry {
+                    id: format!("t{i}"),
+                    kind: "tool".into(),
+                    name: Some("read".into()),
+                    call_id: Some(format!("c{i}")),
+                    status: Some("running".into()),
+                    ..Default::default()
+                };
+                e.turn.id = "tools".into();
+                e.turn.status = Some(tedr_protocol::timeline::TurnStatus::Running);
+                e
+            })
+            .collect();
+        t.apply(tools);
+        let start = std::time::Instant::now();
+        for i in 0..10 {
+            let mut patch = batch("");
+            let e = &mut patch.entries[0];
+            e.kind = "toolUpdate".into();
+            e.id = format!("t{i}");
+            e.turn.id = "tools".into();
+            e.status = Some("completed".into());
+            t.apply(patch);
+        }
+        let patches_us = start.elapsed().as_micros();
+        assert_eq!(
+            t.messages
+                .iter()
+                .filter(|m| m.entry.status.as_deref() == Some("completed"))
+                .count(),
+            10
+        );
+        eprintln!(
+            "baseline projection={n} load_us={load_us} ten_patches_us={patches_us} retained={} payload_bytes={}",
+            t.messages.len(),
+            t.size
+        );
+        let rows = t
+            .rows
+            .iter()
+            .map(|r| (r.key, r.revision))
+            .collect::<Vec<_>>();
+        t.prepare(false);
+        assert!(
+            rows.into_iter()
+                .eq(t.rows.iter().map(|r| (r.key, r.revision)))
+        );
+    }
+}
+
+#[test]
 fn reading_replay_search_restores_manual_close_and_ignores_repeat_settlement() {
     use tedr_protocol::timeline::TurnStatus;
     let mut t = Transcript::default();
@@ -813,6 +885,45 @@ fn markdown_tail_preserves_fenced_code_and_previous_identity() {
         t.rows.iter().map(|r| r.body.as_ref()).collect::<String>(),
         text + "新增"
     );
+}
+
+#[test]
+fn tool_patch_replay_preserves_prefix_and_rejects_unrelated_targets() {
+    let mut t = Transcript::default();
+    let mut b = batch("first");
+    b.entries[0].turn.id = "old".into();
+    let mut tool = Entry {
+        id: "call".into(),
+        kind: "tool".into(),
+        name: Some("read".into()),
+        ..Default::default()
+    };
+    tool.turn.id = "current".into();
+    tool.turn.status = Some(tedr_protocol::timeline::TurnStatus::Running);
+    b.entries.push(tool);
+    t.apply(b);
+    let original = (t.rows[0].key, t.rows[0].revision);
+    for (id, turn, status, changed) in [
+        ("absent", "current", "failed", false),
+        ("call", "old", "failed", false),
+        ("call", "current", "failed", true),
+        ("call", "current", "failed", false),
+    ] {
+        let mut b = batch("");
+        let e = &mut b.entries[0];
+        e.kind = "toolUpdate".into();
+        e.id = id.into();
+        e.turn.id = turn.into();
+        e.status = Some(status.into());
+        let before = t.generation;
+        t.apply(b);
+        assert_eq!(t.generation != before, changed, "id={id} turn={turn}");
+        if changed {
+            assert_eq!(t.changed_from, 1);
+        }
+        assert_eq!((t.rows[0].key, t.rows[0].revision), original);
+    }
+    assert!(t.rows.iter().any(|r| r.kind == "tools" && r.failed));
 }
 
 #[test]

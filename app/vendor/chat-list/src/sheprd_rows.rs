@@ -138,6 +138,88 @@ impl Patch<'_> {
     }
 }
 
+// chat/prepared.rs: preview the first non-empty line, bounded by FOLDED_THOUGHT.
+pub fn folded_thought(text: &str) -> String {
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect()
+}
+
+pub fn bubble_row(id: u64, user: bool, first: bool, fill: u32, body: AnyElement) -> Div {
+    let above = if first { 18. } else { 6. };
+    let body = if user {
+        div().flex().flex_col().items_end().child(
+            div()
+                .debug_selector(move || format!("chat-bubble-{id}"))
+                .max_w(relative(0.8))
+                .min_w_0()
+                .px(px(7. * 1.4))
+                .py(px(7.))
+                .rounded(px(10.))
+                .bg(rgb(fill))
+                .child(body),
+        )
+    } else {
+        div().min_w_0().child(body)
+    };
+    div().w_full().flex().justify_center().child(
+        div()
+            .id(("chat-entry", id))
+            .w_full()
+            .max_w(px(880.))
+            .px(px(16.))
+            .pt(px(above))
+            .pb(px(2.))
+            .min_w_0()
+            .child(body),
+    )
+}
+
+pub fn thought(
+    id: u64,
+    muted: u32,
+    expanded: bool,
+    chevron: AnyElement,
+    shown: SharedString,
+) -> Stateful<Div> {
+    use gpui::prelude::FluentBuilder;
+    div()
+        .id(("chat-thought", id))
+        .debug_selector(move || format!("chat-thought-{id}"))
+        .flex()
+        .gap(px(6.))
+        .text_color(rgb(muted))
+        .italic()
+        .cursor_pointer()
+        .child(chevron)
+        .child(
+            div()
+                .id(("chat-thought-text", id))
+                .min_w_0()
+                .when(!expanded, |row| row.truncate())
+                .child(shown),
+        )
+}
+
+pub fn tool(id: u64, title: SharedString, muted: u32, chevron: AnyElement) -> Stateful<Div> {
+    div()
+        .id(("chat-tool", id))
+        .debug_selector(move || format!("chat-tool-{id}"))
+        .aria_label(title.clone())
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .pl(px(10.))
+        .cursor_pointer()
+        .text_color(rgb(muted))
+        .child(chevron)
+        .child(div().min_w_0().truncate().child(title))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{file_name, patch};
@@ -221,86 +303,4 @@ mod tests {
             Some("src/test.rs")
         );
     }
-}
-
-// chat/prepared.rs: preview the first non-empty line, bounded by FOLDED_THOUGHT.
-pub fn folded_thought(text: &str) -> String {
-    text.lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(120)
-        .collect()
-}
-
-pub fn bubble_row(id: u64, user: bool, first: bool, fill: u32, body: AnyElement) -> Div {
-    let above = if first { 18. } else { 6. };
-    let body = if user {
-        div().flex().flex_col().items_end().child(
-            div()
-                .debug_selector(move || format!("chat-bubble-{id}"))
-                .max_w(relative(0.8))
-                .min_w_0()
-                .px(px(7. * 1.4))
-                .py(px(7.))
-                .rounded(px(10.))
-                .bg(rgb(fill))
-                .child(body),
-        )
-    } else {
-        div().min_w_0().child(body)
-    };
-    div().w_full().flex().justify_center().child(
-        div()
-            .id(("chat-entry", id))
-            .w_full()
-            .max_w(px(880.))
-            .px(px(16.))
-            .pt(px(above))
-            .pb(px(2.))
-            .min_w_0()
-            .child(body),
-    )
-}
-
-pub fn thought(
-    id: u64,
-    muted: u32,
-    expanded: bool,
-    chevron: AnyElement,
-    shown: SharedString,
-) -> Stateful<Div> {
-    use gpui::prelude::FluentBuilder;
-    div()
-        .id(("chat-thought", id))
-        .debug_selector(move || format!("chat-thought-{id}"))
-        .flex()
-        .gap(px(6.))
-        .text_color(rgb(muted))
-        .italic()
-        .cursor_pointer()
-        .child(chevron)
-        .child(
-            div()
-                .id(("chat-thought-text", id))
-                .min_w_0()
-                .when(!expanded, |row| row.truncate())
-                .child(shown),
-        )
-}
-
-pub fn tool(id: u64, title: SharedString, muted: u32, chevron: AnyElement) -> Stateful<Div> {
-    div()
-        .id(("chat-tool", id))
-        .debug_selector(move || format!("chat-tool-{id}"))
-        .aria_label(title.clone())
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .pl(px(10.))
-        .cursor_pointer()
-        .text_color(rgb(muted))
-        .child(chevron)
-        .child(div().min_w_0().truncate().child(title))
 }

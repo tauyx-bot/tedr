@@ -169,6 +169,20 @@ fn update_blocks(entry: &Entry, previous: &mut Vec<SharedString>) {
         previous.push(tail[start..].to_owned().into());
     }
 }
+fn patch_tool(tool: &mut Entry, patch: &Entry) -> bool {
+    if tool.kind != "tool"
+        || tool.turn.id != patch.turn.id
+        || tool.removed()
+        || tool.status == patch.status
+        || (tool.tool_class() == tedr_protocol::timeline::ToolClass::SubAgent
+            && patch.stale_replay(tool))
+    {
+        return false;
+    }
+    tool.status.clone_from(&patch.status);
+    true
+}
+
 fn bytes(e: &Entry) -> usize {
     use tedr_protocol::timeline::ContentBlock;
     e.text.len()
@@ -457,6 +471,30 @@ impl Transcript {
             self.project_from(self.tail, false);
             return;
         }
+        // A status-only update preserves ordering, content size and the helper index.
+        if !reset
+            && !prepend
+            && let [patch] = batch.entries.as_slice()
+            && patch.kind == "toolUpdate"
+        {
+            let Some(index) = self.messages.iter().rposition(|m| m.entry.id == patch.id) else {
+                return;
+            };
+            let tool = &mut self.messages[index].entry;
+            if tool.name.as_deref() != Some("subagent")
+                && patch.status.as_deref() != Some("removed")
+            {
+                if patch_tool(tool, patch) {
+                    let start = if index >= self.tail.0 {
+                        self.tail
+                    } else {
+                        (0, 0)
+                    };
+                    self.project_from(start, false);
+                }
+                return;
+            }
+        }
         let original = self.messages.len();
         let mut old = HashMap::new();
         if reset {
@@ -472,17 +510,7 @@ impl Transcript {
         for mut entry in batch.entries {
             if entry.kind == "toolUpdate" {
                 if let Some(&index) = indices.get(&entry.id) {
-                    let tool = &mut self.messages[index].entry;
-                    if tool.kind == "tool"
-                        && tool.turn.id == entry.turn.id
-                        && !tool.removed()
-                        && tool.status != entry.status
-                        && !(tool.tool_class() == tedr_protocol::timeline::ToolClass::SubAgent
-                            && entry.stale_replay(tool))
-                    {
-                        tool.status = entry.status;
-                        changed = true;
-                    }
+                    changed |= patch_tool(&mut self.messages[index].entry, &entry);
                 }
                 continue;
             }

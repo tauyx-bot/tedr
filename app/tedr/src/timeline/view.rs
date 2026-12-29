@@ -2,10 +2,20 @@ use super::*;
 use tedr_protocol::WatchMode;
 
 type Key = (String, String);
+// Readers never own the session's settings, approvals, or queued actions.
+pub(super) struct ReaderSession {
+    pub machine_id: String,
+    pub id: String,
+    pub cwd: String,
+    pub status: tedr_protocol::SessionStatus,
+    pub timeline: bool,
+    pub external: Option<String>,
+}
+
 pub(crate) struct ChatView {
     pub(crate) chat: Option<Chat>,
     pub(crate) p: Palette,
-    pub(super) session: Option<Session>,
+    pub(super) session: Option<ReaderSession>,
     pub(super) draft: Option<Key>,
     pub(super) font: u8,
     pub(super) mode: WatchMode,
@@ -212,7 +222,18 @@ impl Desk {
         #[cfg(feature = "automation")]
         let interactive = interactive && std::env::var_os("TEDR_AUDIT_READ_ONLY").is_none();
         view.update(cx, |v, cx| {
-            v.session = s.cloned();
+            v.session = s.map(|s| ReaderSession {
+                machine_id: s.machine_id.clone(),
+                id: s.id.clone(),
+                cwd: s.cwd.clone(),
+                status: s.status,
+                timeline: s.capabilities.iter().any(|v| v == "timeline"),
+                external: s
+                    .external_turn
+                    .as_ref()
+                    .filter(|t| t.status == tedr_protocol::timeline::TurnStatus::Running)
+                    .map(|t| t.id.clone()),
+            });
             v.update_font(self.state.font, cx);
             v.online = self.state.link == Link::Live
                 && s.is_some_and(|s| {

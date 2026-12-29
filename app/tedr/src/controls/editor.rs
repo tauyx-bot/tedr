@@ -14,8 +14,7 @@ impl Desk {
                         f.text(),
                         false,
                         f.focus.is_focused(w),
-                        *b,
-                        w,
+                        (*b, w),
                     );
                 }
             });

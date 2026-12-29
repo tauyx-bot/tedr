@@ -234,7 +234,7 @@ impl Fragment {
         self.match_index.set(None);
         let mut marks = marks.into_iter().collect();
         if let Some(query) = self.query.as_ref().filter(|q| !q.is_empty()) {
-            let mut ink = theme.clone();
+            let mut ink = *theme;
             ink.border = 0xffdf83;
             if let Some(start) = text.to_ascii_lowercase().find(query.as_ref()) {
                 self.match_index.set(Some(start));

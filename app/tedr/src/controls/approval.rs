@@ -38,7 +38,7 @@ impl Desk {
             body = body.child(
                 self.tracked(
                     div(),
-                    &format!("approval-path:{i}"),
+                    format!("approval-path:{i}"),
                     "text",
                     &change.path,
                     false,
@@ -65,8 +65,8 @@ impl Desk {
                     .child(request.cwd.clone()),
             );
         }
-        let panel = self
-            .tracked(div(), "approval-panel", "group", title, false)
+
+        self.tracked(div(), "approval-panel", "group", title, false)
             .flex()
             .flex_col()
             .gap_2()
@@ -79,7 +79,6 @@ impl Desk {
             .shadow_md()
             .child(div().font_weight(FontWeight::MEDIUM).child(title))
             .child(body)
-            .child(bar);
-        panel
+            .child(bar)
     }
 }

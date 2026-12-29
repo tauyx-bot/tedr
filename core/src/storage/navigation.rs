@@ -1,6 +1,46 @@
 use super::*;
 
 #[tokio::test]
+#[ignore = "isolated SQLite timing fixture"]
+async fn baseline_history() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Store::open(root.path())?;
+    for n in [100, 10_000, 100_000] {
+        let key = n.to_string();
+        db.query(move |c| {
+            c.execute("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<?1)
+                INSERT INTO messages(session,id,body) SELECT CAST(?1 AS TEXT),CAST(i AS TEXT),json_object('id',CAST(i AS TEXT),'kind',CASE i%10 WHEN 1 THEN 'user' ELSE 'assistant' END,'text',CASE i WHEN ?1 THEN 'needle' ELSE 'test' END) FROM ids",[n])?;
+            Ok(())
+        }).await?;
+        let start = std::time::Instant::now();
+        let (page, _, more) = db.page(&key, i64::MAX).await?;
+        let page_us = start.elapsed().as_micros();
+        assert_eq!(page.len(), 100);
+        assert_eq!(page[99]["id"], key);
+        assert_eq!(more, n > 100);
+        let start = std::time::Instant::now();
+        let outline = db.outline(key.clone(), String::new(), 0).await?;
+        let outline_us = start.elapsed().as_micros();
+        assert_eq!(outline["hits"][0][1], "1");
+        let start = std::time::Instant::now();
+        let hits = db.outline(key.clone(), "needle".into(), 0).await?;
+        let search_us = start.elapsed().as_micros();
+        assert_eq!(hits["hits"][0][1], key);
+        let start = std::time::Instant::now();
+        let window = db.locate(key.clone(), key.clone(), 0).await?;
+        let locate_us = start.elapsed().as_micros();
+        assert_eq!(
+            window["entries"].as_array().unwrap().last().unwrap()["id"],
+            key
+        );
+        eprintln!(
+            "baseline history={n} page_us={page_us} outline_us={outline_us} search_us={search_us} locate_us={locate_us}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn busy_writer_does_not_block_readers() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Store::open(root.path())?;
@@ -107,7 +147,7 @@ async fn cached_prompt_skips_broken_envelopes() -> Result<()> {
 impl Store {
     pub(crate) async fn first_prompt(&self, key: String) -> Result<Option<String>> {
         Self::run(&self.search, move |db| {
-            let mut stmt = db.prepare("SELECT json_extract(body,'$.text') FROM messages WHERE session=? AND json_extract(body,'$.kind')='user' ORDER BY seq")?;
+            let mut stmt = db.prepare_cached("SELECT json_extract(body,'$.text') FROM messages WHERE session=? AND json_extract(body,'$.kind')='user' ORDER BY seq")?;
             let mut rows = stmt.query([key])?;
             while let Some(row) = rows.next()? {
                 if let Some(title) = row.get_ref(0)?.as_str_or_null()?.and_then(crate::history::codex_title) {
@@ -122,7 +162,7 @@ impl Store {
         ensure!(query.len() <= 4096);
         Self::run(&self.search,move |db| {
             // BLOB instr returns a one-based byte position, even for multibyte text.
-            let mut stmt = db.prepare("SELECT seq,id,json_extract(body,'$.text'),hit FROM (
+            let mut stmt = db.prepare_cached("SELECT seq,id,json_extract(body,'$.text'),hit FROM (
                 SELECT seq,id,body,
                     CASE WHEN ?3='' THEN 1 ELSE instr(CAST(lower(json_extract(body,'$.text')) AS BLOB),
                         CAST(lower(?3) AS BLOB)) END AS hit

@@ -484,10 +484,10 @@ impl Core {
                             _=tx.closed()=>return,
                             r=tokio::time::timeout(Duration::from_secs(12),Agent::start_session(&provider,&cwd,None))=>r,
                         };
-                        if let Ok(Ok(pair)) = result {
-                            if tx.send(pair).is_ok() {
-                                tokio::time::sleep(Duration::from_secs(60)).await;
-                            }
+                        if let Ok(Ok(pair)) = result
+                            && tx.send(pair).is_ok()
+                        {
+                            tokio::time::sleep(Duration::from_secs(60)).await;
                         }
                         if let Some(core) = core.upgrade() {
                             core.warm.lock().await.take_if(|w| w.stamp == stamp);

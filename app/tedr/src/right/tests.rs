@@ -631,6 +631,71 @@ fn headless_task_badge_and_picker_use_parent_execution() {
     });
 }
 #[test]
+fn headless_orphan_parse_releases_payload() {
+    let mut app = TestAppContext::single();
+    let host = app.new(|cx| {
+        let mut state = State::new(Snapshot::default(), Link::Demo);
+        state.current = Some(session("root", None));
+        state.data.sessions = vec![session("root", None), session("child", Some("root"))];
+        let mut desk = Desk::workspace(state, palette(), cx);
+        desk.nav.home = false;
+        desk.index_children();
+        desk.sync_chat(cx);
+        desk.open_child("child".into(), cx);
+        desk
+    });
+    let text = format!("# orphan\n{}", "content ".repeat(1500));
+    let (docs, weak) = host.update(&mut app, |d, cx| {
+        let key = d.right_key().unwrap();
+        let side = d.right.groups[&key].items[0].1.clone();
+        side.update(cx, |v, cx| v.fixture_markdown(&text, cx));
+        let docs = d.reader.read(cx).rich.docs.clone();
+        assert_eq!(docs.borrow().outstanding(), (1, 1));
+        d.right.groups.get_mut(&key).unwrap().close("child");
+        (docs, side.downgrade())
+    });
+    assert!(weak.upgrade().is_none());
+    app.run_until_parked();
+    assert_eq!(docs.borrow().outstanding(), (0, 0));
+    assert!(docs.borrow().get(&text.into(), false).is_none());
+}
+
+#[test]
+#[ignore = "in-memory session and tab baseline"]
+fn baseline_readers() {
+    let mut app = TestAppContext::single();
+    let host = app.new(|cx| {
+        let mut state = State::new(Snapshot::default(), Link::Demo);
+        state.current = Some(session("root", None));
+        state.data.sessions = (0..1000)
+            .map(|i| session(&i.to_string(), (i < 10).then_some("root")))
+            .collect();
+        let mut d = Desk::workspace(state, palette(), cx);
+        d.nav.home = false;
+        d.index_children();
+        d.sync_chat(cx);
+        d
+    });
+    host.update(&mut app,|d,cx|{
+        let key=d.right_key().unwrap();
+        let start=std::time::Instant::now();
+        for i in 0..100 {
+            d.open_child((i%10).to_string(),cx);
+            let reader=&d.right.groups[&key].items[i%10].1;
+            reader.update(cx,|v,cx|v.fixture_chat(cx));
+        }
+        let switch_us=start.elapsed().as_micros();
+        let tabs=&d.right.groups[&key];
+        assert_eq!(tabs.items.len(),10);
+        let readers=tabs.items.iter().filter(|(_,r)|r.read(cx).chat.is_some()).count();
+        assert_eq!(readers,1);
+        let start=std::time::Instant::now();
+        for _ in 0..100 {d.sync_chat(cx);d.sync_right(cx);}
+        eprintln!("baseline sessions=1000 switches=100 tabs=10 active={readers} switch_us={switch_us} refresh_us={}",start.elapsed().as_micros());
+    });
+}
+
+#[test]
 fn headless_shared_parse_survives_closed_initiator() {
     let mut app = TestAppContext::single();
     let host = app.new(|cx| {

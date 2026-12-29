@@ -70,10 +70,11 @@ impl Controls {
         self.pending.contains(key) || self.selections.keys().any(|(k, _)| k == key)
     }
     fn notice(&mut self, key: &DraftKey, message: String) {
-        if self.notices.len() >= 64 && !self.notices.contains_key(key) {
-            if let Some(old) = self.notices.keys().next().cloned() {
-                self.notices.remove(&old);
-            }
+        if self.notices.len() >= 64
+            && !self.notices.contains_key(key)
+            && let Some(old) = self.notices.keys().next().cloned()
+        {
+            self.notices.remove(&old);
         }
         self.notices.insert(key.clone(), message);
     }

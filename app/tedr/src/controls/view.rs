@@ -53,7 +53,7 @@ impl Desk {
         let host = if let Some(layout) = self.layout.clone() {
             host.on_children_prepainted(move |bounds, window, _| {
                 if let Some(button) = bounds.first() {
-                    layout.record(id, "button", label, false, false, *button, window);
+                    layout.record(id, "button", label, false, false, (*button, window));
                 }
             })
         } else {
@@ -81,8 +81,7 @@ impl Desk {
                         f.text(),
                         false,
                         f.focus.is_focused(w),
-                        *b,
-                        w,
+                        (*b, w),
                     );
                 }
             })

@@ -59,10 +59,6 @@ fn mtime(path: &Path) -> u64 {
 pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>, initial: Option<Vec<V>>) -> Vec<V> {
     let mut out = initial.unwrap_or_else(|| codex_index(home).unwrap_or_default());
     claude::discover(home, seen, &mut out);
-    let mut fresh = |path: &Path| {
-        let time = mtime(path);
-        seen.insert(path.to_owned(), time) != Some(time)
-    };
     // Joined part by part: Pi reports its own paths with the platform's separator.
     let pi = std::env::var_os("PI_CODING_AGENT_DIR")
         .map(PathBuf::from)
@@ -73,7 +69,8 @@ pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>, initial: Option<V
         .into_iter()
         .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
     {
-        if !fresh(&path) {
+        let time = mtime(&path);
+        if seen.get(&path) == Some(&time) {
             continue;
         }
         let Ok(f) = fs::File::open(&path) else {
@@ -81,8 +78,12 @@ pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>, initial: Option<V
         };
         let mut cwd = String::new();
         let mut title = String::new();
-        for line in BufReader::new(f.take(131072)).lines().map_while(Result::ok) {
-            let Ok(v) = serde_json::from_str::<V>(&line) else {
+        let mut input = Vec::new();
+        if f.take(131072).read_to_end(&mut input).is_err() {
+            continue;
+        }
+        for line in input.split(|b| *b == b'\n') {
+            let Ok(v) = serde_json::from_slice::<V>(line) else {
                 continue;
             };
             match text(&v["type"]) {
@@ -95,8 +96,9 @@ pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>, initial: Option<V
             }
         }
         if !cwd.is_empty() {
-            out.push(json!({"agent":"pi","native":path,"path":path,"title":title.chars().take(100).collect::<String>(),"cwd":cwd,"updatedAt":mtime(&path)}));
+            out.push(json!({"agent":"pi","native":path,"path":path,"title":title.chars().take(100).collect::<String>(),"cwd":cwd,"updatedAt":time}));
         }
+        seen.insert(path, time);
     }
     {
         let mut found = vec![];
@@ -134,7 +136,7 @@ pub fn discover(home: &Path, seen: &mut HashMap<PathBuf, u64>, initial: Option<V
             }
             let id = parent.file_name().unwrap_or_default().to_string_lossy();
             let updated = if activity == 0 {
-                v["updatedAtMs"].as_u64().unwrap_or_else(|| mtime(&p))
+                v["updatedAtMs"].as_u64().unwrap_or(times[0].1)
             } else {
                 activity
             };

@@ -6,19 +6,6 @@ fn risk_confirmed(answer: Option<usize>) -> bool {
     answer == Some(1)
 }
 
-#[cfg(test)]
-mod confirmation_tests {
-    use super::risk_confirmed;
-
-    #[test]
-    fn only_explicit_confirmation_runs_a_risky_action() {
-        assert!(!risk_confirmed(None));
-        assert!(!risk_confirmed(Some(0)));
-        assert!(!risk_confirmed(Some(2)));
-        assert!(risk_confirmed(Some(1)));
-    }
-}
-
 impl Desk {
     pub(crate) fn confirm_risk(
         title: &str,
@@ -426,5 +413,18 @@ impl Render for Desk {
                     cx.stop_propagation();
                 }
             }))
+    }
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::risk_confirmed;
+
+    #[test]
+    fn only_explicit_confirmation_runs_a_risky_action() {
+        assert!(!risk_confirmed(None));
+        assert!(!risk_confirmed(Some(0)));
+        assert!(!risk_confirmed(Some(2)));
+        assert!(risk_confirmed(Some(1)));
     }
 }
