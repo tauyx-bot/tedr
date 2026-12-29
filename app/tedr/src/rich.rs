@@ -29,10 +29,16 @@ impl Cache {
         self.docs.borrow_mut().insert(job, doc);
     }
     pub fn contains(&self, job: &Job) -> bool {
-        self.docs.borrow().entries.contains_key(job)
+        let docs = self.docs.borrow();
+        // Staged text can be drawn now, but a second reader still needs the final textures.
+        docs.entries.contains_key(job) && !docs.pending.contains_key(job)
     }
 }
 impl Documents {
+    #[cfg(test)]
+    pub(crate) fn occupancy(&self) -> (usize, usize) {
+        (self.entries.len(), self.bytes)
+    }
     #[cfg(test)]
     pub(crate) fn outstanding(&self) -> (usize, usize) {
         (
@@ -175,6 +181,11 @@ impl ChatView {
                 });
                 if !waiting.is_empty() {
                     shared.borrow_mut().insert(job.clone(), doc);
+                } else if staged {
+                    let mut docs = shared.borrow_mut();
+                    if let Some(partial) = docs.entries.remove(&job) {
+                        docs.bytes -= partial.cost;
+                    }
                 }
                 for (reader, _) in waiting {
                     let _ = reader.update(cx, |view, cx| {

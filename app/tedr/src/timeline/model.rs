@@ -605,6 +605,8 @@ impl Transcript {
             self.messages.drain(..len - keep);
             self.has_more = true;
         }
+        // Keep room for a full prepend, not an oversized import's high-water mark.
+        self.messages.shrink_to(2 * MAX_ENTRIES);
         self.size = total;
         self.helpers.clear();
         let prune = !self.folds.details.is_empty() || !self.folds.groups.is_empty();

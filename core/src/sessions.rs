@@ -538,6 +538,9 @@ impl Live {
         images: Images,
         request: Option<RequestId>,
     ) -> Result<V> {
+        if let Some(req) = &request {
+            trace_send(&req.0, "core.received");
+        }
         ensure!(args.len() >= 4, "缺少模型或任务");
         let kind = match args[0].as_str() {
             "cursor-agent" => "cursor",

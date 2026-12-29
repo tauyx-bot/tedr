@@ -3,6 +3,8 @@ use super::*;
 #[tokio::test]
 #[ignore = "isolated SQLite timing fixture"]
 async fn baseline_history() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    static SQL: AtomicUsize = AtomicUsize::new(0);
     let root = tempfile::tempdir()?;
     let db = Store::open(root.path())?;
     for n in [100, 10_000, 100_000] {
@@ -37,6 +39,25 @@ async fn baseline_history() -> Result<()> {
             "baseline history={n} page_us={page_us} outline_us={outline_us} search_us={search_us} locate_us={locate_us}"
         );
     }
+    for conn in [&db.pages, &db.search] {
+        conn.lock().await.trace_v2(
+            rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(|_| {
+                SQL.fetch_add(1, Relaxed);
+            }),
+        );
+    }
+    let key = "100000";
+    db.page(key, i64::MAX).await?;
+    let page = SQL.swap(0, Relaxed);
+    db.outline(key.into(), String::new(), 0).await?;
+    let outline = SQL.swap(0, Relaxed);
+    db.outline(key.into(), "needle".into(), 0).await?;
+    let search = SQL.swap(0, Relaxed);
+    db.locate(key.into(), key.into(), 0).await?;
+    let locate = SQL.swap(0, Relaxed);
+    eprintln!("baseline statements page={page} outline={outline} search={search} locate={locate}");
+    assert_eq!([page, outline, search, locate], [1, 1, 1, 5]);
     Ok(())
 }
 

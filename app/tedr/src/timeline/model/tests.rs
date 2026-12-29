@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(feature = "automation")]
+mod recording;
+
 #[test]
 #[ignore = "release timing fixture"]
 fn baseline_projection() {
@@ -18,6 +21,11 @@ fn baseline_projection() {
         t.apply(b);
         let load_us = start.elapsed().as_micros();
         assert_eq!(t.messages.len(), n.min(MAX_ENTRIES));
+        assert!(
+            t.messages.capacity() <= 2 * MAX_ENTRIES,
+            "capacity={}",
+            t.messages.capacity()
+        );
         assert_eq!(t.messages.last().unwrap().entry.id, format!("m{}", n - 1));
         let mut tools = batch("");
         tools.entries = (0..500)
@@ -55,9 +63,10 @@ fn baseline_projection() {
             10
         );
         eprintln!(
-            "baseline projection={n} load_us={load_us} ten_patches_us={patches_us} retained={} payload_bytes={}",
+            "baseline projection={n} load_us={load_us} ten_patches_us={patches_us} retained={} payload_bytes={} vec_bytes={}",
             t.messages.len(),
-            t.size
+            t.size,
+            t.messages.capacity() * size_of::<Message>() + t.rows.capacity() * size_of::<Row>()
         );
         let rows = t
             .rows

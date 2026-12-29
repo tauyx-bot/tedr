@@ -23,6 +23,7 @@ struct Backend {
     s: Stream,
     seq: u64,
     events: Vec<V>,
+    recent: std::collections::VecDeque<&'static str>,
 }
 impl Drop for Backend {
     fn drop(&mut self) {
@@ -61,6 +62,7 @@ impl Backend {
                         s,
                         seq: 0,
                         events: vec![],
+                        recent: Default::default(),
                     };
                     let snap = backend.read().await?;
                     assert_eq!(snap["type"], "snapshot");
@@ -75,9 +77,21 @@ impl Backend {
     }
     async fn read(&mut self) -> Result<V> {
         let (_, _, b) = timeout(Duration::from_secs(6), wire::read_frame(&mut self.s))
-            .await??
-            .ok_or_else(|| anyhow::anyhow!("disconnected"))?;
-        Ok(serde_json::from_slice(&b)?)
+            .await
+            .map_err(|_| anyhow::anyhow!("timeout request={} recent={:?}", self.seq, self.recent))??
+            .ok_or_else(|| anyhow::anyhow!("disconnected recent={:?}", self.recent))?;
+        let event: V = serde_json::from_slice(&b)?;
+        if self.recent.len() == 16 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(match event["type"].as_str() {
+            Some("snapshot") => "snapshot",
+            Some("patch") => "patch",
+            _ if event["data"]["ok"] == false => "rejected",
+            _ if event["id"].is_number() => "reply",
+            _ => "event",
+        });
+        Ok(event)
     }
     async fn send(&mut self, v: V) -> Result<()> {
         self.s.write_all(&frame(&v)).await?;
@@ -102,11 +116,19 @@ impl Backend {
             .await?;
         Ok(self.wait(|v| v["id"] == id).await?["data"].take())
     }
-    async fn call(&mut self, mut data: V) -> Result<V> {
+    async fn control(&mut self, mut data: V) -> Result<V> {
         data["machineId"] = json!("local");
         data["requestId"] = json!(uuid::Uuid::new_v4().to_string());
-        let r = self.request("control", data).await?;
-        ensure!(r["ok"] == true, "failed: {r}");
+        self.request("control", data).await
+    }
+    async fn call(&mut self, data: V) -> Result<V> {
+        let r = self.control(data).await?;
+        ensure!(
+            r["ok"] == true,
+            "control failed request={} recent={:?}",
+            self.seq,
+            self.recent
+        );
         Ok(r)
     }
     async fn watch(&mut self, id: &str, sub: u64) -> Result<V> {
@@ -222,12 +244,16 @@ async fn claude_same_input_restart() -> Result<()> {
     ensure!(id.starts_with("local:claude:"));
     recovery::idle(&mut b, id).await?;
     let mismatch = b
-        .call(json!({"type":"setting","op":"set_model","value":"mock/unconfirmed","sessionId":id}))
-        .await
-        .unwrap_err();
+        .control(
+            json!({"type":"setting","op":"set_model","value":"mock/unconfirmed","sessionId":id}),
+        )
+        .await?;
     ensure!(
-        mismatch.to_string().contains("未确认模型变更"),
-        "{mismatch}"
+        mismatch["ok"] == false
+            && mismatch["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("未确认模型变更")),
+        "expected Claude model confirmation rejection"
     );
     for n in 1..=3 {
         if n == 3 {

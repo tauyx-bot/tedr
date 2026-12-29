@@ -632,6 +632,10 @@ fn headless_task_badge_and_picker_use_parent_execution() {
 }
 #[test]
 fn headless_orphan_parse_releases_payload() {
+    orphan_parse(format!("# orphan\n{}", "content ".repeat(1500)));
+    orphan_parse("# orphan\n\n$$x^2$$".into());
+}
+fn orphan_parse(text: String) {
     let mut app = TestAppContext::single();
     let host = app.new(|cx| {
         let mut state = State::new(Snapshot::default(), Link::Demo);
@@ -644,7 +648,6 @@ fn headless_orphan_parse_releases_payload() {
         desk.open_child("child".into(), cx);
         desk
     });
-    let text = format!("# orphan\n{}", "content ".repeat(1500));
     let (docs, weak) = host.update(&mut app, |d, cx| {
         let key = d.right_key().unwrap();
         let side = d.right.groups[&key].items[0].1.clone();
@@ -693,10 +696,52 @@ fn baseline_readers() {
         for _ in 0..100 {d.sync_chat(cx);d.sync_right(cx);}
         eprintln!("baseline sessions=1000 switches=100 tabs=10 active={readers} switch_us={switch_us} refresh_us={}",start.elapsed().as_micros());
     });
+    let text = format!(
+        "{}\n$$x^2+y^2$$\n\n```rust\n{}```\n",
+        "# Title\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nlet x = 42;\n```\n\n".repeat(160),
+        "let value = 1;\n".repeat(256)
+    );
+    let start = std::time::Instant::now();
+    let docs = host.update(&mut app, |d, cx| {
+        let tabs = &d.right.groups[&d.right_key().unwrap()];
+        for reader in [&d.reader, &tabs.items[9].1] {
+            reader.update(cx, |v, cx| v.fixture_markdown(&text, cx));
+        }
+        d.reader.read(cx).rich.docs.clone()
+    });
+    assert_eq!(docs.borrow().outstanding(), (1, 2));
+    app.run_until_parked();
+    let parse_us = start.elapsed().as_micros();
+    assert_eq!(docs.borrow().outstanding(), (0, 0));
+    let key = text.into();
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        assert!(docs.borrow().get(&key, false).is_some());
+    }
+    let hits_us = start.elapsed().as_micros();
+    let (entries, texture_bytes) = docs.borrow().occupancy();
+    eprintln!(
+        "baseline rich readers=2 jobs=1 parse_us={parse_us} hits100_us={hits_us} entries={entries} texture_bytes={texture_bytes}"
+    );
+    let reader = host.update(&mut app, |d, _| d.reader.clone());
+    reader.update(&mut app, |v, cx| v.fixture_png(true, cx));
+    app.run_until_parked();
+    reader.update(&mut app, |v, cx| v.fixture_preview(cx));
+    app.run_until_parked();
+    let (thumbnail, preview) = app.update(|cx| reader.read(cx).decoded_bytes());
+    assert_eq!((thumbnail, preview), (4, 4));
+    eprintln!("baseline png thumbnail_bytes={thumbnail} preview_bytes={preview}");
 }
 
 #[test]
 fn headless_shared_parse_survives_closed_initiator() {
+    shared_parse_survives_close(
+        format!("# Title\n\n{}", "long markdown ".repeat(700)),
+        false,
+    );
+    shared_parse_survives_close("# Title\n\n$$x^2+y^2$$".into(), true);
+}
+fn shared_parse_survives_close(text: String, formula: bool) {
     let mut app = TestAppContext::single();
     let host = app.new(|cx| {
         let mut state = State::new(Snapshot::default(), Link::Demo);
@@ -709,7 +754,6 @@ fn headless_shared_parse_survives_closed_initiator() {
         d.open_child("child".into(), cx);
         d
     });
-    let text = format!("# Title\n\n{}", "long markdown ".repeat(700));
     let (docs, weak) = host.update(&mut app, |d, cx| {
         let key = d.right_key().unwrap();
         let side = d.right.groups[&key].items[0].1.clone();
@@ -729,7 +773,11 @@ fn headless_shared_parse_survives_closed_initiator() {
         d.reader.update(cx, |v, _| v.fixture_copy())
     });
     assert!(copy.starts_with("Title"));
-    assert_eq!(copy.matches("long markdown").count(), 700);
+    if formula {
+        assert!(docs.borrow().occupancy().1 > 0);
+    } else {
+        assert_eq!(copy.matches("long markdown").count(), 700);
+    }
 }
 #[test]
 fn headless_read_only_watch_resumes_once_after_disconnect() {

@@ -266,7 +266,10 @@ pub fn submit_identified(
     action: Action,
 ) -> (String, PendingReply) {
     let id = uuid::Uuid::new_v4().to_string();
-    let sending = matches!(action, Action::Send { .. } | Action::Resend { .. });
+    let sending = matches!(
+        action,
+        Action::Run { .. } | Action::Send { .. } | Action::Resend { .. }
+    );
     if sending {
         trace_send(&id, "desktop.submit");
     }
@@ -302,6 +305,7 @@ pub fn submit_identified(
                     trace_send(
                         &id.0,
                         match &result {
+                            Ok(Reply::Started(_)) => "ipc.started",
                             Ok(Reply::Submitted) => "ipc.submitted",
                             Ok(Reply::Queued) => "ipc.queued",
                             Ok(Reply::Failed(_)) => "ipc.failed",
