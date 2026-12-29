@@ -51,9 +51,8 @@ impl Desk {
         }
     }
     pub(super) fn drag_text(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if e.pressed_button == Some(MouseButton::Left)
-            && let Some(chat) = &mut self.chat
-            && chat.reading.drag(e.position)
+        if let Some(chat) = &mut self.chat
+            && chat.reading.move_text(e)
         {
             cx.notify();
         }
@@ -65,34 +64,27 @@ impl Desk {
         cx: &mut Context<Self>,
     ) {
         if let Some(chat) = &mut self.chat
-            && chat.reading.active()
+            && chat.reading.release()
         {
-            chat.reading.release();
             cx.notify();
         }
     }
     pub(super) fn chat_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = &mut self.chat else { return };
-        let mods = e.keystroke.modifiers;
-        let edit = (mods.control || mods.platform) && !mods.alt;
         if chat.pictures.opened() {
-            match e.keystroke.key.as_str() {
-                "escape" => chat.pictures.close(),
-                "left" => chat.pictures.step(&chat.data, false),
-                "right" => chat.pictures.step(&chat.data, true),
-                _ => return,
-            }
-        } else {
-            match e.keystroke.key.as_str() {
-                "c" if edit => {
-                    if let Some(text) = chat.reading.text() {
-                        multiline_input::copy_text(cx, text);
-                    }
-                }
-                "a" if edit => chat.reading.select_all(),
-                "escape" => chat.reading.clear(),
-                _ => return,
-            }
+            let Some(action) = chat_list::picture::ViewerAction::from_key(&e.keystroke) else {
+                return;
+            };
+            chat.pictures.apply(action, &chat.data, w, cx);
+        } else if !chat.focus.is_focused(w)
+            || !chat.reading.reader_key(
+                &e.keystroke,
+                &chat.data.feed.list,
+                &chat.data.feed.glide,
+                |text| multiline_input::copy_text(cx, text),
+            )
+        {
+            return;
         }
         w.prevent_default();
         cx.stop_propagation();

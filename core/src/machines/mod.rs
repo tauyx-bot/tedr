@@ -4,6 +4,7 @@ use crate::{
     wire::{self, Conn},
 };
 use anyhow::{Result, anyhow, bail, ensure};
+use bytes::Bytes;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as V, json};
@@ -51,13 +52,13 @@ struct View {
     catalogs: Vec<Catalog>,
     detail: Option<MachineDetail>,
     generation: u64,
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: Option<tokio_util::task::AbortOnDropHandle<()>>,
 }
 pub struct Link {
     providers: std::sync::OnceLock<Vec<String>>,
     generation: u64,
     id: String,
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: mpsc::Sender<Bytes>,
     seq: AtomicU64,
     calls: Mutex<HashMap<u64, oneshot::Sender<V>>>,
     watches: Mutex<HashMap<u64, (Arc<Conn>, u64)>>,
@@ -79,18 +80,17 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         self.link.watches.lock().unwrap().remove(&self.sub);
-        let _ = self.link.tx.try_send(tedr_protocol::frame(
-            &json!({"method":"unwatch","sub":self.sub}),
-        ));
+        let _ = self
+            .link
+            .tx
+            .try_send(tedr_protocol::frame(&json!({"method":"unwatch","sub":self.sub})).into());
     }
 }
 impl Subscription {
     pub fn older(&self) -> Result<()> {
         self.link
             .tx
-            .try_send(tedr_protocol::frame(
-                &json!({"method":"history","sub":self.sub}),
-            ))
+            .try_send(tedr_protocol::frame(&json!({"method":"history","sub":self.sub})).into())
             .map_err(|_| anyhow!("远端传输繁忙"))
     }
 }
@@ -138,8 +138,97 @@ async fn undeclared_claude_never_reaches_old_core() {
     assert!(rx.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn cancelled_call_releases_only_its_own_reply_slot() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let link = Link {
+        providers: Default::default(),
+        generation: 0,
+        id: "test".into(),
+        tx,
+        seq: AtomicU64::new(1),
+        calls: Default::default(),
+        watches: Default::default(),
+    };
+    let mut first = Box::pin(link.call("ping", V::Null));
+    assert!(futures::poll!(&mut first).is_pending());
+    let mut queued = Box::pin(link.call("ping", V::Null));
+    assert!(futures::poll!(&mut queued).is_pending());
+    drop(queued);
+    assert_eq!(link.calls.lock().unwrap().len(), 1);
+    rx.try_recv().unwrap();
+    drop(first);
+    assert!(link.calls.lock().unwrap().is_empty());
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn remote_upload_forwards_frame_and_aborts_on_disconnect() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let core = Core::start(dir.path().into(), dir.path().into()).await?;
+    let (tx, mut rx) = mpsc::channel(4);
+    let link = Arc::new(Link {
+        providers: Default::default(),
+        generation: 0,
+        id: "remote".into(),
+        tx,
+        seq: AtomicU64::new(1),
+        calls: Default::default(),
+        watches: Default::default(),
+    });
+    core.fleet.0.write().unwrap().insert(
+        link.id.clone(),
+        View {
+            link: Some(link.clone()),
+            ..Default::default()
+        },
+    );
+    let frame = Bytes::from(wire::encode(1, wire::DATA, &[0, 255, 1]));
+    link.enqueue(frame.clone()).await?;
+    assert_eq!(rx.recv().await.unwrap().as_ptr(), frame.as_ptr());
+    let token = "t".repeat(32);
+    let (mut client, server) = tokio::io::duplex(4096);
+    let remote = async {
+        client
+            .write_all(&tedr_protocol::frame(
+                &json!({"method":"hello","token":token}),
+            ))
+            .await?;
+        client
+            .write_all(&tedr_protocol::frame(
+                &json!({"method":"begin","id":1,"data":{"machineId":"remote","size":4}}),
+            ))
+            .await?;
+        for method in ["begin", "abort"] {
+            let message = rx.recv().await.unwrap();
+            let (channel, payload) = tedr_protocol::data_frame(&message)?;
+            assert_eq!(channel, 0);
+            let request: V = serde_json::from_slice(payload)?;
+            assert_eq!(request["method"], method);
+            core.fleet
+                .update(&core, &link, json!({"id":request["id"],"data":true}))?;
+            if method == "begin" {
+                assert_eq!(request["data"]["machineId"], "local");
+                client.write_all(&frame).await?;
+                assert_eq!(rx.recv().await.unwrap(), frame);
+                client.shutdown().await?;
+            }
+        }
+        assert!(link.calls.lock().unwrap().is_empty());
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(5), async {
+        tokio::try_join!(
+            crate::transport::serve(server, core.clone(), &token),
+            remote
+        )
+    })
+    .await??;
+    Ok(())
+}
+
 impl Link {
-    async fn enqueue(&self, b: Vec<u8>) -> Result<()> {
+    pub(crate) async fn enqueue(&self, b: Bytes) -> Result<()> {
         timeout(Duration::from_secs(5), self.tx.send(b))
             .await?
             .map_err(|_| anyhow!("机器离线"))
@@ -148,19 +237,13 @@ impl Link {
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.calls.lock().unwrap().insert(n, tx);
-        let result = async {
-            self.enqueue(tedr_protocol::frame(
-                &json!({"id":n,"method":method,"data":data}),
-            ))
+        scopeguard::defer! { self.calls.lock().unwrap().remove(&n); }
+        self.enqueue(tedr_protocol::frame(&json!({"id":n,"method":method,"data":data})).into())
             .await?;
-            timeout(Duration::from_secs(28), rx)
-                .await
-                .map_err(|_| anyhow!("unconfirmed"))?
-                .map_err(|_| anyhow!("unconfirmed"))
-        }
-        .await;
-        self.calls.lock().unwrap().remove(&n);
-        result
+        timeout(Duration::from_secs(28), rx)
+            .await
+            .map_err(|_| anyhow!("unconfirmed"))?
+            .map_err(|_| anyhow!("unconfirmed"))
     }
     pub(crate) async fn control(&self, mut data: V) -> Result<V> {
         if let Some(key) = data["sessionId"].as_str() {
@@ -201,11 +284,8 @@ impl Link {
             key: remote,
             mode,
         };
-        self.tx.try_send(tedr_protocol::frame(&json!({"method":"watch","sub":sub,"data":{"machineId":"local","sessionId":key,"mode":mode}}))).map_err(|_|anyhow!("远端传输繁忙"))?;
+        self.tx.try_send(tedr_protocol::frame(&json!({"method":"watch","sub":sub,"data":{"machineId":"local","sessionId":key,"mode":mode}})).into()).map_err(|_|anyhow!("远端传输繁忙"))?;
         Ok(handle)
-    }
-    pub async fn binary(&self, data: &[u8]) -> Result<()> {
-        self.enqueue(wire::encode(1, wire::DATA, data)).await
     }
 }
 impl Fleet {
@@ -302,12 +382,11 @@ impl Fleet {
                 let key = qualify(id, text(&row["id"]))?;
                 row["machineId"] = json!(id);
                 row["id"] = json!(key);
-                view.sessions
-                    .insert(key, serde_json::from_value(row.clone())?);
+                view.sessions.insert(key, Deserialize::deserialize(&row)?);
                 changed.push(row);
             }
             if v["catalogs"].is_array() {
-                view.catalogs = serde_json::from_value(v["catalogs"].clone())?;
+                view.catalogs = Deserialize::deserialize(&v["catalogs"])?;
                 for row in &mut view.catalogs {
                     row.machine = id.clone();
                 }
@@ -326,6 +405,32 @@ impl Fleet {
     }
 }
 
+pub fn publish_endpoint(path: &std::path::Path, info: &impl Serialize) -> Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut file, info)?;
+    file.persist(path)?;
+    Ok(())
+}
+
+#[test]
+fn endpoint_replacement_keeps_last_valid_file_on_failure() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("endpoint.json");
+    publish_endpoint(&path, &json!({"pid":1}))?;
+    publish_endpoint(&path, &json!({"pid":2}))?;
+    let invalid = std::collections::HashMap::from([((1, 2), 3)]);
+    assert!(publish_endpoint(&path, &invalid).is_err());
+    assert_eq!(
+        serde_json::from_slice::<V>(&std::fs::read(&path)?)?,
+        json!({"pid":2})
+    );
+    assert_eq!(dir.path().read_dir()?.count(), 1);
+    Ok(())
+}
+
 pub async fn listen(core: Arc<Core>, address: Ipv4Addr, token: &str, build: String) -> Result<()> {
     ensure!(address.is_private(), "只允许绑定明确的局域网地址");
     let listener = tokio::net::TcpListener::bind((address, 0)).await?;
@@ -336,9 +441,7 @@ pub async fn listen(core: Arc<Core>, address: Ipv4Addr, token: &str, build: Stri
         pid: std::process::id(),
         build,
     };
-    let root = &core.root;
-    std::fs::write(root.join("remote.tmp"), serde_json::to_vec(&info)?)?;
-    std::fs::rename(root.join("remote.tmp"), root.join("remote.json"))?;
+    publish_endpoint(&core.root.join("remote.json"), &info)?;
     let token = token.to_owned();
     tokio::spawn(async move {
         while let Ok((mut stream, peer)) = listener.accept().await {
@@ -392,7 +495,7 @@ async fn connect(core: &Arc<Core>, id: &str, info: &RemoteEndpoint, generation: 
     ))
     .await?;
     let (mut input, mut output) = s.into_split();
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(8);
+    let (tx, mut rx) = mpsc::channel::<Bytes>(8);
     let link = Arc::new(Link {
         providers: Default::default(),
         generation,

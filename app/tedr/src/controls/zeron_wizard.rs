@@ -87,14 +87,6 @@ impl Wizard {
         }
     }
 
-    /// Number key 1-9.
-    pub fn press_number(&mut self, number: usize) -> WizardStep {
-        if number == 0 {
-            return WizardStep::Stay;
-        }
-        self.select(number - 1)
-    }
-
     pub fn set_typed(&mut self, text: String) {
         if let Some(slot) = self.typed.get_mut(self.page) {
             *slot = text;
@@ -166,11 +158,9 @@ mod tests {
         }
     }
     #[test]
-    fn wizard_number_keys_and_bounds() {
+    fn wizard_selection_bounds() {
         let mut w = Wizard::new("req".into(), vec![question("q", &["a", "b"], false)]);
-        assert_eq!(w.press_number(9), WizardStep::Stay, "out of range ignored");
-        assert_eq!(w.press_number(0), WizardStep::Stay);
-        assert_eq!(w.press_number(2), WizardStep::AutoAdvance);
+        assert_eq!(w.select(1), WizardStep::AutoAdvance);
         assert!(w.is_picked(1));
         assert_eq!(w.select(5), WizardStep::Stay, "bad option ix ignored");
     }

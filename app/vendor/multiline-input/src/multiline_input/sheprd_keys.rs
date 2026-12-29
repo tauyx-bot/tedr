@@ -178,22 +178,22 @@ impl MultilineInput {
             return;
         }
         // Modified for tedr: local draft editing, no send action.
-        if self.is_composing() {
-            return;
-        }
         if key == "enter" {
             self.replace_text_in_range(None, "\n", window, cx);
             cx.stop_propagation();
             window.prevent_default();
             return;
         }
-        if key == "z" && (modifiers.control || modifiers.platform) && !modifiers.alt {
-            self.restore(modifiers.shift, &mut Vec::new(), cx);
+        if actions::history_key(&event.keystroke) {
+            // Sheprd chat/view/composer.rs: the focused field owns even an empty history.
+            if self.can_restore(modifiers.shift) {
+                self.restore(modifiers.shift, cx);
+            }
             cx.stop_propagation();
             window.prevent_default();
             return;
         }
-        if matches!(key, "enter" | "escape") {
+        if key == "escape" {
             return;
         }
         if self.control_key(key, modifiers, cx) {

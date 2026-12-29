@@ -2,6 +2,22 @@
 use super::*;
 
 #[tokio::test]
+async fn replacing_subscription_retires_old_reader_even_if_remote_offline() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut b, id) = fresh(dir.path(), "codex").await?;
+    b.watch(&id, 31).await?;
+    b.send(json!({"method":"watch","sub":31,"data":{"machineId":"missing","sessionId":"missing:codex:test"}})).await?;
+    b.wait(|v| v["sub"] == 31 && v["data"]["reason"] == "offline")
+        .await?;
+    b.watch(&id, 32).await?;
+    b.send(json!({"method":"history","sub":31})).await?;
+    b.send(json!({"method":"history","sub":32})).await?;
+    let result = b.wait(|v| v["data"]["prepend"] == true).await?;
+    assert_eq!(result["sub"], 32);
+    Ok(())
+}
+
+#[tokio::test]
 async fn helper_results_stay_in_parent_turn_after_restart() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

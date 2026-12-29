@@ -10,7 +10,9 @@ use tokio::time::{sleep, timeout};
 fn real_send() -> Result<()> {
     let kind = std::env::var("TEDR_REAL_AGENT")?;
     ensure!(matches!(kind.as_str(), "codex" | "cursor" | "pi"));
-    let root = tempfile::Builder::new().prefix("tedr-agent-test-").tempdir()?;
+    let root = tempfile::Builder::new()
+        .prefix("tedr-agent-test-")
+        .tempdir()?;
     let cwd = tempfile::tempdir_in(root.path())?;
     let runtime = || {
         tokio::runtime::Builder::new_multi_thread()

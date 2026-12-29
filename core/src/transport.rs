@@ -1,9 +1,4 @@
-use crate::{
-    providers::text,
-    runtime::Core,
-    sessions::follow,
-    wire::{self, Conn},
-};
+use crate::{providers::text, runtime::Core, sessions::follow, wire::Conn};
 use anyhow::{Result, bail, ensure};
 use futures::{
     StreamExt,
@@ -13,35 +8,46 @@ use futures::{
 use serde_json::{Value as V, json};
 use std::{collections::HashMap, io, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
-use tedr_protocol::{frame, reader};
+use tedr_protocol::{data_frame, frame, reader};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     sync::{broadcast::error::RecvError, mpsc},
     time::timeout,
 };
 
+type PageGuard = scopeguard::ScopeGuard<AbortHandle, fn(AbortHandle)>;
+
 struct Watch {
     core: Arc<Core>,
     id: String,
     before: i64,
-    older: Option<AbortHandle>,
+    older: Option<PageGuard>,
     /// The first page went out; before that there is nothing an update could continue.
     ready: bool,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Watch {
     fn drop(&mut self) {
-        self.cancel_page();
+        self.older = None;
         self.task.abort();
         self.core.mark_reader(&self.id, false);
     }
 }
-impl Watch {
-    fn cancel_page(&mut self) {
-        if let Some(handle) = self.older.take() {
-            handle.abort();
-        }
-    }
+fn cancel_on_drop(handle: AbortHandle) -> PageGuard {
+    scopeguard::guard(handle, |h| h.abort())
+}
+
+#[tokio::test]
+async fn discarded_page_cannot_win_a_ready_result_race() {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (mut read, handle) = abortable(rx);
+    let mut pending = Some(cancel_on_drop(handle));
+    assert!(futures::poll!(&mut read).is_pending());
+    tx.send(42).unwrap();
+    let (next, handle) = abortable(std::future::ready(43));
+    drop(pending.replace(cancel_on_drop(handle)));
+    assert!(read.await.is_err());
+    assert_eq!(next.await, Ok(43));
 }
 
 async fn older_page(
@@ -101,7 +107,7 @@ async fn page(
             None => rows.push(row),
         }
     }
-    watch.cancel_page();
+    watch.older = None;
     watch.before = before;
     watch.ready = true;
     send(
@@ -133,7 +139,9 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let buf = timeout(Duration::from_secs(4), input.next())
         .await?
         .ok_or(io::Error::from(io::ErrorKind::UnexpectedEof))??;
-    let hello: V = serde_json::from_slice(&buf[wire::HEADER..])?;
+    let (channel, payload) = data_frame(&buf)?;
+    ensure!(channel == 0);
+    let hello: V = serde_json::from_slice(payload)?;
     ensure!(
         hello["method"] == "hello"
             && token.len() >= 32
@@ -188,8 +196,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         Err(_) => page_failed(&c, sub),
                     }
                 },
-                Some((sub,stale,preview))=firsts.recv()=>{
-                    if let Some(watch)=watches.get_mut(&sub){
+                Some((sub,task,stale,preview))=firsts.recv()=>{
+                    if let Some(watch)=watches.get_mut(&sub).filter(|w| w.task.id()==task){
                         if let Some(rows)=preview {
                             send(&c,&json!({"sub":sub,"data":{"reset":true,"entries":rows,"hasMore":false,"stale":false}}));
                         } else if watch.ready {
@@ -200,14 +208,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     }
                 },
                 next=input.next()=>{
-                    let Some(buf)=next else{break};let buf=buf?;
-                    let channel=u32::from_le_bytes(buf[..4].try_into().unwrap());let bytes=&buf[wire::HEADER..];
+                    let Some(buf)=next else{break};let buf=buf?.freeze();
+                    let (channel, bytes) = data_frame(&buf)?;
                     if channel==1{
-                        ensure!(bytes.len()<=32768);
-                        uploads.send(upload::Part::Bytes(bytes.to_vec())).await?;
+                        ensure!(bytes.len() <= tedr_protocol::UPLOAD_CHUNK);
+                        uploads.send(upload::Part::Frame(buf)).await?;
                         continue;
                     }
-                    ensure!(channel==0&&buf[4]==wire::DATA);
+                    ensure!(channel == 0);
                     let v:V=serde_json::from_slice(bytes)?;
                     let id=&v["id"];let sub=v["sub"].as_u64().unwrap_or(0);let method=text(&v["method"]);let data=&v["data"];
                     match method{
@@ -226,7 +234,10 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                         "watch"=>{
                             let mode=data.get("mode").cloned().map(serde_json::from_value::<tedr_protocol::WatchMode>).transpose()?.unwrap_or_default();
-                            let key=text(&data["sessionId"]).to_owned();ensure!(sub!=0&&watches.len()+remote_watches.len()<64);
+                            let key=text(&data["sessionId"]).to_owned();
+                            watches.remove(&sub);
+                            remote_watches.remove(&sub);
+                            ensure!(sub!=0&&watches.len()+remote_watches.len()<64);
                             let machine=text(&data["machineId"]);
                             if machine!="local"{
                                 let watch=core.fleet.link(machine).and_then(|link|link.subscribe(&key,c.clone(),sub,mode));
@@ -247,7 +258,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             if remote.older().is_err(){page_failed(&c, sub);}
                         }else if let Some(w)=watches.get_mut(&sub).filter(|w|w.ready && w.older.is_none()){
                             let (read,handle)=abortable(older_page(core.clone(),w.id.clone(),w.before,sub));
-                            w.older=Some(handle);
+                            w.older=Some(cancel_on_drop(handle));
                             pages.push(read);
                         },
                         "unwatch"=>{watches.remove(&sub);remote_watches.remove(&sub);},

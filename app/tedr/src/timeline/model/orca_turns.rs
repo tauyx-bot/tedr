@@ -14,13 +14,17 @@ impl Transcript {
         self.prepare(false);
     }
     pub(super) fn prepare(&mut self, reset: bool) {
-        self.project_from((0, 0));
-        if reset && !self.preserve_reading {
-            self.feed.settle_history();
-        }
+        self.project_from((0, 0), reset && !self.preserve_reading);
     }
-    pub(super) fn project_from(&mut self, (first_message, first_row): (usize, usize)) {
-        self.generation = self.generation.wrapping_add(1);
+    pub(super) fn project_from(
+        &mut self,
+        (first_message, first_row): (usize, usize),
+        snapshot: bool,
+    ) {
+        // Search swaps independent transcripts under the same chat instance.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.generation = NEXT.fetch_add(1, Ordering::Relaxed);
         let mut rows = Vec::new();
         let mut active = HashSet::new();
         let mut headers = HashSet::new();
@@ -95,6 +99,7 @@ impl Transcript {
                         i += 1;
                         continue;
                     }
+                    let first = rows.len();
                     if entry(i).tool_activity() {
                         let begin = i;
                         let mut class = None;
@@ -109,9 +114,15 @@ impl Transcript {
                             i += 1;
                         }
                         self.tool_rows(&mut rows, begin..i, !running);
-                        continue;
+                    } else {
+                        self.push(&mut rows, i, Placement::Activity(!running), None, None);
+                        i += 1;
                     }
-                    self.push(&mut rows, i, Placement::Activity(!running), None, None);
+                    let parent = header.map(|h| rows[h].key);
+                    for row in &mut rows[first..] {
+                        row.fold_parent = parent;
+                    }
+                    continue;
                 } else {
                     let range = turn
                         .answer
@@ -144,7 +155,30 @@ impl Transcript {
             self.auto_open.retain(|id| !headers.contains(id));
             self.auto_open.extend(active);
         }
-        self.feed.sync_from(&self.rows, &rows, first_row);
+        let keys: Vec<_> = self.rows[first_row..]
+            .iter()
+            .chain(&rows)
+            .map(|r| (r.key, r.revision))
+            .collect();
+        let (old, new) = keys.split_at(self.rows.len() - first_row);
+        chat_list::sheprd_list::sync_view(
+            &self.feed.list,
+            &mut self.feed.glide,
+            first_row,
+            old,
+            new,
+            snapshot,
+            |ix| {
+                let removed = &self.rows[ix];
+                if let Some(row) = rows.iter().find(|r| r.id == removed.id) {
+                    return Some(row.key);
+                }
+                let parent = removed.fold_parent?;
+                rows.iter()
+                    .find(|r| r.key == parent && !r.expanded)
+                    .map(|r| r.key)
+            },
+        );
         self.changed_from = first_row;
         self.rows.truncate(first_row);
         self.rows.extend(rows);
@@ -169,6 +203,7 @@ impl Transcript {
             body: "".into(),
             first: true,
             nested: kind == "tools",
+            fold_parent: None,
             divider: false,
             failed: false,
             time: "".into(),

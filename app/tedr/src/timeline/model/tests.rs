@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn host_only_positions_for_navigation() {
+    use std::path::Path;
+    fn check(path: &Path) {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                check(&entry.unwrap().path());
+            }
+            return;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if !name.ends_with(".rs") || name == "tests.rs" {
+            return;
+        }
+        let source = std::fs::read_to_string(path).unwrap();
+        let compact: String = source.split_whitespace().collect();
+        for call in [
+            ".dispatch_event(",
+            ".remeasure_items(",
+            ".on_scroll_wheel(",
+            "ScrollWheelEvent",
+            ".set_offset_from_scrollbar(",
+            ".scroll_to(",
+            ".scroll_by(",
+            ".user_scrolled(",
+            ".feed.hold(",
+            ".feed.jump(",
+            ".on_scroll(",
+            ".glide.reset(",
+        ] {
+            let allowed = match (name, call) {
+                (
+                    "navigation.rs",
+                    ".scroll_to(" | ".feed.hold(" | ".feed.jump(" | ".on_scroll(",
+                )
+                | ("viewport.rs", ".scroll_by(" | ".user_scrolled(" | ".glide.reset(")
+                | ("model.rs", ".scroll_to(" | ".feed.hold(")
+                | ("timeline.rs" | "sheprd_view.rs", ".feed.jump(") => 1,
+                _ => 0,
+            };
+            assert!(
+                compact.matches(call).count() <= allowed,
+                "unexpected host intervention: {path:?} {call}"
+            );
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/timeline");
+    check(&root);
+    check(&root.with_extension("rs"));
+}
+
+#[test]
 fn interrupted_notice_is_not_a_search_result() {
     let mut t = Transcript::default();
     let mut b = batch("target");
@@ -62,6 +113,18 @@ fn full_history_window_keeps_the_requested_edge() {
     t.apply(newer);
     assert_eq!(t.edge_id(1), Some(MAX_ENTRIES.to_string()));
     assert_eq!(t.edge_id(-1).as_deref(), Some("1"));
+}
+
+#[test]
+fn search_uses_the_same_case_rules_as_sqlite_and_highlighting() {
+    let mut t = Transcript::default();
+    t.apply(batch(&format!(
+        "Äbc\n\n{}中文äBC",
+        "line text\n\n".repeat(950)
+    )));
+    assert!(t.reveal("same", "äbc"));
+    let ix = t.feed.list.logical_scroll_top().item_ix;
+    assert!(t.rows[ix].body.contains("中文äBC"));
 }
 
 #[test]
@@ -484,6 +547,18 @@ fn whole_turn_is_one_disclosure_after_pagination_and_settle() {
     assert_eq!(t.rows.last().unwrap().key, last);
     assert_eq!(t.rows.iter().filter(|r| r.answer.is_some()).count(), 1);
     assert!(!t.rows.iter().any(|r| r.kind.as_ref() == "tool"));
+    let ix = t.rows.iter().position(|r| r.id.as_ref() == "id-3").unwrap();
+    t.feed.hold();
+    t.feed.list.scroll_to(gpui::ListOffset {
+        item_ix: ix,
+        offset_in_item: gpui::px(8.),
+    });
+    t.process("turn:native");
+    assert!(
+        !t.feed.following(),
+        "folding a visible detail resumed following"
+    );
+    assert_eq!(t.feed.list.logical_scroll_top().item_ix, 1);
 }
 
 #[test]

@@ -57,9 +57,9 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 |S08|异步图片加载后保留阅读位置|已有|占位与实际高度|预览关闭|
 |S09|长消息跨块拖选和复制内容一致|已有|选区高亮|拖出视口再复制|
 |S10|拖动滚动条到中段，再回到底部恢复跟随|已有|滑块与正文同步|拖出释放|
-|S11|刚打开会话即小幅上滚，第一格生效|已有：折叠页与普通页 36px、按行滚动|首帧至位移|单格与细滚|
+|S11|刚打开有可滚内容的会话即小幅上滚，第一格生效|已有：普通页 36px、按行滚动，折叠边界见 S13|首帧至位移|单格与细滚|
 |S12|多页工具折叠后不足一屏，无操作自动补出原提问或读到开头|`folded_tool_tail_reaches_readable_history` 单批 1600 条，`first_wheel_after_folded_page` 跨批 2248 条工具重开|无空白或跳动|冷开后停读|
-|S13|分页期间保留首次上滚 36px，稳定误差不超过 2px|`first_wheel_after_folded_page` 和 `reverse_wheel_during_pagination` 暂扣分页，验证 36px 和 800−400px；`wheel_across_viewport` 验证正常跨屏往返|前插前后位置|触控板轻滚|
+|S13|有空间立即移动；无空间不积累位移，前插锚点误差 ≤2px|`first_wheel_after_folded_page` 和 `reverse_wheel_during_pagination` 暂扣分页，输入 36 或 800、−400，释放后无重放；后续 36、−8、−28 到 36、28、0；`wheel_across_viewport` 验正常跨屏往返|前插前后位置|触控板轻滚|
 |S14|快速上滚转下滚、再反向，未到底不错误贴底|`reverse_wheel_keeps_reading_position` 检查 36→28→44px；`own_turn_and_completion` 检查短回复后 1/8/36px 往返。大幅手势对照 Sheprd Glide，验证方向、连续性和边界可达，另验重开后首滚与测高交错|反向轨迹|惯性反转|
 |S15|未知强度不假选首档，确认后标题、滑杆、实际值一致|部分：`hidden_gpui` 检查首次方向键及提交，补协议实值对照|标题与滑块|键鼠交替|
 |S16|窄窗项目可辨，模型、强度、发送可操作|部分：`startup_resize`、`hidden_gpui` 检查项目宽度和首页面板位置，补长名称同屏热区|最窄及临界帧|连续缩放点击|
@@ -67,13 +67,62 @@ Linux 从 Windows 运行 `pwsh -NoProfile -File tools/linux-core.ps1`。首选�
 |S18|历史异常不阻断实时消息，实时增量不清历史错误，历史恢复后才清除|`history_issue_survives_live_and_older_entries`、`failed_pagination_keeps_live_updates`：分页失败后不自动重试，保留缓存与实时增量，手动重试只补旧页|`failed-pagination` 提示不遮挡输入|隔离断线恢复|
 |S19|连续配置保持面板，子菜单 Esc 返回，再 Esc 聚焦输入|已有：`hidden_gpui` 关闭后直接退格编辑原草稿|父子浮层和焦点|中文组字回车|
 |S20|目录跳转、搜索折叠命中、滚动、退出恢复原锚点和手动展开|`rail_search`、`search_restores_folds`、`search_restores_reader_during_live_updates`：跨页搜索期间收到回复，Esc 恢复原消息及纵坐标，保留手动展开，验证工具复制|`search-tool-output`、`search-tool-narrow` 命中与遮挡|嵌套滚动及 Esc|
-|S21|真实新建、发送、核对回复与入库次数|授权专项 `real_send`、`real::desktop_send` 前两轮|首条和流式过程|三 Agent 分列|
+|S21|真实新建、发送、核对回复与入库次数|授权专项 `real_send`、`real::desktop_send` 前两轮|首条和流式过程|四 Agent 分列|
 |S22|重启桌面和 Core，原库恢复同一会话再发|`real::desktop_send` 第三轮核对侧栏、可见回复与 SQLite|恢复期间草稿|另验正式快捷方式|
 |S23|协议无响应和占用时编辑器、草稿、光标不丢|`timeout_keeps_editor`、`unavailable_keeps_editor`；待补握手无响应|可复制原因与输入框同屏|输入法选区|
 |S24|切换、悬停、滚动期间保留编辑器|部分：S23 含悬停和重开|排查闪烁|快速滚动切换|
 |S25|断开再连接只提交一次|待补提前退出、迟到回复及恢复组合|清除旧错误|实际断网恢复|
 |S26|按钮与 Enter 同时禁用或可用|`first_send_waits_for_ime_commit`、`composer_ime_stays_with_its_draft` 对比组字与确认时的按钮截图并验证提交；`unavailable_keeps_editor`、`timeout_keeps_editor` 验证禁用按钮与 Enter 保留草稿和光标|`ime-preedit` 禁用态与焦点|系统输入法下两种发送入口待验|
 |S27|正式启动和模拟启动差异|部分：非 automation 专项|检查错误分类|核对快捷方式环境、工作区信任、模型配置|
+|S28|Bubbles 用户靠右，Agent 靠左，完成折叠|`own_turn_and_completion` 短气泡收缩、`paginated_steer_layout` 图文右边界与 80% 上限、`review_layout` 连续输入、`complete_turn_disclosure` 过程恢复|核对窄屏换行、无头像和引导线、悬停不遮字|高 DPI 和触控板|
+|S29|同侧消息无轮次 ID 不增加间距|`reverse_wheel_keeps_reading_position` 内容上缘与列差 6px|连续短回答|缩放|
+|S30|折叠不足一屏自动补页|见 S12|无空页|冷开|
+|S31|等待分页不重放滚轮|见 S13|无迟到位移|触控板|
+|S32|等待分页时切换、搜索、移动鼠标|待补并发组合|无串页|快速切换|
+|S33|快速反向符合原生边界|部分：S14；待同输入上游对照|轨迹|惯性|
+|S34|完成折叠不抢阅读位置|部分：S28，待滚动中完成|锚点|流式期间上滚|
+|S35|高度变化无额外贴底|部分：图片预览、代码展开|重排过程|连续缩放|
+|S36|长历史所有消息及计划可达|部分：`history_and_follow`，待逐计划比对|最早记录|连续翻页|
+|S37|气泡尺寸、换行及操作|部分：S28|底色、操作栏|悬停|
+|S38|正文边界与段落密度|部分：S29|长短混排|缩放|
+|S39|执行到完成的转换|部分：`complete_turn_disclosure`|说明、耗时、终答|中途展开|
+|S40|工具摘要、详情、失败、复制|部分：展开，待逐项核对复制|状态与缩进|剪贴板|
+|S41|Markdown、代码、表格、Diff|部分：`reading_and_questions` 不滚动等两个换行控件|对照解析中及稳定帧|横滚|
+|S42|计划、图片和附件|部分：`output_image_preview`、S28|独立卡片与比例|预览关闭|
+|S43|窄屏目录搜索不挡操作|部分：目录与搜索，待热区交叉|展开收起|窄屏点击|
+|S44|悬停选字及焦点变化不移位|待补高度连续断言|不遮正文|跨消息拖选|
+|S45|首开只初始化一次|部分：`history_and_follow`，待调用计数|无二次贴底|立即上滚|
+|S46|前插同时裁尾|`unordered_prepend_and_tail_eviction`、`full_history_window_keeps_the_requested_edge`|身份与行内偏移|长历史|
+|S47|展开过程|`selection_and_folding`|同一提问误差 ≤2px|点击展开|
+|S48|收起过程|同 S47，末尾收起待跨屏核对|保留可见锚点|反复开合|
+|S49|图片加载|部分：`output_image_preview`|检查异步重排|慢加载上滚|
+|S50|结构先于高亮|`structure_precedes_highlighting`、`reading_and_questions`，待逐帧位移|围栏及表格|冷开|
+|S51|代码展开与换行|部分：S47，待换行|无额外贴底|反复切换|
+|S52|拖选及释放|部分：S47，待视口外释放|选区连续|窗口外释放|
+|S53|空选区不消费复制|`empty_copy_and_unknown_keys_propagate`|剪贴板不变|Ctrl+C|
+|S54|正文、输入、搜索和预览切换|部分：搜索和预览独立用例|焦点恢复|组字切换|
+|S55|滚动条拖出反向|待补|无残留拖动|窗口外释放|
+|S56|连续缩放|部分：`paginated_steer_layout` 离散尺寸|重排及换行|连续拉伸|
+|S57|上滚时完成折叠|部分：`complete_turn_disclosure`，待并发|不抢位置|流式中上滚|
+|S58|迟到结果|部分：`switch_during_pagination`，待图片和解析|不串会话|快速切换|
+|S59|跨页搜索退出|部分：`rail_search`、`search_restores_reader_during_live_updates`|锚点误差 ≤2px|多次定位|
+|S60|双端同序列|部分：移植五个原生列表用例；待同尺寸窗口逐帧对照|顶部身份、坐标、范围、跟随与消费者|同设备输入|
+|S61|收起正在阅读的详情不跳底|`whole_turn_is_one_disclosure_after_pagination_and_settle`|同一消息或过程入口|跨屏收起|
+|S62|搜索中预览图片，Esc 逐层退出|`output_image_preview`，待菜单叠加|搜索保留|焦点恢复|
+|S63|组字不触发快捷键|部分：`composer_ime_stays_with_its_draft`|候选框|系统 IME|
+|S64|仅重测目标代码行|部分：`selection_and_folding`，待测量计数|不跳动|长历史|
+|S65|同会话跨窗口准备富文本|部分：跨页搜索，待版本碰撞专项|无原始围栏|快速切换|
+|S66|重开时隔离旧图片结果|待延迟注入|无旧图|慢解码|
+|S67|签名不变保留原生异常|`cached_native_issue_survives_poll_and_recovers_independently`，待实际轮询|提示持续|反复打开|
+|S68|导入和重放独立恢复|同 S67|仅清除已恢复项|重新连接|
+|S69|模型确认与目录乱序|待组合注入|标题、菜单及实际值|连续切换|
+|S70|会话草稿及选区隔离|部分：S63、S52|原草稿不变|中途切换|
+|S71|重复连接无重复订阅|待订阅计数|无重复消息|断线恢复|
+|S72|四协议历史和写入独立|部分：模拟工作流，待全组合|历史仍可读|各 Agent|
+|S73|终态后增量、取消乱序|部分：`streaming_and_retry_outcomes`|终态不倒退|连续停止|
+|S74|淘汰和窗口关闭释放|待资源计数|不留旧图|多次关闭|
+|S75|自动化输入不混入桌面输入|部分：`quote_answer` 分阶段检查草稿，待系统输入来源验证|核对焦点|同时打字|
+|S76|清理前后已有数据读取|部分：历史、Storage、工作流测试|身份与顺序|隔离快照|
 
 Windows 真实桌面专项仅在获准使用真实模型时执行。先构建隐藏桌面，再单独构建使用正式 Provider 的隔离 Core。`isolated-history` 隔离 tedr 历史扫描并关闭 Codex 目录探测附带的 `thread/list`，不隔离 Agent 自己的登录和原生存储。每次使用全新临时项目，显式设置 `TEDR_REAL_AGENT` 为 `codex`、`cursor`、`pi` 或 `claude`。不可用 automation Core 替代 verified 产物。
 

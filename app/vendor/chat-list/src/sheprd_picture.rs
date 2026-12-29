@@ -10,6 +10,37 @@ const MAX_ZOOM: f32 = 2.;
 const MAX_IMAGE_SIDE: u32 = 8192;
 const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewerAction {
+    Close,
+    Step(bool),
+}
+
+impl ViewerAction {
+    pub fn from_key(key: &Keystroke) -> Option<Self> {
+        if key.modifiers.modified() {
+            return None;
+        }
+        match key.key.as_str() {
+            "escape" => Some(Self::Close),
+            "left" => Some(Self::Step(false)),
+            "right" => Some(Self::Step(true)),
+            _ => None,
+        }
+    }
+}
+
+#[core::prelude::v1::test]
+fn viewer_only_browses_with_unmodified_keys() {
+    let action = |key| ViewerAction::from_key(&Keystroke::parse(key).unwrap());
+    assert_eq!(action("escape"), Some(ViewerAction::Close));
+    assert_eq!(action("left"), Some(ViewerAction::Step(false)));
+    assert_eq!(action("right"), Some(ViewerAction::Step(true)));
+    for key in ["ctrl-left", "alt-right", "shift-escape", "ctrl-c", "up"] {
+        assert_eq!(action(key), None, "{key}");
+    }
+}
+
 #[derive(Clone)]
 pub struct Picture {
     texture: Arc<RenderImage>,
@@ -33,14 +64,12 @@ impl Picture {
         if bytes.len() > 3 * 1024 * 1024 || bytes.len() < 12 {
             return None;
         }
-        let format = match mime {
-            "image/png" => ImageFormat::Png,
-            "image/jpeg" => ImageFormat::Jpeg,
-            "image/webp" => ImageFormat::WebP,
-            "image/gif" => ImageFormat::Gif,
-            _ => return None,
-        };
-        if image::guess_format(bytes).ok()? != format {
+        let format = image::guess_format(bytes).ok()?;
+        if !matches!(
+            format,
+            ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif
+        ) || format.to_mime_type() != mime
+        {
             return None;
         }
         let (width, height) = ImageReader::with_format(Cursor::new(bytes), format)

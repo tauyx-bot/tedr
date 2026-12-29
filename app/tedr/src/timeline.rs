@@ -24,7 +24,6 @@ struct Display {
 
 pub(crate) struct Bookmark {
     view: Option<Box<(Transcript, sheprd_pictures::Pictures)>>,
-    key: (String, String),
     groups: HashSet<String>,
     expanded: HashSet<String>,
     display: Display,
@@ -48,7 +47,6 @@ pub(super) struct Chat {
     live: Option<Transcript>,
     subscription: u64,
     paging: Paging,
-    page_input: Option<ScrollEvent>,
     nav: navigation::Navigator,
     loading_hint: bool,
     phase: Phase,
@@ -82,7 +80,6 @@ impl Chat {
             live: None,
             subscription: 0,
             paging: Paging::Idle,
-            page_input: Default::default(),
             #[cfg(feature = "automation")]
             measure: (0, 0.),
             focus: cx.focus_handle(),
@@ -194,6 +191,17 @@ impl Desk {
             }
         }
     }
+    pub(crate) fn release_chat_images(&mut self, cx: &mut App) {
+        if let Some(chat) = self.chat.take() {
+            chat.pictures.release(cx);
+        }
+        for (_, mark) in self.bookmarks.drain() {
+            if let Some(view) = mark.view {
+                view.1.release(cx);
+            }
+        }
+    }
+
     pub(crate) fn remember_chat(&mut self, cx: &mut Context<Self>) {
         let Some(mut chat) = self.chat.take() else {
             return;
@@ -207,10 +215,8 @@ impl Desk {
         chat.display.menu = None;
         chat.display.copied = None;
         let cache = &mut self.bookmarks;
-        cache.retain(|b| b.key != chat.key);
         let cacheable = !chat.data.pending_prompt() && chat.data.sending.is_none();
-        cache.push_back(Bookmark {
-            key: chat.key,
+        let mark = Bookmark {
             groups: chat.data.groups.clone(),
             expanded: chat.data.expanded.clone(),
             display: chat.display,
@@ -220,9 +226,12 @@ impl Desk {
                 chat.pictures.release(cx);
                 None
             },
-        });
+        };
+        if let Some(view) = cache.insert(chat.key, mark).and_then(|b| b.view) {
+            view.1.release(cx);
+        }
         let mut budget = 48usize * 1024 * 1024;
-        for (i, mark) in cache.iter_mut().rev().enumerate() {
+        for (i, mark) in cache.values_mut().rev().enumerate() {
             if let Some(view) = &mark.view {
                 let cost = view.0.size * 2 + view.0.rows.len() * 512 + view.1.bytes();
                 if i >= 6 || cost > budget {
@@ -321,10 +330,7 @@ impl Desk {
         let cache = &mut self.bookmarks;
         let chat = self.chat.get_or_insert_with(|| {
             let mut chat = Chat::new(key.clone(), Phase::Active, cx);
-            chat.restore = cache
-                .iter()
-                .position(|b| b.key == key)
-                .and_then(|i| cache.remove(i));
+            chat.restore = cache.remove(&key);
             if let Some(view) = chat.restore.as_mut().and_then(|b| b.view.take()) {
                 (chat.data, chat.pictures) = *view;
                 chat.data.feed.jump();
@@ -416,9 +422,8 @@ impl Desk {
                             if batch.prepend && chat.data.exceeds_window(&batch.entries) {
                                 chat.enter_history(batch.has_more.unwrap_or(false));
                             }
-                            chat.data.preserve_reading = !chat.data.feed.following()
-                                || chat.reading.active()
-                                || chat.reading.text().is_some();
+                            chat.data.preserve_reading =
+                                !chat.data.feed.following() || chat.reading.active();
                             chat.data.apply(batch);
                             if chat.phase == Phase::Engaging && !chat.data.pending_prompt() {
                                 chat.phase = Phase::Active;

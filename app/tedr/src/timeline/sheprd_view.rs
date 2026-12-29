@@ -6,7 +6,7 @@ use gpui::{prelude::*, *};
 use gpui_component::button::{Button, ButtonVariants};
 
 impl Desk {
-    pub(crate) fn rich_jobs(&mut self) -> Option<Vec<Job>> {
+    pub(crate) fn rich_jobs(&mut self) -> Option<(u64, Vec<Job>)> {
         let chat = self.chat.as_ref()?;
         let data = &chat.data;
         let top = data
@@ -29,9 +29,7 @@ impl Desk {
                 row.kind.as_ref(),
                 "assistant" | "user" | "plan" | "compaction"
             ) || row.collapsed()
-                || !row.body.contains([
-                    '#', '*', '_', '`', '|', '~', '$', '\\', '[', '>', '\n', '-', '+', '.', ')',
-                ])
+                || row.body.is_empty()
             {
                 continue;
             }
@@ -49,7 +47,15 @@ impl Desk {
         if jobs.len() < 8 {
             self.rich.scanned = Some(stamp);
         }
-        (!jobs.is_empty()).then_some(jobs)
+        (!jobs.is_empty()).then_some((chat.local_id, jobs))
+    }
+    pub(crate) fn rich_target(&self, local: u64, job: &Job) -> bool {
+        self.chat.as_ref().is_some_and(|chat| {
+            chat.local_id == local
+                && chat.data.rows.iter().any(|r| {
+                    !r.collapsed() && r.body == job.text && (r.kind.as_ref() == "user") == job.user
+                })
+        })
     }
     pub(crate) fn remeasure_rich(&self, job: &Job) {
         let Some(chat) = &self.chat else { return };
@@ -69,7 +75,7 @@ impl Desk {
                     matches!(row.kind.as_ref(), "assistant" | "plan" | "compaction")
                 })
             {
-                chat.data.feed.list.remeasure_items(i..i + 1);
+                chat_list::glide::splice_in_place(&chat.data.feed.list, i..i + 1, 1);
             }
         }
     }
@@ -100,46 +106,15 @@ impl Desk {
             && c.paging == Paging::Idle
             && c.live.is_none()
             && c.data.has_more
-            && c.data.feed.list.logical_scroll_top().item_ix < 12
-            // A folded page may fit entirely, so scrolling cannot release tail follow.
-            && (!c.data.feed.following()
+            && c.nav.locate.is_none()
+            // Sheprd history.rs: prefetch only while reading near the top.
+            // A folded page without scroll range also needs more data.
+            && (c.data.rows.is_empty()
+                || chat_list::sheprd_list::near_history(&c.data.feed.list,&c.data.feed.glide)
                 || (c.data.feed.list.viewport_bounds().size.height > px(0.)
                     && c.data.feed.list.max_offset_for_scrollbar().y <= px(0.)))
         {
             c.request_older();
-        }
-        // A fully folded page has no scroll range. Leave the original events
-        // to GPUI once the next page has actually been laid out.
-        if c.page_input.is_some() && c.paging != Paging::Loading {
-            let id = c.local_id;
-            let desk = cx.entity();
-            window.defer(cx, move |window, cx| {
-                let input = desk.update(cx, |desk, _| {
-                    let chat = desk.chat.as_mut().filter(|chat| chat.local_id == id)?;
-                    let list = &chat.data.feed.list;
-                    if !chat.active
-                        || chat.live.is_some()
-                        || chat.paging == Paging::Failed
-                        || chat.pictures.opened()
-                        || chat.reading.active()
-                        || !chat.data.feed.following()
-                        || chat.page_input.as_ref().is_some_and(|e| {
-                            e.position != window.mouse_position()
-                                || !list.viewport_bounds().contains(&e.position)
-                        })
-                    {
-                        chat.page_input = None;
-                    } else if list.max_offset_for_scrollbar().y > px(0.) {
-                        return chat.page_input.take();
-                    } else if !chat.data.has_more {
-                        chat.page_input = None;
-                    }
-                    None
-                });
-                if let Some(event) = input {
-                    window.dispatch_event(event.to_platform_input(), cx);
-                }
-            });
         }
         let chat = self.chat.as_ref()?;
         let page_failed = chat.paging == Paging::Failed && chat.live.is_none();
@@ -197,7 +172,9 @@ impl Desk {
             });
         let find_bar = self.find_bar(cx);
         let chat = self.chat.as_mut()?;
-        if chat.reading.tick_text_drag(&chat.data.feed.list) {
+        if !chat.focus.is_focused(window) || !window.is_window_active() {
+            chat.reading.release();
+        } else if chat.reading.tick_text_drag(&chat.data.feed.list) {
             window.request_animation_frame();
         }
         chat.reading.begin_frame();
@@ -206,35 +183,6 @@ impl Desk {
             .size_full()
             .relative()
             .track_focus(&chat.focus)
-            .on_scroll(cx.listener(|desk, event: &ScrollEvent, _, _| {
-                let Some(chat) = desk.chat.as_mut() else {
-                    return;
-                };
-                let list = &chat.data.feed.list;
-                if chat.paging == Paging::Loading
-                    && chat.live.is_none()
-                    && list.viewport_bounds().contains(&event.position)
-                    && list.max_offset_for_scrollbar().y <= px(0.)
-                {
-                    let mut input = event.clone();
-                    if let Some(old) = chat.page_input.take()
-                        && old.position == input.position
-                        && old.source == input.source
-                        && old.modifiers == input.modifiers
-                    {
-                        input.delta = match (old.delta, input.delta) {
-                            (ScrollDelta::Pixels(a), ScrollDelta::Pixels(b)) => {
-                                ScrollDelta::Pixels(a + b)
-                            }
-                            (ScrollDelta::Lines(a), ScrollDelta::Lines(b)) => {
-                                ScrollDelta::Lines(a + b)
-                            }
-                            (_, latest) => latest,
-                        };
-                    }
-                    chat.page_input = Some(input);
-                }
-            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_text))
             .on_mouse_move(cx.listener(Self::drag_text))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release_text))
@@ -270,7 +218,7 @@ impl Desk {
         let locate = feed.match_overlay(&chat.reading);
         let entries = list(
             feed.list.clone(),
-            cx.processor(|desk, index: usize, _, cx| desk.chat_row(index, cx)),
+            cx.processor(|desk, index: usize, window, cx| desk.chat_row(index, window, cx)),
         )
         .flex_1()
         .min_h_0();
@@ -321,7 +269,7 @@ impl Desk {
                 .children(self.picture_overlay(cx)),
         )
     }
-    fn chat_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn chat_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(chat) = self.chat.as_ref() else {
             return div().into_any_element();
         };
@@ -334,11 +282,9 @@ impl Desk {
             .row(
                 row.key,
                 chat_list::Ink {
-                    text: p.text,
                     border: p.selected,
                     surface: p.sidebar,
-                    accent: p.accent,
-                    muted: p.muted,
+                    ..self.chat_ink()
                 },
             )
             .highlight(chat.highlight(&row.id));
@@ -479,28 +425,14 @@ impl Desk {
                 "process" | "tools" => {}
                 "process-end" => {
                     let target = row.id.clone();
-                    let close =
-                        Button::new(("close-process", id))
-                            .ghost()
-                            .compact()
-                            .icon(gpui_component::IconName::ChevronUp)
-                            .label("收起过程")
-                            .on_click(cx.listener(move |desk, _, _, cx| {
-                                if let Some(chat) = &mut desk.chat {
-                                    chat.data.feed.hold();
-                                    chat.toggle_detail(&target, true);
-                                    chat.sync_reading(&desk.rich);
-                                    if let Some(item_ix) = chat.data.rows.iter().position(|r| {
-                                        r.kind.as_ref() == "process" && r.id == target
-                                    }) {
-                                        chat.data.feed.list.scroll_to(ListOffset {
-                                            item_ix,
-                                            offset_in_item: px(0.),
-                                        });
-                                    }
-                                    cx.notify();
-                                }
-                            }));
+                    let close = Button::new(("close-process", id))
+                        .ghost()
+                        .compact()
+                        .icon(gpui_component::IconName::ChevronUp)
+                        .label("收起过程")
+                        .on_click(cx.listener(move |desk, _, _, cx| {
+                            desk.toggle_card(&target, true, cx);
+                        }));
                     body = body.child(self.tagged(
                         close,
                         format!("collapse:{}", row.id),
@@ -555,15 +487,23 @@ impl Desk {
                 "assistant" | "user" | "plan" | "compaction" => {
                     if let Some(doc) = self.rich.get(&row.body, k == "user") {
                         let mut number = 0;
-                        let cards = doc.cards(Some(&scope), |_, lang, source, lines| {
-                            let key = if row.first {
-                                format!("{}:{number}", row.id)
-                            } else {
-                                format!("{}:{}:{number}", row.id, id & 0xfffff)
-                            };
-                            number += 1;
-                            self.code_card(key, lang, chat.highlight(&row.id), source, lines, cx)
-                        });
+                        let cards =
+                            doc.cards(window, font, Some(&scope), |_, lang, source, lines| {
+                                let key = if row.first {
+                                    format!("{}:{number}", row.id)
+                                } else {
+                                    format!("{}:{}:{number}", row.id, id & 0xfffff)
+                                };
+                                number += 1;
+                                self.code_card(
+                                    (row.key, key),
+                                    lang,
+                                    chat.highlight(&row.id),
+                                    source,
+                                    lines,
+                                    cx,
+                                )
+                            });
                         body = body.child(if k == "user" {
                             cards.gap(px(2.))
                         } else {
@@ -582,7 +522,37 @@ impl Desk {
                 }
             }
         }
-        let mut lane = div().flex().flex_col().min_w_0().w_full().child(body);
+        let user = chat.data.user_side(row);
+        let body = if user && k != "image" {
+            chat_list::sheprd_bubbles::bubble(body, p.sidebar)
+        } else {
+            body
+        };
+        let lane = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .when(user, |column| column.items_end());
+        #[cfg(feature = "automation")]
+        let lane = if let Some(layout) = self.layout.clone() {
+            let key = format!("content:{name}");
+            lane.on_children_prepainted(move |bounds, w, _| {
+                if let Some(b) = bounds.first() {
+                    layout.record(
+                        &key,
+                        "content",
+                        &SharedString::default(),
+                        false,
+                        false,
+                        *b,
+                        w,
+                    );
+                }
+            })
+        } else {
+            lane
+        };
+        let mut lane = lane.child(body);
         if k == "user" {
             lane = lane.child(
                 self.user_actions(row, cx)
@@ -593,7 +563,7 @@ impl Desk {
         if row.answer.is_some() && k == "assistant" {
             let show = chat.display.menu.as_ref() == Some(&row.id);
             let bar = self.answer_actions(row, cx).when(!show, |v| {
-                v.opacity(0.).group_hover("chat-entry", |v| v.opacity(1.))
+                v.opacity(0.72).group_hover("chat-entry", |v| v.opacity(1.))
             });
             lane = lane
                 .child(gpui_component::toolbar::Toolbar::new(("answer-actions", id)).content(bar));
@@ -631,54 +601,15 @@ impl Desk {
                     ),
             );
         }
-        let prev = index.checked_sub(1).and_then(|i| chat.data.rows.get(i));
-        let user = chat.data.user_side(row);
-        let speaker = prev
-            .is_none_or(|r| r.divider || chat.data.user_side(r) != user)
-            .then(|| {
-                if user {
-                    (
-                        "你",
-                        gpui_component::Icon::default()
-                            .path("icons/user.svg")
-                            .size(px(13.))
-                            .into_any_element(),
-                    )
-                } else {
-                    let agent = self.provider().unwrap_or_default();
-                    (
-                        match agent {
-                            "cursor" => "Cursor",
-                            "pi" => "Pi",
-                            "codex" => "Codex",
-                            _ => "Agent",
-                        },
-                        gpui_component::Icon::default()
-                            .path(crate::agent_icon(agent))
-                            .size(px(13.))
-                            .into_any_element(),
-                    )
-                }
-            });
-        let lane = chat_list::timeline::Timeline {
-            previous: prev.is_some_and(|r| !r.divider),
-            next: !row.divider && index + 1 < chat.data.rows.len(),
-            line: p.border,
-            dot: if row.failed || k == "error" {
-                p.warning
-            } else if k == "result" {
-                p.online
-            } else {
-                p.muted
-            },
-            filled: row.failed || matches!(k, "error" | "result"),
-            surface: p.sidebar,
-            text: font,
-        }
-        .row(id, speaker, lane)
-        .group("chat-entry");
+        let starts_group = index
+            .checked_sub(1)
+            .and_then(|i| chat.data.rows.get(i))
+            .is_none_or(|prev| prev.divider || chat.data.user_side(prev) != user);
+        let lane = chat_list::sheprd_bubbles::row(id, starts_group, lane);
         let lane = div()
             .w_full()
+            // Reserve the folded outline rail beyond the column's 16px inset.
+            .px(px(24.))
             .flex()
             .justify_center()
             .when(chat.flashing(&row.id), |v| v.bg(rgba(0xffbf0030)))

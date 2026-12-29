@@ -52,7 +52,6 @@ pub(crate) struct Drawn {
     pub(crate) height: f32,
     /// Distance from the top to the mathematical baseline, when this is math.
     pub(crate) baseline: Option<f32>,
-    pub encoded: Option<()>,
 }
 #[derive(Default)]
 pub(crate) struct Visuals(pub HashMap<VisualId, Source>);

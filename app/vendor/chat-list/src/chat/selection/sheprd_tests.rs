@@ -75,6 +75,8 @@ fn prepare(rows: Vec<(EntryId, &str)>) -> ((), Prepared, ()) {
         border: 0,
         muted: 0,
         accent: 0,
+        added: 0,
+        removed: 0,
     };
     let docs: Vec<_> = rows
         .iter()

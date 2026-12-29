@@ -15,22 +15,111 @@ pub(crate) mod orca_codex_helpers;
 pub(crate) mod orca_codex_image;
 mod orca_pi_failure;
 pub(crate) mod pi;
-use base64::Engine;
+use base64::{Engine, engine::general_purpose::STANDARD};
+
+use tedr_protocol::inline_image::supported as supported_image;
+
+const MAX_ATTACHMENT: usize = 8 << 20;
+
+async fn read_attachment(path: &Path) -> Result<Vec<u8>> {
+    let meta = tokio::fs::metadata(path).await?;
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_ATTACHMENT as u64,
+        "附件不可用或图片过大"
+    );
+    bounded_attachment(tokio::fs::File::open(path).await?, meta.len() as usize).await
+}
+
+async fn bounded_attachment(
+    reader: impl tokio::io::AsyncRead + Unpin,
+    hint: usize,
+) -> Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::with_capacity(hint);
+    reader
+        .take(MAX_ATTACHMENT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    ensure!(bytes.len() <= MAX_ATTACHMENT, "图片过大");
+    Ok(bytes)
+}
+
+#[tokio::test]
+async fn growing_attachment_stops_at_first_excess_byte() -> Result<()> {
+    let bytes = vec![0; MAX_ATTACHMENT + 2];
+    assert_eq!(
+        bounded_attachment(&bytes[..MAX_ATTACHMENT], 1).await?.len(),
+        MAX_ATTACHMENT
+    );
+    let mut input = bytes.as_slice();
+    assert!(bounded_attachment(&mut input, 1).await.is_err());
+    assert_eq!(input.len(), 1);
+    Ok(())
+}
+
+fn encode_attachment(bytes: &[u8], image: &mut String, remaining: usize) -> Result<()> {
+    let len = base64::encoded_len(bytes.len(), true).ok_or_else(|| anyhow::anyhow!("图片过大"))?;
+    ensure!(image.len() + len <= remaining, "消息和图片超出传输限制");
+    image.reserve_exact(len);
+    STANDARD.encode_string(bytes, image);
+    Ok(())
+}
+
+#[test]
+fn attachment_budget_includes_prefix_and_padding() -> Result<()> {
+    for len in 1..=6 {
+        let bytes = vec![42; len];
+        let mut image = String::from("data:image/png;base64,");
+        let expected = format!("{image}{}", STANDARD.encode(&bytes));
+        assert!(encode_attachment(&bytes, &mut image, expected.len() - 1).is_err());
+        assert_eq!(image, "data:image/png;base64,");
+        encode_attachment(&bytes, &mut image, expected.len())?;
+        assert_eq!(image, expected);
+    }
+    Ok(())
+}
+
+fn attachment_mime(bytes: &[u8]) -> Option<&'static str> {
+    let mime = image::guess_format(bytes).ok()?.to_mime_type();
+    supported_image(mime).then_some(mime)
+}
+
+#[test]
+fn attachment_headers_reject_partial_and_unsupported_formats() {
+    assert_eq!(attachment_mime(b"GIF89a"), Some("image/gif"));
+    assert_eq!(attachment_mime(b"GIF87a"), Some("image/gif"));
+    assert_eq!(attachment_mime(b"\xff\xd8\xff"), Some("image/jpeg"));
+    assert_eq!(attachment_mime(b"\x89PNG\r\n\x1a\n"), Some("image/png"));
+    assert_eq!(attachment_mime(b"RIFF1234WEBP"), Some("image/webp"));
+    for bytes in [b"GIF8".as_slice(), b"\xff\xd8", b"BM", b"RIFF1234WAVE"] {
+        assert_eq!(attachment_mime(bytes), None);
+    }
+}
 
 fn inline_image(mime: &str, data: &str, limit: usize) -> Option<String> {
-    if data.is_empty()
-        || data.len() > limit
-        || !matches!(
-            mime,
-            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-        )
-    {
+    if data.is_empty() || data.len() > limit || !supported_image(mime) {
         return None;
     }
-    base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .ok()?;
+    let mut reader = base64::read::DecoderReader::new(data.as_bytes(), &STANDARD);
+    std::io::copy(&mut reader, &mut std::io::sink()).ok()?;
     Some(format!("data:{mime};base64,{data}"))
+}
+
+#[test]
+fn streamed_image_validation_matches_standard_base64() {
+    for len in [1, 2, 3, 767, 768, 769, 8191, 8192, 8193] {
+        let encoded = STANDARD.encode(vec![0xff; len]);
+        let check = |data: &str| {
+            let actual = inline_image("image/png", data, data.len());
+            assert_eq!(actual.is_some(), STANDARD.decode(data).is_ok(), "len={len}");
+        };
+        check(&encoded);
+        check(&encoded[..encoded.len() - 1]);
+        check(&format!("{encoded}AAAA"));
+        check(&format!("{encoded}!"));
+        assert!(inline_image("image/png", &encoded, encoded.len() - 1).is_none());
+    }
+    assert!(inline_image("image/png", "AB==", 4).is_none());
 }
 
 pub fn text(v: &V) -> &str {
@@ -185,10 +274,9 @@ impl Agent {
         steer: bool,
     ) -> Result<(Vec<String>, bool)> {
         use agent_client_protocol::v1::schema::{ContentBlock, ImageContent};
-        use base64::engine::general_purpose::STANDARD;
         ensure!(files.len() <= 10, "附件过多");
         let mut saved = Vec::with_capacity(files.len());
-        let mut size = message.len();
+        let mut remaining = (15usize << 20).saturating_sub(message.len());
         let mut input = Vec::new();
         let mut acp = Vec::new();
         match self.kind {
@@ -197,58 +285,33 @@ impl Agent {
             Provider::Pi => {}
         }
         for path in files {
-            let inline = path.strip_prefix("data:");
-            let bytes = if let Some(uri) = inline {
-                let (_, data) = uri
-                    .split_once(";base64,")
+            let inline = path.starts_with("data:");
+            let bytes = if inline {
+                let (_, data) = tedr_protocol::inline_image::parts(path)
                     .ok_or_else(|| anyhow::anyhow!("图片格式无效"))?;
                 ensure!(data.len() <= 12 << 20, "图片过大");
-                STANDARD
+                ensure!(path.len() <= remaining, "消息和图片超出传输限制");
+                let bytes = STANDARD
                     .decode(data)
-                    .map_err(|_| anyhow::anyhow!("图片不可用"))?
+                    .map_err(|_| anyhow::anyhow!("图片不可用"))?;
+                ensure!(bytes.len() <= MAX_ATTACHMENT, "图片过大");
+                bytes
             } else {
-                let meta = tokio::fs::metadata(path).await?;
-                ensure!(
-                    meta.is_file() && meta.len() <= 8 << 20,
-                    "附件不可用或图片过大"
-                );
-                tokio::fs::read(path).await?
+                read_attachment(Path::new(path)).await?
             };
-            ensure!(bytes.len() <= 8 << 20, "图片过大");
-            let mime = match bytes.as_slice() {
-                [255, 216, ..] => "image/jpeg",
-                [137, 80, 78, 71, 13, 10, 26, 10, ..] => "image/png",
-                [b'G', b'I', b'F', b'8', ..] => "image/gif",
-                [
-                    b'R',
-                    b'I',
-                    b'F',
-                    b'F',
-                    _,
-                    _,
-                    _,
-                    _,
-                    b'W',
-                    b'E',
-                    b'B',
-                    b'P',
-                    ..,
-                ] => "image/webp",
-                _ => bail!("图片格式无效"),
-            };
+            let mime = attachment_mime(&bytes).ok_or_else(|| anyhow::anyhow!("图片格式无效"))?;
             let mut image = format!("data:{mime};base64,");
             let offset = image.len();
-            if inline.is_some() {
+            if inline {
                 ensure!(path.starts_with(&image), "图片格式不匹配");
                 image.push_str(&path[offset..]);
             } else {
-                STANDARD.encode_string(bytes, &mut image);
+                encode_attachment(&bytes, &mut image, remaining)?;
             }
-            size += image.len();
-            ensure!(size <= 15 << 20, "消息和图片超出传输限制");
+            remaining -= image.len();
             let data = &image[offset..];
             match self.kind {
-                Provider::Codex if inline.is_some() => {
+                Provider::Codex if inline => {
                     input.push(json!({"type":"image","url":path}))
                 }
                 Provider::Codex => input.push(json!({"type":"localImage","path":path})),

@@ -20,7 +20,7 @@ impl Record {
     pub fn from_history(record: &V) -> Self {
         let agent = text(&record["agent"]);
         let native = text(&record["native"]);
-        let settings = serde_json::from_value(record["settings"].clone()).unwrap_or_default();
+        let settings = Deserialize::deserialize(&record["settings"]).unwrap_or_default();
         Self {
             native: native.into(),
             path: record["path"].as_str().map(PathBuf::from),

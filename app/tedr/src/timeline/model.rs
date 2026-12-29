@@ -37,6 +37,7 @@ pub(super) struct Row {
     pub body: SharedString,
     pub first: bool,
     pub nested: bool,
+    pub fold_parent: Option<EntryId>,
     pub divider: bool,
     pub failed: bool,
     pub time: SharedString,
@@ -289,9 +290,10 @@ impl Transcript {
         {
             self.toggle(id);
         }
-        let needle = query.trim().to_lowercase();
+        // Match SQLite lower() and the reader's byte-preserving highlight rules.
+        let needle = query.trim().to_ascii_lowercase();
         let hit = self.rows.iter().position(|r| {
-            content(r) && (needle.is_empty() || r.body.to_lowercase().contains(&needle))
+            content(r) && (needle.is_empty() || r.body.to_ascii_lowercase().contains(&needle))
         });
         if let Some(i) = hit.or_else(|| self.rows.iter().position(content)) {
             if !needle.is_empty() {
@@ -401,7 +403,7 @@ impl Transcript {
             last.entry.text.push_str(&delta.text);
             self.size += delta.text.len();
             update_blocks(&last.entry, &mut last.blocks);
-            self.project_from(self.tail);
+            self.project_from(self.tail, false);
             return;
         }
         let original = self.messages.len();
@@ -613,6 +615,7 @@ impl Transcript {
                 body: body.clone(),
                 first: i == 0,
                 nested,
+                fold_parent: None,
                 divider: false,
                 failed: matches!(e.status.as_deref(), Some("error" | "failed")),
                 time: e.time.clone().unwrap_or_default().into(),
@@ -640,6 +643,7 @@ impl Transcript {
                     title: "".into(),
                     first: true,
                     nested: true,
+                    fold_parent: None,
                     divider: false,
                     failed: false,
                     time: "".into(),

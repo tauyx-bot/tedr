@@ -1,5 +1,9 @@
 # tedr 组件来源表
 
+会话书签使用 `hashlink::LinkedHashMap`，按机器与会话联合键直接取回。宿主保留 32 个书签、最近 6 个视图和 48 MiB 估算预算，并在替换或淘汰时释放图片。
+
+富文本和缩略图直接使用 [hashlink 0.11.1](https://github.com/djc/hashlink) 的 `LinkedHashMap`（MIT 或 Apache-2.0），按写入顺序淘汰，读取不改变顺序。宿主保留纹理成本统计、图片释放和行重测。复用工作区锁定版本，不引入后台任务。
+
 模型强度沿用 gpui-component 的 SliderState，直接复用其底层 gpui-base 1.1.0 Slider、SliderTrack、SliderIndicator、SliderThumb，以支持无填充刻度和未选态。与组件库同步维护版本，手势由库处理。
 
 回答引用复用现有 gpui-component Popover、ListItem 与多行草稿输入框，正文和复制共用 `Transcript::answer`；[引用格式来源](core/UPSTREAM.md)。
@@ -31,7 +35,7 @@
 
 共享回复选择在 `protocol/src/timeline/fold.rs`。GPUI 负责显示、附件位置及交互；原生消息来源筛选在 Core。模块差异以 [协议覆盖清单](docs/PROTOCOL-COVERAGE.md) 为准。
 
-轮次阅读：三条原生协议共用 Entry、TurnMeta 和 SQLite 消息表。`protocol/src/timeline/fold.rs` 提供轮次边界、可见回复、过程、状态提示和复制范围；`orca_turns.rs` 组装 GPUI 行，采用 Sheprd Glide 与稳定消息身份锚点、二级工具摘要和 Sheprd 正文。命名计划复用已有计划正文及步骤展示。详见 [来源](core/UPSTREAM.md) 和 [覆盖清单](docs/PROTOCOL-COVERAGE.md)。
+轮次阅读：四条原生协议共用 Entry、TurnMeta 和 SQLite 消息表。`protocol/src/timeline/fold.rs` 提供轮次边界、可见回复、过程、状态提示和复制范围；`orca_turns.rs` 组装 GPUI 行，采用 Sheprd Glide 与稳定消息身份锚点、二级工具摘要和 Sheprd 正文。命名计划复用已有计划正文及步骤展示。详见 [来源](core/UPSTREAM.md) 和 [覆盖清单](docs/PROTOCOL-COVERAGE.md)。
 
 Core 内部使用共享 Rust 类型、Tokio mpsc/oneshot 和 SQLite。`providers` 负责各 Agent 的原生事件和交互编码，`runtime/models.rs` 负责模型目录和偏好。桌面 `desk.rs` 同步状态，`sidebar/` 与 `controls/` 按功能持有 GPUI 视图。未新增运行时或 crate。
 
@@ -43,7 +47,7 @@ DSH Web `e018ed8b99` 的 InputBar、ModelSelect、ApprovalPanel、QuestionCompos
 
 | 本地文件 | 上游及用途 | 改动与边界 |
 | --- | --- | --- |
-| `app/tedr/src/timeline/viewport.rs` | [Zeron transcript.rs](https://github.com/zeronsh/zeron/blob/b0e62255daa56530ddb00ba8f9994c13b5d65c10/crates/ui/src/transcript.rs)，MIT，Copyright 2026 Wing | 保留行差异和消息身份锚点，用于内容变更与搜索恢复；已删除跟随弹簧，适配 GPUI 0.3 ListState；不引入 ZUI。 |
+| 列表与阅读 | Sheprd `list.rs`、`chats/view_sync.rs`、`reader.rs` | 见 [移植记录](app/vendor/chat-list/UPSTREAM.md)；Zeron 身份锚点仅用于搜索退出，列表更新不再使用 Zeron 行差异。 |
 | [app/vendor/chat-list/src](app/vendor/chat-list/UPSTREAM.md) 下的 `sheprd_*.rs` | Sheprd `crates/sheprd-gpui/src/chat`，富文本、代码框、补丁、选字、图片 | 接入本地行模型和主题。`sheprd_terminal_painter.rs` 只提取图片处理。 |
 | `app/tedr/src/timeline/sheprd_{view,interaction,pictures}.rs` | 同一 Sheprd 提交的 `chat/view.rs`、`chat/view/selection.rs`、`chat/view/viewer.rs` 等 | 接入单窗口、选择、预览和只读提问。 |
 | [app/vendor/multiline-input/src](app/vendor/multiline-input/UPSTREAM.md) 下的 `sheprd_*.rs` | Sheprd `multiline_input`、`caret`、`words`、`text_editing` | 输入法、撤销、选择、滚动；`sheprd_lib.rs` 是本地入口。 |
@@ -69,11 +73,11 @@ DSH Web `e018ed8b99` 的 InputBar、ModelSelect、ApprovalPanel、QuestionCompos
 | 搜索、添加、重命名、模型 | Input、Popover、SearchableVec、ListItem | 直接使用 searchable_list 的搜索委托；模型 ID 仍可手填，结果列表不再限制五项 |
 | 输入工具栏、附件、队列、审批 | Toolbar、Button、ListItem、Popover | 标准组件组合，实际能力由会话提供 |
 | 状态 | Spinner、Alert、文字 | 直接依赖，运行与连接警告；上下文用量仍按后端摘要显示 |
-| 消息 | Message、MessageContent、Bubble、MessageFooter、Toolbar | 默认气泡，消息身份和回调由本地管理 |
+| 消息 | Sheprd Bubbles、Toolbar | 仅用户消息靠右使用气泡，消息身份和回调由本地管理；Codex App 为视觉参考，DSH Web 为阅读导航参考，非组件来源 |
 | 代码、工具和 Diff | Button、ListItem、Sheprd 富文本及 Diff 行 | 标准操作控件，折叠由虚拟行模型管理，保留跨块选字与公式投影 |
 | 主输入框 | Sheprd multiline-input | 标准 TextareaState 写入依赖窗口且 set_value 清空撤销历史、replace_all 重置光标。保留移植组件以支持异步恢复、中文组字保护和失败回填 |
 | 消息图片 | Sheprd Picture、GPUI 图片及标准按钮 | 保留原有跨图切换、解码和纹理释放逻辑 |
-| 滚动 | Sheprd Timeline、Glide、Scrollbar 与 GPUI ListState | [移植说明](app/vendor/chat-list/UPSTREAM.md)，由 Glide 在布局后决定跟随状态 |
+| 滚动 | Sheprd Glide、Scrollbar 与 GPUI ListState | [移植说明](app/vendor/chat-list/UPSTREAM.md)，由 Glide 在布局后决定跟随状态 |
 
 查不到满足需求的官方组件时，先查其他持续维护的库，再移植其他开源项目已有的组件和相关测试。记录缺口及授权，不把自行实现标为移植。
 

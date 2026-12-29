@@ -9,6 +9,8 @@ fn selection_splits_styles_without_losing_emphasis_or_link_decoration() {
         border: 0xaaaaee,
         muted: 0,
         accent: 0,
+        added: 0,
+        removed: 0,
     };
     let bold = HighlightStyle {
         font_weight: Some(FontWeight::BOLD),

@@ -1,6 +1,8 @@
 use super::*;
 impl Desk {
     pub(super) fn new(demo: bool, p: Palette, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|desk, cx| desk.release_chat_images(cx))
+            .detach();
         let state = if demo {
             State::new(tedr_protocol::demo(), Link::Demo)
         } else {

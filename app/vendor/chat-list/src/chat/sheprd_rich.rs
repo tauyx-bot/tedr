@@ -15,7 +15,7 @@ mod quote;
 mod size;
 pub(super) use code::{CodeText, MAX_CODE_LINES, TAB_WIDTH};
 pub(super) use fence::Fence;
-pub(super) use math::draw as draw_math;
+pub(super) use math::{PADDING as MATH_PADDING, draw as draw_math};
 #[cfg(test)]
 pub(super) use math_input::protected_ranges;
 #[cfg(test)]
@@ -87,7 +87,6 @@ pub(crate) enum Inline {
     Math {
         id: VisualId,
         source: Arc<str>,
-        mode: MathMode,
         scale: Scale,
     },
     Break,

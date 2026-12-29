@@ -35,6 +35,7 @@ impl Desk {
         label: String,
         selected: bool,
         cx: &Context<Self>,
+        target: Option<chat_list::EntryId>,
         change: impl Fn(&mut super::Chat) + 'static,
     ) -> Div {
         let button = Button::new(SharedString::from(id.clone()))
@@ -46,9 +47,22 @@ impl Desk {
                 if let Some(c) = &mut d.chat {
                     change(c);
                     let list = &c.data.feed.list;
-                    let top = list.logical_scroll_top();
-                    list.remeasure_items(0..list.item_count());
-                    list.scroll_to(top);
+                    if let Some(key) = target {
+                        chat_list::sheprd_list::remeasure(
+                            list,
+                            c.data.rows.iter().map(|r| r.key),
+                            key,
+                        );
+                    } else {
+                        for (i, row) in c.data.rows.iter().enumerate() {
+                            if d.rich
+                                .get(&row.body, row.kind.as_ref() == "user")
+                                .is_some_and(chat_list::Document::has_code)
+                            {
+                                chat_list::glide::splice_in_place(list, i..i + 1, 1);
+                            }
+                        }
+                    }
                     cx.notify();
                 }
             }));
@@ -56,7 +70,7 @@ impl Desk {
     }
     pub(super) fn code_card(
         &self,
-        key: String,
+        (entry, key): (chat_list::EntryId, String),
         lang: &str,
         query: Option<SharedString>,
         source: Arc<str>,
@@ -87,18 +101,13 @@ impl Desk {
             cx,
             move |d, _, cx| d.copy_chat(copy.clone(), source.to_string(), cx),
         );
-        let ink = chat_list::Ink {
-            text: self.p.text,
-            muted: self.p.muted,
-            accent: self.p.accent,
-            border: self.p.border,
-            surface: self.block_fill(),
-        };
+        let ink = self.chat_ink();
         let toggle = self.code_link(
             format!("cw:{key}"),
             if wrap { "不换行" } else { "换行" }.into(),
             wrap,
             cx,
+            None,
             |c| c.display.wrap = !c.display.wrap,
         );
         let header = chat_list::code_block::header(
@@ -123,6 +132,7 @@ impl Desk {
                 label,
                 open,
                 cx,
+                Some(entry),
                 move |c| {
                     if open {
                         c.display.code.remove(&key);
@@ -210,14 +220,10 @@ impl Desk {
             .child(copy)
             .child(toggle)
     }
-    fn toggle_card(&mut self, target: &str, summary: bool, cx: &mut Context<Self>) {
+    pub(super) fn toggle_card(&mut self, target: &str, summary: bool, cx: &mut Context<Self>) {
         if let Some(chat) = &mut self.chat {
-            let list = chat.data.feed.list.clone();
-            let top = list.logical_scroll_top();
-            chat.data.feed.hold();
             chat.toggle_detail(target, summary);
             chat.sync_reading(&self.rich);
-            list.scroll_to(top);
             cx.notify();
         }
     }
@@ -254,8 +260,14 @@ impl Desk {
             ToolClass::Other(_) => (IconName::Wrench, r.title.to_string()),
         };
         let target = r.id.clone();
+        let arrow = if r.expanded {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
         let item = div()
             .id(("disclosure", r.key.0))
+            .when(summary, |v| v.w_full())
             .cursor_pointer()
             .flex()
             .items_center()
@@ -273,15 +285,13 @@ impl Desk {
             .text_size(px(13.))
             .line_height(px(20.))
             .text_color(rgb(p.muted))
-            .children(
-                (r.kind.as_ref() != "process" && r.kind.as_ref() != "thinking")
-                    .then(|| icon(symbol, 13.)),
-            )
+            .children(summary.then(|| icon(arrow, 13.)))
+            .children((!summary && r.kind.as_ref() != "thinking").then(|| icon(symbol, 13.)))
             .child(
                 div()
                     .when(!plan, |v| v.flex_none())
                     .when(plan, |v| v.min_w_0().truncate().text_color(rgb(p.text)))
-                    .when(r.failed && !summary, |v| v.text_color(rgb(0xba3434)))
+                    .when(r.failed && !summary, |v| v.text_color(rgb(p.warning)))
                     .child(label.clone()),
             );
         if !summary && !plan && !failure && !matches!(r.kind.as_ref(), "thinking" | "compaction") {
@@ -296,25 +306,25 @@ impl Desk {
                     chat_list::rows::folded_thought(preview)
                 }
             });
-            head = head.child(div().flex_1().min_w_0().truncate().child(detail));
-            if diff {
-                let (plus, minus) = chat_list::rows::counts(&r.body);
+            if detail != label {
+                head = head.child(div().flex_1().min_w_0().truncate().child(detail));
+            }
+            if diff && let Some((plus, minus)) = chat_list::rows::patch(&r.body).counts {
                 head = head
                     .child(div().text_color(rgb(p.online)).child(format!("+{plus}")))
-                    .child(div().text_color(rgb(0xc93a3a)).child(format!("−{minus}")));
+                    .child(
+                        div()
+                            .text_color(rgb(self.chat_ink().removed))
+                            .child(format!("−{minus}")),
+                    );
             }
             if r.failed {
-                head = head.child(div().text_color(rgb(0xba3434)).child("失败"));
+                head = head.child(div().text_color(rgb(p.warning)).child("失败"));
             }
         }
-        head = head.child(icon(
-            if r.expanded {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            },
-            13.,
-        ));
+        if !summary {
+            head = head.child(icon(arrow, 13.));
+        }
         self.tagged(
             item.child(head),
             format!(
@@ -328,10 +338,10 @@ impl Desk {
         )
     }
     pub(super) fn diff_card(&self, row: &Row, copy: Option<Div>, cx: &Context<Self>) -> Div {
+        let patch = chat_list::rows::patch(&row.body);
         let p = self.p;
         let mut body = div().min_w_0();
         if row.first || copy.is_some() {
-            let (plus, minus) = chat_list::rows::counts(&row.body);
             let file =
                 chat_list::rows::file_name(&row.body).unwrap_or_else(|| row.title.to_string());
             let key = format!("path:{}", row.id);
@@ -343,8 +353,14 @@ impl Desk {
                 .px(px(4.))
                 .child(icon(IconName::ChevronDown, 12.))
                 .child(div().flex_1().min_w_0().truncate().child(file.clone()))
-                .child(div().text_color(rgb(p.online)).child(format!("+{plus}")))
-                .child(div().text_color(rgb(0xc93a3a)).child(format!("−{minus}")))
+                .when_some(patch.counts, |bar, (plus, minus)| {
+                    bar.child(div().text_color(rgb(p.online)).child(format!("+{plus}")))
+                        .child(
+                            div()
+                                .text_color(rgb(self.chat_ink().removed))
+                                .child(format!("−{minus}")),
+                        )
+                })
                 .child(self.chat_action(
                     key.clone(),
                     IconName::Copy,
@@ -356,7 +372,8 @@ impl Desk {
             body = body.child(bar.children(copy));
         }
         body.child(
-            chat_list::rows::diff(&row.body, self.block_fill(), p.online, 0xc93a3a, p.muted)
+            patch
+                .render(self.chat_ink())
                 .rounded(px(8.))
                 .border_1()
                 .border_color(rgb(p.border))

@@ -7,6 +7,19 @@ use uuid::Uuid;
 
 pub(super) const LINE_LIMIT: usize = 16 * 1024 * 1024;
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointHeader<'a> {
+    #[serde(rename = "timestamp")]
+    _timestamp: &'a str,
+    #[serde(default, rename = "ordinal")]
+    _ordinal: u64,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    #[serde(rename = "payload")]
+    _payload: serde::de::IgnoredAny,
+}
+
 // Orca transcript-stream-lines.ts: retain the physical byte count and only the
 // outer fields of an oversized, non-visible Codex compaction checkpoint.
 pub(super) fn rollout_line(
@@ -21,39 +34,99 @@ pub(super) fn rollout_line(
     if n <= limit || line.last() == Some(&b'\n') {
         return Ok(n);
     }
-    const PAYLOAD: &[u8] = b",\"payload\":{";
-    let head = line
-        .windows(PAYLOAD.len())
-        .position(|w| w == PAYLOAD)
+    let start = memchr::memmem::find(line, b"\"payload\"")
+        .and_then(|key| memchr::memchr(b'{', &line[key..]).map(|offset| key + offset))
         .context("Codex 历史消息超过大小限制")?;
-    let meta = std::str::from_utf8(&line[..head])?;
-    let fields = meta
-        .strip_prefix("{\"timestamp\":\"")
-        .and_then(|s| s.split_once("\","));
-    let valid = fields.is_some_and(|(stamp, rest)| {
-        let rest = rest
-            .strip_prefix("\"ordinal\":")
-            .and_then(|s| s.split_once(','))
-            .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            .map_or(rest, |(_, tail)| tail);
-        !stamp.contains(['"', '\\']) && rest == "\"type\":\"compacted\""
-    });
-    ensure!(valid, "Codex 历史消息超过大小限制");
-    line.truncate(head + PAYLOAD.len());
+    // Validate the outer object with an empty payload, without copying the prefix.
+    line.truncate(start + 1);
+    line.extend_from_slice(b"}}");
+    ensure!(
+        serde_json::from_slice::<CheckpointHeader<'_>>(line)
+            .is_ok_and(|header| header.kind == "compacted"),
+        "Codex 历史消息超过大小限制"
+    );
     loop {
         let buf = input.fill_buf()?;
         if buf.is_empty() {
+            line.truncate(start + 1);
             return Ok(n);
         }
-        let newline = buf.iter().position(|b| *b == b'\n');
+        let newline = memchr::memchr(b'\n', buf);
         let used = newline.map_or(buf.len(), |i| i + 1);
         input.consume(used);
         n += used;
         if newline.is_some() {
-            line.extend_from_slice(b"}}\n");
+            line.push(b'\n');
             return Ok(n);
         }
     }
+}
+
+#[test]
+fn checkpoint_payload_boundary_obeys_json_syntax() -> Result<()> {
+    for (field, valid) in [
+        (" \t\"payload\" : \t{", true),
+        ("\"payload\":[{", false),
+        ("\"other\":{\"payload\":{", false),
+        ("\"payload\":null,\"other\":{", false),
+    ] {
+        let data = format!(
+            "{{\"timestamp\":\"t\",\"type\":\"compacted\",{field}\"text\":\"{}\"}}}}\n",
+            "a".repeat(256)
+        );
+        let mut line = Vec::new();
+        let result = rollout_line(&mut data.as_bytes(), &mut line, 128);
+        if valid {
+            assert_eq!(result?, data.len());
+            assert_eq!(serde_json::from_slice::<V>(&line)?["payload"], json!({}));
+        } else {
+            assert!(result.is_err(), "{field}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn checkpoint_header_uses_json_fields_without_discarding_visible_records() -> Result<()> {
+    let parse = |header: &str| -> Result<Vec<u8>> {
+        let data = format!(
+            "{{{header},\"payload\":{{\"padding\":\"{}\"}}}}\n",
+            "x".repeat(256)
+        );
+        let mut line = Vec::new();
+        rollout_line(&mut data.as_bytes(), &mut line, 128)?;
+        Ok(line)
+    };
+    let line = parse(r#""type": "compacted", "timestamp": "t", "ordinal": 7"#)?;
+    assert_eq!(
+        serde_json::from_slice::<V>(&line)?,
+        json!({"type":"compacted","timestamp":"t","ordinal":7,"payload":{}})
+    );
+    for header in [
+        r#""timestamp":"t","type":"response_item""#,
+        r#""timestamp":"t","type":"compacted","text":"visible""#,
+        r#""timestamp":"t","type":"response_item","type":"compacted""#,
+        r#""timestamp":"t","ordinal":-1,"type":"compacted""#,
+    ] {
+        assert!(parse(header).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn oversized_checkpoint_waits_for_newline_across_buffers() -> Result<()> {
+    let start = r#"{"timestamp":"t","type":"compacted","payload":{"#;
+    let record = format!("{start}\"text\":\"{}\"}}}}\r", "中文".repeat(80));
+    for capacity in [1, 7, 64, 1024] {
+        for suffix in ["", "\n"] {
+            let data = format!("{record}{suffix}");
+            let mut input = BufReader::with_capacity(capacity, data.as_bytes());
+            let mut line = Vec::new();
+            assert_eq!(rollout_line(&mut input, &mut line, 80)?, data.len());
+            assert_eq!(line.ends_with(b"\n"), !suffix.is_empty());
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -74,21 +147,37 @@ fn oversized_checkpoint_keeps_ordinal_and_physical_boundary() -> Result<()> {
     line.clear();
     rollout_line(&mut record.trim_end().as_bytes(), &mut line, 96)?;
     assert_ne!(line.last(), Some(&b'\n'));
+    assert!(serde_json::from_slice::<V>(&line).unwrap_err().is_eof());
     line.clear();
     assert!(rollout_line(&mut full.as_bytes(), &mut line, 96).is_err());
     Ok(())
 }
 
+#[test]
+fn parent_thread_id_accepts_only_uuid_strings() {
+    let id = Uuid::new_v4();
+    let position = |thread_id: V| {
+        Position::deserialize(
+            &json!({"thread_id":thread_id, "end_ordinal_exclusive":3, "end_byte_offset":42}),
+        )
+    };
+    for value in [
+        id.to_string(),
+        id.simple().to_string(),
+        id.urn().to_string(),
+    ] {
+        assert_eq!(position(json!(value)).unwrap().thread_id, id);
+    }
+    for value in [V::Null, json!(id.as_bytes()), json!("invalid"), json!(42)] {
+        assert!(position(value).is_err());
+    }
+}
+
 #[derive(Deserialize)]
 struct Position {
-    #[serde(deserialize_with = "parse_id")]
     thread_id: Uuid,
     end_ordinal_exclusive: u64,
     end_byte_offset: u64,
-}
-fn parse_id<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Uuid, D::Error> {
-    let id = String::deserialize(d)?;
-    Uuid::parse_str(&id).map_err(serde::de::Error::custom)
 }
 
 fn physical_id(path: &Path) -> Option<Uuid> {
@@ -174,7 +263,7 @@ fn header(path: &Path) -> Result<(Vec<u8>, Option<Position>, bool)> {
         return Ok((line, None, false));
     }
     let meta = &record["payload"];
-    let pos = serde_json::from_value::<Option<Position>>(meta["history_base"].clone())?;
+    let pos = Option::<Position>::deserialize(&meta["history_base"])?;
     if let Some(ref pos) = pos {
         ensure!(
             pos.end_byte_offset > 0 && pos.end_ordinal_exclusive > 0,

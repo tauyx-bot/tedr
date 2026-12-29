@@ -16,15 +16,6 @@ struct GeometryState {
     frame: u64,
     targets: Vec<Hit>,
     matched: Option<(EntryId, Bounds<Pixels>)>,
-    gesture: Option<Gesture>,
-}
-
-struct Gesture {
-    caret: Caret,
-    origin: Point<Pixels>,
-    moved: bool,
-    activate: bool,
-    dragging: bool,
 }
 
 #[derive(Clone)]
@@ -151,91 +142,25 @@ impl Geometry {
         state.matched = None;
     }
 
-    pub(crate) fn clear(&self) {
-        self.begin_frame();
-        self.0.borrow_mut().gesture = None;
-    }
-
-    pub(crate) fn release(&self) {
-        if let Some(gesture) = &mut self.0.borrow_mut().gesture {
-            gesture.dragging = false;
-        }
-    }
-
-    pub(super) fn press(&self, caret: Caret, position: Point<Pixels>, clicks: usize, extend: bool) {
-        self.0.borrow_mut().gesture = Some(Gesture {
-            caret,
-            origin: position,
-            moved: false,
-            activate: clicks == 1 && !extend,
-            dragging: true,
-        });
-    }
-
-    fn moved(&self, position: Point<Pixels>) {
-        if let Some(gesture) = &mut self.0.borrow_mut().gesture
-            && gesture.dragging
-        {
-            let delta = position - gesture.origin;
-            gesture.moved |= f32::from(delta.x).abs() > 3. || f32::from(delta.y).abs() > 3.;
-        }
-    }
-
-    fn dragged(&self, caret: Caret) {
-        if let Some(gesture) = &mut self.0.borrow_mut().gesture
-            && gesture.dragging
-        {
-            gesture.moved |= gesture.caret != caret;
-        }
-    }
-
     /// The closest mounted text, including when dragging through row gaps.
     /// The reader validates the returned revision key against the document.
     pub(crate) fn hit(&self, position: Point<Pixels>) -> Option<Caret> {
-        self.moved(position);
-        let caret = self
-            .0
+        self.0
             .borrow()
             .targets
             .iter()
             .min_by(|a, b| a.distance(position).total_cmp(&b.distance(position)))
-            .map(|target| target.caret(position));
-        if let Some(caret) = caret {
-            self.dragged(caret);
-        }
-        caret
+            .map(|target| target.caret(position))
     }
 
-    /// A disclosure label remains clickable while dragging its text does not
-    /// toggle the card. Called on mouse-up before the list releases the gesture.
-    /// The press alone decides: the closest text to a click past a short
-    /// title's end can be the wider source the card just opened.
-    pub(crate) fn card_click(&self, entry: EntryId, position: Point<Pixels>) -> bool {
-        self.moved(position);
-        self.0.borrow().gesture.as_ref().is_some_and(|gesture| {
-            gesture.dragging
-                && gesture.activate
-                && !gesture.moved
-                && gesture.caret.key.entry() == entry
-        })
-    }
-
-    pub(super) fn start(
-        &self,
-        position: Point<Pixels>,
-        clicks: usize,
-        extend: bool,
-    ) -> Option<Caret> {
-        let state = self.0.borrow();
-        let hit = state
+    pub(super) fn start(&self, position: Point<Pixels>) -> Option<Caret> {
+        self.0
+            .borrow()
             .targets
             .iter()
             .rev()
-            .find(|h| h.bounds.contains(&position) && h.clip.contains(&position))?;
-        let caret = hit.caret(position);
-        drop(state);
-        self.press(caret, position, clicks, extend);
-        Some(caret)
+            .find(|h| h.bounds.contains(&position) && h.clip.contains(&position))
+            .map(|hit| hit.caret(position))
     }
 }
 

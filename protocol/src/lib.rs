@@ -5,6 +5,7 @@ pub fn new_machine_id() -> String {
 mod types;
 pub use types::*;
 pub mod drafts;
+pub mod inline_image;
 pub mod timeline;
 #[path = "../vendor/herdr/wire.rs"]
 pub mod wire;
@@ -149,7 +150,6 @@ pub fn demo() -> Snapshot {
     serde_json::from_str(include_str!("../demo.json")).unwrap_or_default()
 }
 
-use bytes::Bytes;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use std::{
@@ -173,7 +173,7 @@ enum Command {
     Call(u64, Value, oneshot::Sender<Value>),
     Watch(u64, Value, tokio::sync::mpsc::UnboundedSender<Batch>),
     Frame(Value),
-    Binary(Bytes, oneshot::Sender<()>),
+    UploadFrame(Vec<u8>, oneshot::Sender<()>),
     Stop(u64),
 }
 static WORKER: OnceLock<tokio::runtime::Handle> = OnceLock::new();
@@ -204,6 +204,17 @@ async fn call(method: &str, data: Value) -> io::Result<Value> {
 }
 pub fn frame(v: &Value) -> Vec<u8> {
     wire::encode(0, wire::DATA, &serde_json::to_vec(v).unwrap())
+}
+pub const UPLOAD_CHUNK: usize = 32 * 1024;
+/// Tokio buffers partial reads; Herdr owns the complete header layout.
+pub fn data_frame(buf: &[u8]) -> io::Result<(u32, &[u8])> {
+    let invalid = io::ErrorKind::InvalidData;
+    let (header, payload) = buf.split_first_chunk::<{ wire::HEADER }>().ok_or(invalid)?;
+    let (channel, kind, len) = wire::decode_header(header).map_err(|_| invalid)?;
+    if kind != wire::DATA || len != payload.len() {
+        return Err(invalid.into());
+    }
+    Ok((channel, payload))
 }
 pub fn reader<R: AsyncRead>(r: R) -> FramedRead<R, LengthDelimitedCodec> {
     LengthDelimitedCodec::builder()
@@ -241,16 +252,18 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut snapshot = Snapshot::default();
     let mut cleanup = tokio::time::interval(Duration::from_secs(1));
     loop {
-        use futures::future::{Either, select};
-        let next = Box::pin(rx.recv());
-        let message = tokio::select! {v=select(input.next(),next)=>v, _=cleanup.tick(), if !calls.is_empty()=>{calls.retain(|_,tx|!tx.is_closed());continue;}};
-        match message {
-            Either::Left((Some(msg), _)) => {
+        tokio::select! {
+            _ = cleanup.tick(), if !calls.is_empty() => {
+                calls.retain(|_, tx| !tx.is_closed());
+            }
+            next = input.next() => {
+                let Some(msg) = next else { return Ok(()) };
                 let buf = msg?;
-                if buf.first() != Some(&0) {
+                let (channel, payload) = data_frame(&buf)?;
+                if channel != 0 {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                let mut v: Value = serde_json::from_slice(&buf[wire::HEADER..])?;
+                let mut v: Value = serde_json::from_slice(payload)?;
                 if let Some(n) = v["id"].as_u64() {
                     if let Some(tx) = calls.remove(&n) {
                         let tx: oneshot::Sender<Value> = tx;
@@ -303,11 +316,11 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     }
                 }
             }
-            Either::Right((Some(cmd), _)) => {
+            next = rx.recv() => {
+                let Some(cmd) = next else { return Ok(()) };
                 let v = match cmd {
-                    Command::Binary(data, ack) => {
-                        sink.write_all(&wire::encode(1, wire::DATA, &data[1..]))
-                            .await?;
+                    Command::UploadFrame(frame, ack) => {
+                        sink.write_all(&frame).await?;
                         let _ = ack.send(());
                         continue;
                     }
@@ -330,7 +343,6 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 };
                 sink.write_all(&frame(&v)).await?;
             }
-            _ => return Ok(()),
         }
     }
 }

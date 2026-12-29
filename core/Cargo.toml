@@ -9,15 +9,22 @@ automation = []
 isolated-history = []
 
 [dependencies]
+glob = "0.3.4"
+image = { version = "0.25.10", default-features = false }
+memchr = "2.8.4"
+tokio-util = { version = "0.7.20", features = ["rt"] }
+hashlink = "0.11.1"
 chrono={version="0.4",default-features=false,features=["std"]}
 tedr-protocol = {path="../protocol"}
 tokio = {workspace=true, features=["fs","process","signal","rt-multi-thread"]}
 serde.workspace=true
 serde_json.workspace=true
 similar={version="=2.7.0",default-features=false,features=["text"]}
-uuid.workspace=true
+uuid={workspace=true,features=["serde"]}
 rusqlite={version="0.38",features=["bundled"]}
 base64="0.22"
+bytes="1"
+scopeguard="1.2"
 subtle="2"
 hmac="0.12"
 sha2="0.10"

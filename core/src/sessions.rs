@@ -24,7 +24,7 @@ use crate::{
 use anyhow::{Error, Result, anyhow, bail, ensure};
 use serde_json::{Value as V, json};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::VecDeque,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -35,7 +35,7 @@ mod events;
 mod stream;
 use tedr_protocol::timeline::HistoryIssue;
 use tokio::time::sleep;
-pub(crate) type HistoryUpdate = (u64, Option<HistoryIssue>, Option<Vec<V>>);
+pub(crate) type HistoryUpdate = (u64, tokio::task::Id, Option<HistoryIssue>, Option<Vec<V>>);
 /// Shows a session, connects it, and keeps up with other clients for as long as it is watched.
 pub(crate) async fn follow(
     core: Arc<Core>,
@@ -55,13 +55,13 @@ pub(crate) async fn follow(
     }
     let shown = core.db.any(&id).await.unwrap_or(false);
     if shown {
-        let _ = first.send((sub, None, None)).await;
+        let _ = first.send((sub, tokio::task::id(), None, None)).await;
     } else if let Some(path) = core.preview_path(&id)
         && let Ok(Ok(rows)) =
             tokio::task::spawn_blocking(move || crate::history::tail_preview(&path)).await
         && !rows.is_empty()
     {
-        let _ = first.send((sub, None, Some(rows))).await;
+        let _ = first.send((sub, tokio::task::id(), None, Some(rows))).await;
     }
     let mut previous = shown.then_some(None);
     loop {
@@ -70,7 +70,11 @@ pub(crate) async fn follow(
             .unwrap_or(Some(HistoryIssue::HistoryRefreshFailed));
         if previous != Some(issue) {
             previous = Some(issue);
-            if first.send((sub, issue, None)).await.is_err() {
+            if first
+                .send((sub, tokio::task::id(), issue, None))
+                .await
+                .is_err()
+            {
                 return;
             }
         }
@@ -120,10 +124,9 @@ pub struct Live {
     generation: u64,
     last: Instant,
     queue: VecDeque<Submission>,
-    sent: HashSet<String>,
-    recent: VecDeque<String>,
+    sent: hashlink::LinkedHashSet<String>,
     stream: stream::Stream,
-    seen: Option<[u64; 4]>,
+    seen: Option<([u64; 4], Option<HistoryIssue>)>,
     replay_issue: Option<HistoryIssue>,
     ask: Option<Interaction>,
     waiting: VecDeque<Interaction>,
@@ -131,6 +134,22 @@ pub struct Live {
     turn: String,
     stopped: bool,
 }
+#[test]
+fn submission_deduplication_expires_in_send_order() {
+    let mut live = Live::new(Record::from_history(
+        &json!({"agent":"pi","native":"fixture"}),
+    ));
+    for id in 0..1024 {
+        live.remember_sent(&id.to_string());
+    }
+    assert!(live.sent.contains("0"));
+    live.remember_sent("1024");
+    assert!(!live.sent.contains("0"));
+    assert!(live.sent.contains("1"));
+    assert!(live.sent.contains("1024"));
+    assert_eq!(live.sent.len(), 1024);
+}
+
 #[tokio::test]
 async fn replaced_listener_cannot_settle_the_current_turn() -> Result<()> {
     use crate::process::Incoming;
@@ -146,7 +165,10 @@ async fn replaced_listener_cannot_settle_the_current_turn() -> Result<()> {
         s.listen(&core, &slot, first);
         let revision = s.stream.revision;
         old.try_send(Incoming::Idle(revision, Ok(true)))?;
-        old.try_send(Incoming::Notification(json!({"method":"turn/completed"}), None))?;
+        old.try_send(Incoming::Notification(
+            json!({"method":"turn/completed"}),
+            None,
+        ))?;
         s.listen(&core, &slot, second);
         s.turn = "current".into();
         s.stream.turn_id = s.turn.clone();
@@ -181,8 +203,7 @@ impl Live {
             generation: 0,
             last: Instant::now(),
             queue: VecDeque::new(),
-            sent: HashSet::new(),
-            recent: VecDeque::new(),
+            sent: Default::default(),
             stream: Default::default(),
             seen: None,
             replay_issue: None,
@@ -367,7 +388,9 @@ impl Live {
                 let result = match msg {
                     None => s.tick(&core).await,
                     Some(Some(Incoming::Notification(msg, _budget))) => s.event(&core, msg).await,
-                    Some(Some(Incoming::Overflow)) => Err(anyhow::anyhow!("Agent 未处理消息超过缓存上限，连接已关闭")),
+                    Some(Some(Incoming::Overflow)) => {
+                        Err(anyhow::anyhow!("Agent 未处理消息超过缓存上限，连接已关闭"))
+                    }
                     Some(Some(Incoming::Idle(revision, idle))) => {
                         if revision != s.stream.revision {
                             continue;
@@ -566,6 +589,12 @@ impl Live {
         }
         Ok(json!({"ok":true,"type":"run","sessionId":id}))
     }
+    fn remember_sent(&mut self, id: &str) {
+        self.sent.insert(id.to_owned());
+        if self.sent.len() > 1024 {
+            self.sent.pop_front();
+        }
+    }
     async fn submit(&mut self, core: &Arc<Core>, r: &Submission, steer: bool) -> Result<()> {
         let id = r.id.as_str();
         ensure!(!id.is_empty() && !self.sent.contains(id), "消息已提交");
@@ -616,14 +645,8 @@ impl Live {
                 agent.turn.clone()
             };
         }
-        self.sent.insert(id.to_string());
+        self.remember_sent(id);
         self.stopped = false;
-        self.recent.push_back(id.to_owned());
-        if self.recent.len() > 1024
-            && let Some(old) = self.recent.pop_front()
-        {
-            self.sent.remove(&old);
-        }
         self.row.view.status = SessionStatus::Working;
         self.row.view.actions.clear();
         self.row.view.updated_at = now() as i64;

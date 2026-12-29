@@ -24,6 +24,10 @@ impl Drop for Owned {
     }
 }
 fn spawn(root: &Path, desktop: bool) -> Result<Owned> {
+    ensure!(
+        std::env::var("TEDR_NATIVE_UI_TEST").as_deref() == Ok("1"),
+        "Native UI tests require a dedicated desktop. Use cargo test -p tedr headless."
+    );
     let mut path = Path::new(env!("CARGO_BIN_EXE_tedr-core")).to_owned();
     if desktop {
         path.set_file_name("tedr.exe");
@@ -120,6 +124,10 @@ impl Window {
         Ok(())
     }
     fn quote_answer(&mut self, answer: &str) -> Result<(String, String)> {
+        ensure!(
+            node(&self.call("tree", &[])?, "composer").is_some_and(|n| n["text"] == ""),
+            "unexpected draft before typing"
+        );
         self.call("type", &["composer", "保留草稿"])?;
         let target = |t: &V| {
             t["nodes"].as_array()?.iter().find_map(|n| {
@@ -130,6 +138,10 @@ impl Window {
         };
         let tree = self.wait(|t| target(t).is_some())?;
         let id = target(&tree).unwrap();
+        ensure!(
+            node(&tree, "composer").is_some_and(|n| n["text"] == "保留草稿"),
+            "draft changed before quote"
+        );
         self.click(&format!("more:{id}"))?;
         self.click(&format!("quote:{id}"))?;
         let expected = format!("保留草稿\n\n> {answer}\n\n");
@@ -310,9 +322,7 @@ fn claude_desktop_workflow() -> Result<()> {
     w.click("agent-claude")?;
     w.wait(|t| node(t, "agent-trigger").is_some_and(|n| n["text"] == "Claude Code"))?;
     w.click("model-trigger")?;
-    w.wait(|t| {
-        node(t, "model-option:0").is_some_and(|n| n["text"] == "mock/claude")
-    })?;
+    w.wait(|t| node(t, "model-option:0").is_some_and(|n| n["text"] == "mock/claude"))?;
     w.shot("claude-models")?;
     w.click("model-option:0")?;
     w.call("key", &["Escape"])?;
@@ -344,7 +354,11 @@ fn claude_desktop_workflow() -> Result<()> {
     w.click("question-next")?;
     w.wait(|t| {
         node(t, "send").is_some()
-            && t["nodes"].as_array().unwrap().iter().any(|n| n["text"] == "typed form received")
+            && t["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["text"] == "typed form received")
     })?;
     w.click("attach-trigger")?;
     w.click("plan-mode")?;
@@ -693,6 +707,7 @@ fn hidden_gpui() -> Result<()> {
     w.click("composer")?;
     w.call("key", &["Ctrl+A"])?;
     w.call("type", &["composer", "turn-contract"])?;
+    ensure!(node(&w.call("tree", &[])?, "composer").is_some_and(|n| n["text"] == "turn-contract"));
     w.call("key", &["Enter"])?;
     w.wait(|t| {
         t["nodes"]

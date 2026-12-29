@@ -1,4 +1,7 @@
 // Modified for tedr from sheprd-gpui/chat/view/rich.rs. Prepared document per list row.
+#[cfg(test)]
+#[path = "chat/sheprd_baseline.rs"]
+mod baseline;
 #[path = "chat/sheprd_geometry.rs"]
 mod geometry;
 #[path = "chat/sheprd_inline.rs"]
@@ -16,15 +19,24 @@ mod rich;
 mod visual;
 use geometry::Fragment;
 use gpui::{prelude::*, *};
-use inline::{Piece, Runs};
+use inline::{Piece, Runs, rise, text_baseline};
 use pulldown_cmark::{Alignment, HeadingLevel};
 use rich::{Block, Breaks, CodeText, Inline, Kind, Style};
 use selection::Cell;
 use std::{collections::HashMap, ops::Range};
 use visual::{Drawn, Source, VisualId, Visuals};
 
+const RASTER_SIZE: f32 = 14.;
+#[derive(Clone, Copy)]
+struct RichContext<'a> {
+    window: &'a Window,
+    message: f32,
+}
+
 #[derive(Clone, Copy)]
 pub struct Ink {
+    pub added: u32,
+    pub removed: u32,
     pub text: u32,
     pub surface: u32,
     pub border: u32,
@@ -32,62 +44,149 @@ pub struct Ink {
     pub accent: u32,
 }
 pub struct Document {
-    colors: HashMap<usize, Vec<syntax::Marks>>,
-    blocks: Vec<Block>,
+    colors: HashMap<VisualId, Vec<syntax::Marks>>,
+    blocks: std::sync::Arc<[Block]>,
     drawings: HashMap<VisualId, Drawn>,
     ink: Ink,
 }
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn structure_precedes_highlighting() {
+    let ink = Ink {
+        text: 0,
+        surface: 0,
+        border: 0,
+        muted: 0,
+        accent: 0,
+        added: 0,
+        removed: 0,
+    };
+    let (doc, finish) = Document::staged(
+        "```ts\nlet a = 1;\n```\n\n| x | y |\n| --- | --- |\n| a | b |",
+        false,
+        ink,
+    )
+    .unwrap();
+    assert!(matches!(
+        &doc.blocks[..],
+        [Block::Code { .. }, Block::Table { .. }]
+    ));
+    let ready = finish.unwrap()();
+    assert!(std::sync::Arc::ptr_eq(&doc.blocks, &ready.blocks));
+}
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn visual_jobs_follow_parser_identity() {
+    let ink = Ink {
+        text: 0,
+        surface: 0,
+        border: 0,
+        muted: 0,
+        accent: 0,
+        added: 0,
+        removed: 0,
+    };
+    let repeated = "```rs\nlet x = 1;\n```\n\n".repeat(2);
+    let doc = Document::prepare(&repeated, false, ink).unwrap();
+    assert_eq!(doc.blocks.len(), 2);
+    assert_eq!(doc.colors.len(), 1);
+    let (_, inline) = Document::staged("before $x^2$ after", false, ink).unwrap();
+    assert!(inline.is_some());
+    let (_, open) = Document::staged("```rs\nlet x = 1;", false, ink).unwrap();
+    assert!(open.is_none());
+    let (entity, finish) = Document::staged("a &amp; b", false, ink).unwrap();
+    assert!(finish.is_none());
+    let Block::Paragraph { content, .. } = &entity.blocks[0] else {
+        panic!("paragraph")
+    };
+    assert_eq!(prose_spans(content).unwrap().text, "a & b");
+    assert!(Document::staged("普通正文", false, ink).is_none());
+    let (indented, _) = Document::staged("    let value = 1", false, ink).unwrap();
+    assert!(indented.has_code());
+}
 impl Document {
+    pub fn has_code(&self) -> bool {
+        self.blocks.iter().any(|b| matches!(b, Block::Code { .. }))
+    }
     pub fn prepare(source: &str, user: bool, ink: Ink) -> Option<Self> {
+        let (doc, finish) = Self::staged(source, user, ink)?;
+        Some(finish.map_or(doc, |finish| finish()))
+    }
+    pub fn staged(
+        source: &str,
+        user: bool,
+        ink: Ink,
+    ) -> Option<(Self, Option<impl FnOnce() -> Self + Send + use<>>)> {
         let mut visuals = Visuals::default();
         let blocks = rich::parse_with(
             source,
             if user { Breaks::Hard } else { Breaks::Soft },
             &mut visuals,
         )?;
-        let mut drawings = HashMap::new();
-        let mut remaining = 8 * 1024 * 1024usize;
-        for (id, value) in visuals.0 {
-            if let Source::Math {
-                source,
-                mode,
-                scale,
-            } = value
-                && remaining > 0
-            {
-                let result = std::panic::catch_unwind(|| {
-                    rich::draw_math(&source, mode, 14. * scale.factor(), ink.text)
-                });
-                if let Ok(Ok(drawn)) = result {
-                    let cost = (drawn.width * drawn.height * 16.) as usize;
-                    if cost <= remaining {
-                        remaining -= cost;
-                        drawings.insert(id, drawn);
-                    } else {
-                        break;
+        // Preserve the existing plain row only when the parser found no transformation.
+        if let [
+            Block::Paragraph {
+                kind: Kind::Paragraph,
+                indent: 0,
+                content,
+            },
+        ] = blocks.as_slice()
+            && let [Inline::Text(text, style)] = content.as_slice()
+            && text == source
+            && *style == Style::default()
+        {
+            return None;
+        }
+        let doc = Self {
+            blocks: blocks.into(),
+            ink,
+            colors: HashMap::new(),
+            drawings: HashMap::new(),
+        };
+        if visuals.0.is_empty() {
+            return Some((doc, None));
+        }
+        let blocks = doc.blocks.clone();
+        Some((
+            doc,
+            Some(move || {
+                let mut drawings = HashMap::new();
+                let mut colors = HashMap::new();
+                let mut remaining = 8 * 1024 * 1024usize;
+                for (id, value) in visuals.0 {
+                    if let Source::Code { language, source } = value {
+                        colors.insert(id, syntax::lines(&source, &language));
+                        continue;
+                    }
+                    if let Source::Math {
+                        source,
+                        mode,
+                        scale,
+                    } = value
+                        && remaining > 0
+                    {
+                        let result = std::panic::catch_unwind(|| {
+                            rich::draw_math(&source, mode, RASTER_SIZE * scale.factor(), ink.text)
+                        });
+                        if let Ok(Ok(drawn)) = result {
+                            let cost = (drawn.width * drawn.height * 16.) as usize;
+                            if cost <= remaining {
+                                remaining -= cost;
+                                drawings.insert(id, drawn);
+                            } else {
+                                remaining = 0;
+                            }
+                        }
                     }
                 }
-            }
-        }
-        let mut colors = HashMap::new();
-        for (index, block) in blocks.iter().enumerate() {
-            if let Block::Code {
-                language,
-                source,
-                highlight: true,
-                ..
-            } = block
-            {
-                let lines = syntax::lines(source, language);
-                colors.insert(index, lines);
-            }
-        }
-        Some(Self {
-            colors,
-            blocks,
-            drawings,
-            ink,
-        })
+                Self {
+                    colors,
+                    blocks,
+                    drawings,
+                    ink,
+                }
+            }),
+        ))
     }
     pub fn texture_bytes(&self) -> usize {
         self.drawings
@@ -112,20 +211,54 @@ impl Document {
             ..Default::default()
         }
     }
-    fn formula(&self, id: VisualId, source: &str) -> AnyElement {
-        match self.drawings.get(&id) {
-            Some(d) => img(d.texture.clone())
-                .w(px(d.width))
-                .h(px(d.height))
-                .flex_none()
-                .into_any_element(),
-            None => div()
+    fn formula(
+        &self,
+        id: VisualId,
+        source: &str,
+        inline: Option<rich::Scale>,
+        context: RichContext<'_>,
+    ) -> Div {
+        let size = context.message * inline.map_or(1., rich::Scale::factor);
+        let Some(drawn) = self.drawings.get(&id) else {
+            return div()
+                .max_w_full()
                 .font_family("Consolas")
-                .child(source.to_owned())
-                .into_any_element(),
+                .text_size(px(size))
+                .child(source.to_owned());
+        };
+        let scale = context.message / RASTER_SIZE;
+        let (width, height) = (drawn.width * scale, drawn.height * scale);
+        let picture = img(drawn.texture.clone()).w(px(width)).h(px(height));
+        if inline.is_none() {
+            return div().min_w_0().max_w_full().child(picture);
         }
+        let text = context.window.text_system();
+        let font = text.resolve_font(&context.window.text_style().font());
+        let line = size * 1.6;
+        let prose = text_baseline(
+            line,
+            text.ascent(font, px(size)).into(),
+            text.descent(font, px(size)).into(),
+        );
+        let baseline = drawn.baseline.unwrap_or(drawn.height) * scale;
+        // tedr's atomic selection uses a background, not a border.
+        let rise = rise(line, prose, baseline, height, 0.);
+        div()
+            .flex_none()
+            .relative()
+            .mx(px(-rich::MATH_PADDING * scale))
+            .max_w_full()
+            .w(px(width))
+            .h(px(rise.height))
+            .mb(px(rise.margin_bottom))
+            .child(picture.absolute().top(px(rise.top)).left(px(0.)))
     }
-    fn rich_inline(&self, content: &[Inline], fragment: Option<Fragment>) -> Div {
+    fn rich_inline(
+        &self,
+        content: &[Inline],
+        fragment: Option<Fragment>,
+        context: RichContext<'_>,
+    ) -> Div {
         if let Some(Prose { text, spans }) = prose_spans(content) {
             let highlights = spans
                 .iter()
@@ -167,7 +300,7 @@ impl Document {
                         let item = div()
                             .max_w_full()
                             .when_some(style.size, |d, s| {
-                                d.text_size(px(14. * s.scale()))
+                                d.text_size(px(context.message * s.scale()))
                                     .line_height(relative(s.line_height()))
                             })
                             .when(style.code, |d| d.font_family("Consolas"));
@@ -184,8 +317,8 @@ impl Document {
                         );
                     }
                 }
-                Inline::Math { id, source, .. } => {
-                    let item = div().flex_none().child(self.formula(*id, source));
+                Inline::Math { id, source, scale } => {
+                    let item = self.formula(*id, source, Some(*scale), context);
                     let item = match &fragment {
                         Some(f) => f
                             .range(offset..offset + source.len())
@@ -204,7 +337,8 @@ impl Document {
         div()
             .flex()
             .flex_wrap()
-            .items_center()
+            .items_baseline()
+            .gap_y(px(2.))
             .min_w_0()
             .children(runs.finish())
     }
@@ -214,6 +348,7 @@ impl Document {
         indent: usize,
         content: &[Inline],
         fragment: Option<Fragment>,
+        context: RichContext<'_>,
     ) -> Div {
         let row = div().min_w_0().pl(px(indent.min(6) as f32 * 20.));
         if kind == Kind::Rule {
@@ -222,7 +357,7 @@ impl Document {
         let row = row
             .when_some(heading(kind), |row, level| {
                 row.font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14. * rich::heading_scale(level)))
+                    .text_size(px(context.message * rich::heading_scale(level)))
                     .line_height(relative(1.3))
             })
             .when(kind == Kind::Quote, |r| {
@@ -238,7 +373,7 @@ impl Document {
             Kind::Numbered(n) => Some(format!("{n}.")),
             _ => None,
         };
-        let inline = self.rich_inline(content, fragment);
+        let inline = self.rich_inline(content, fragment, context);
         if let Some(marker) = marker {
             row.flex()
                 .gap(px(8.))
@@ -254,6 +389,7 @@ impl Document {
         rows: &[Vec<Vec<Inline>>],
         block: usize,
         scope: Option<&Selectable<'_>>,
+        context: RichContext<'_>,
     ) -> Stateful<Div> {
         let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
         let widths: Vec<_> = (0..columns)
@@ -328,6 +464,7 @@ impl Document {
                                                 f
                                             }
                                         }),
+                                    context,
                                 )
                                 .when(align.get(column) == Some(&Alignment::Center), |c| {
                                     c.text_align(TextAlign::Center)
@@ -339,18 +476,10 @@ impl Document {
                     }))
             }))
     }
-    pub fn view(&self) -> Div {
-        self.selectable_view(None)
-    }
-    pub fn selectable_view(&self, scope: Option<&Selectable<'_>>) -> Div {
-        self.cards(scope, |_, _, _, body| {
-            body(false, rich::MAX_CODE_LINES, 13.)
-                .text_size(px(13.))
-                .into_any_element()
-        })
-    }
     pub fn cards(
         &self,
+        window: &Window,
+        message: f32,
         scope: Option<&Selectable<'_>>,
         mut card: impl FnMut(
             usize,
@@ -359,6 +488,7 @@ impl Document {
             &dyn Fn(bool, usize, f32) -> Div,
         ) -> AnyElement,
     ) -> Div {
+        let context = RichContext { window, message };
         div()
             .flex()
             .flex_col()
@@ -372,11 +502,11 @@ impl Document {
                         indent,
                         content,
                     } => self
-                        .paragraph(*kind, *indent, content, fragment)
+                        .paragraph(*kind, *indent, content, fragment, context)
                         .into_any_element(),
-                    Block::Table { align, rows } => {
-                        self.table(align, rows, index, scope).into_any_element()
-                    }
+                    Block::Table { align, rows } => self
+                        .table(align, rows, index, scope, context)
+                        .into_any_element(),
                     Block::Math { id, source } => div()
                         .id("formula")
                         .overflow_x_scroll()
@@ -385,51 +515,79 @@ impl Document {
                             div().flex().child(
                                 div()
                                     .when_some(fragment, |v, f| f.atomic(v, &self.ink))
-                                    .child(self.formula(*id, source)),
+                                    .child(self.formula(*id, source, None, context)),
                             ),
                         )
                         .into_any_element(),
                     Block::Code {
-                        language, source, ..
+                        id,
+                        language,
+                        source,
+                        highlight,
                     } => card(index, language, source.clone(), &|wrap, limit, size| {
+                        let diff = crate::diff::is_diff(language)
+                            .then(|| crate::diff::rows(source, rich::MAX_CODE_LINES));
                         let rows = source
-                            .split_inclusive('\n')
+                            .lines()
                             .take(limit.min(rich::MAX_CODE_LINES))
                             .enumerate()
                             .map(|(row, line)| {
-                                let line =
-                                    CodeText::expand(line.trim_end_matches(['\r', '\n'])).text;
-                                let f = scope.and_then(|s| {
-                                    s.fragment(Cell {
-                                        block: index,
-                                        row,
-                                        column: 0,
-                                    })
-                                });
-                                let spans = self
-                                    .colors
-                                    .get(&index)
-                                    .and_then(|v| v.get(row))
-                                    .into_iter()
-                                    .flatten()
-                                    .map(|(range, color)| {
+                                let cell = Cell {
+                                    block: index,
+                                    row,
+                                    column: 0,
+                                };
+                                let f = scope.and_then(|s| s.fragment(cell));
+                                let fallback;
+                                let code = match scope.and_then(|s| s.code(cell)) {
+                                    Some(code) => code,
+                                    None => {
+                                        fallback = CodeText::expand(line);
+                                        &fallback
+                                    }
+                                };
+                                let line = code.text.clone();
+                                let kind =
+                                    diff.as_ref().and_then(|rows| rows.get(row)).map(|r| r.kind);
+                                let (fill, ink) = crate::diff_colors::diff_colors(&self.ink, kind);
+                                let sign = crate::diff_colors::diff_sign(&self.ink, kind, fill)
+                                    .map(|color| {
                                         (
-                                            range.clone(),
+                                            0..1,
                                             HighlightStyle {
-                                                color: Some(rgb(*color).into()),
+                                                color: Some(rgb(color).into()),
                                                 ..Default::default()
                                             },
                                         )
                                     });
+                                let spans = self
+                                    .colors
+                                    .get(id)
+                                    .filter(|_| *highlight)
+                                    .and_then(|v| v.get(row))
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|(range, color)| {
+                                        Some((
+                                            syntax::shown(code, range)?,
+                                            HighlightStyle {
+                                                color: Some(rgb(*color).into()),
+                                                ..Default::default()
+                                            },
+                                        ))
+                                    });
+                                let spans = sign.into_iter().chain(spans);
                                 let text = match &f {
                                     Some(f) => f.styled(line, spans, &self.ink),
                                     None => StyledText::new(line).with_highlights(spans),
                                 };
                                 let text = div()
+                                    .text_color(rgb(ink))
+                                    .when(diff.is_some(), |v| v.px(px(6.)))
                                     .when_some(f, |v, f| f.attach(v, Some(text.layout().clone())))
                                     .child(text);
                                 crate::code_block::Row {
-                                    fill: self.ink.surface,
+                                    fill,
                                     text: text.into_any_element(),
                                 }
                             })
@@ -439,7 +597,7 @@ impl Document {
                             size,
                             crate::code_block::Look {
                                 wrap,
-                                numbers: source.lines().count() > 4,
+                                numbers: source.lines().nth(4).is_some(),
                             },
                             rows,
                         )

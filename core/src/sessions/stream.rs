@@ -199,6 +199,9 @@ impl Live {
         mut item: String,
         text: &str,
     ) -> Result<()> {
+        if self.turn.is_empty() {
+            return Ok(());
+        }
         if item.is_empty() {
             if self.stream.open != Some(kind) {
                 self.stream.open = Some(kind);
@@ -346,6 +349,10 @@ impl Live {
         self.record_batch(core, left, None).await
     }
 
+    fn history_issue(&self) -> Option<tedr_protocol::timeline::HistoryIssue> {
+        self.seen.and_then(|(_, issue)| issue).or(self.replay_issue)
+    }
+
     /// Picks up what other clients wrote to the session's own record.
     fn history_owner(&self) -> Option<(u64, u64)> {
         (self.turn.is_empty()
@@ -362,21 +369,21 @@ impl Live {
         let slot = core.slot(id)?;
         let _importing = slot.importing.lock().await;
         let s = slot.lock().await;
-        let replay = s.replay_issue;
         let Some(owner) = s.history_owner() else {
-            return Ok(replay);
+            return Ok(s.history_issue());
         };
         let Some(path) = s.row.path.clone() else {
-            return Ok(replay);
+            return Ok(s.replay_issue);
         };
-        let seen = s.seen;
+        let seen = s.seen.map(|(signature, _)| signature);
+        let issue = s.history_issue();
         let agent = s.kind().to_owned();
         drop(s);
         let Some(signature) = history::signature(&path) else {
             return Ok(Some(tedr_protocol::timeline::HistoryIssue::RecordNotFound));
         };
         if seen == Some(signature) {
-            return Ok(replay);
+            return Ok(issue);
         }
         let mark = serde_json::from_value(core.db.get("native", id).await?)?;
         let Ok((path, news)) = tokio::task::spawn_blocking(move || {
@@ -390,14 +397,17 @@ impl Live {
         };
         let mut s = slot.lock().await;
         if s.history_owner() != Some(owner) || s.row.path.as_ref() != Some(&path) {
-            return Ok(None);
+            return Ok(s.history_issue());
         }
         let unmatched = news.mark.unmatched;
         let changes = core
             .db
             .import(id, news.rows, json!(news.mark), news.replace)
             .await?;
-        s.seen = Some(signature);
+        s.seen = Some((
+            signature,
+            unmatched.then_some(tedr_protocol::timeline::HistoryIssue::HistoryUnmatched),
+        ));
         if let Some(batch) = changes.filter(|_| !news.replace) {
             if !batch.is_empty() {
                 s.timeline(core, batch, None);
@@ -408,9 +418,7 @@ impl Live {
         if unmatched {
             s.history_unmatched(core);
         }
-        Ok(unmatched
-            .then_some(tedr_protocol::timeline::HistoryIssue::HistoryUnmatched)
-            .or(replay))
+        Ok(s.history_issue())
     }
     pub(super) async fn confirm_receipt(
         &self,
@@ -445,6 +453,67 @@ impl Live {
     }
 }
 
+#[tokio::test]
+async fn late_delta_cannot_reopen_a_settled_turn() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let core = Core::start(dir.path().into(), dir.path().into()).await?;
+    for agent in AGENTS {
+        let row = Record::from_history(&json!({"agent":agent,"native":"late"}));
+        core.patch(&row);
+        let slot = core.slot(&row.view.id)?;
+        let mut live = slot.lock().await;
+        for status in [
+            SessionStatus::Idle,
+            SessionStatus::Error,
+            SessionStatus::Finished,
+        ] {
+            live.row.view.status = status;
+            live.delta(&core, "assistant", String::new(), "late")
+                .await?;
+            assert!(slot.writing().is_empty(), "{agent} {status:?}");
+            assert_eq!(live.row.view.status, status);
+            assert!(live.stream.open.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_poll_preserves_issue_until_file_changes() -> Result<()> {
+    use tedr_protocol::timeline::HistoryIssue::{HistoryUnmatched, ReplayLimit};
+    let dir = tempfile::tempdir()?;
+    let core = Core::start(dir.path().into(), dir.path().into()).await?;
+    let path = dir.path().join("rollout.jsonl");
+    std::fs::write(&path, "{}\n")?;
+    let row = Record::from_history(&json!({"agent":"codex","native":"poll","path":path}));
+    let id = row.view.id.clone();
+    core.patch(&row);
+    let slot = core.slot(&id)?;
+    slot.lock().await.seen = Some((history::signature(&path).unwrap(), Some(HistoryUnmatched)));
+    slot.lock().await.replay_issue = Some(ReplayLimit);
+    for _ in 0..3 {
+        assert_eq!(Live::refresh(&core, &id).await?, Some(HistoryUnmatched));
+    }
+    std::fs::write(&path, "{}\n{}\n")?;
+    assert_eq!(Live::refresh(&core, &id).await?, Some(ReplayLimit));
+    slot.lock().await.replay_issue = None;
+    assert_eq!(Live::refresh(&core, &id).await?, None);
+    Ok(())
+}
+
+#[test]
+fn cached_native_issue_survives_poll_and_recovers_independently() {
+    use tedr_protocol::timeline::HistoryIssue::{HistoryUnmatched, ReplayLimit};
+    let mut live = Live::new(Record::from_history(&json!({"agent":"pi","native":"file"})));
+    live.seen = Some(([1; 4], Some(HistoryUnmatched)));
+    assert_eq!(live.history_issue(), Some(HistoryUnmatched));
+    live.replay_issue = Some(ReplayLimit);
+    assert_eq!(live.history_issue(), Some(HistoryUnmatched));
+    live.seen = Some(([2; 4], None));
+    assert_eq!(live.history_issue(), Some(ReplayLimit));
+    live.replay_issue = None;
+    assert_eq!(live.history_issue(), None);
+}
 #[test]
 fn history_read_cannot_commit_after_an_intervening_turn() {
     let mut live = Live::new(Record::from_history(&json!({"agent":"pi","native":"file"})));

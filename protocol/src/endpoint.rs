@@ -22,14 +22,15 @@ pub fn take_remote_restart(dir: &std::path::Path) -> bool {
 }
 
 #[test]
-fn remote_restart_is_consumed_once() {
-    let dir = std::env::temp_dir().join(format!("tedr-restart-test-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    assert!(!take_remote_restart(&dir));
-    request_remote_restart(&dir).unwrap();
-    assert!(take_remote_restart(&dir));
-    assert!(!take_remote_restart(&dir));
-    std::fs::remove_dir(dir).unwrap();
+fn remote_restart_is_consumed_once() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    assert!(!take_remote_restart(dir));
+    request_remote_restart(dir)?;
+    assert!(take_remote_restart(dir));
+    assert!(!take_remote_restart(dir));
+    assert!(dir.read_dir()?.next().is_none());
+    temp.close()
 }
 
 #[derive(Clone, Serialize, Deserialize)]

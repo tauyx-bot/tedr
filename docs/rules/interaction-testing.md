@@ -1,5 +1,7 @@
 # 桌面交互测试方法
 
+默认在 GPUI `TestAppContext` 中用 `simulate_input`、`simulate_event`、`simulate_resize` 和显式绘制帧验证行为。不要通过 Win32 发送输入、拦截消息或抢回焦点。`cargo test -p tedr headless` 不启动桌面程序。真实像素、系统 IME、触控板和 GPU 必须另验，不能用内存测试代替。仅在明确授权的独立桌面为单次原生测试设置 `TEDR_NATIVE_UI_TEST=1`，不得全局设置。
+
 先描述用户目标和[预期行为](interaction.md)，再找测试入口。命令、隔离要求和永久用例见[回归与验收](../REGRESSION.md)。测试接口缺能力是覆盖缺口，不是跳过用户操作的理由。
 
 ## 选取场景

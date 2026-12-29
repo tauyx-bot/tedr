@@ -2,6 +2,14 @@
 use gpui::{KeyDownEvent, Keystroke, Modifiers};
 gpui::actions!(tedr_input, [Cut, Copy, Paste, SelectAll]);
 const CTRL_SHORTCUTS: bool = !cfg!(target_os = "macos");
+pub(crate) fn history_key(key: &Keystroke) -> bool {
+    key.key == "z"
+        && edit_modifiers(Modifiers {
+            shift: false,
+            ..key.modifiers
+        })
+}
+
 pub(crate) fn edit_key(key: &str) -> KeyDownEvent {
     KeyDownEvent {
         keystroke: Keystroke {

@@ -1,5 +1,36 @@
 use super::*;
 
+#[test]
+fn data_frames_preserve_uploads_and_reject_incomplete_payloads() {
+    let bytes = wire::encode(1, wire::DATA, b"abc");
+    assert_eq!(data_frame(&bytes).unwrap(), (1, b"abc".as_slice()));
+    for end in 0..bytes.len() {
+        assert!(data_frame(&bytes[..end]).is_err());
+    }
+    assert!(data_frame(&wire::encode(1, wire::CLOSE, b"abc")).is_err());
+}
+
+#[tokio::test]
+async fn session_accepts_only_control_data() {
+    for (channel, kind) in [(256, wire::DATA), (0, wire::CLOSE)] {
+        let (_tx, mut rx) = queue::channel(1);
+        let (updates, mut feed) = queue::channel(1);
+        let (client, mut server) = tokio::io::duplex(4096);
+        server
+            .write_all(&wire::encode(
+                channel,
+                kind,
+                br#"{"type":"snapshot","machines":[],"sessions":[]}"#,
+            ))
+            .await
+            .unwrap();
+        server.shutdown().await.unwrap();
+        let result = session(client, "test".into(), &mut rx, updates).await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(feed.try_recv().is_err());
+    }
+}
+
 #[tokio::test]
 async fn disconnect_cancels_calls_and_next_connection_receives_only_new_watches() {
     tokio::time::timeout(Duration::from_secs(3), async {

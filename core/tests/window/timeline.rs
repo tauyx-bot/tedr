@@ -10,7 +10,20 @@ fn find_text<'a>(t: &'a V, needle: &str) -> Option<&'a V> {
     visible(t).find(|n| n["text"].as_str().is_some_and(|s| s.contains(needle)))
 }
 fn submit(w: &mut Window, text: &str) -> Result<()> {
+    replace_and_submit(w, "", text)
+}
+fn replace_and_submit(w: &mut Window, draft: &str, text: &str) -> Result<()> {
+    let before = w.call("tree", &[])?;
+    ensure!(
+        node(&before, "composer").is_some_and(|n| n["text"] == draft),
+        "提交前草稿与预期不符"
+    );
     w.call("type", &["composer", text])?;
+    let typed = w.call("tree", &[])?;
+    ensure!(
+        node(&typed, "composer").is_some_and(|n| n["text"] == text),
+        "提交前输入与测试文本不一致"
+    );
     w.call("key", &["Enter"])?;
     Ok(())
 }
@@ -122,6 +135,10 @@ fn own_turn_and_completion() -> Result<()> {
         let viewport = node(&t, "timeline").unwrap();
         ensure!(origin > y(&t, "timeline")? + viewport["height"].as_f64().unwrap() * 0.5);
         w.shot("short")?;
+        let bubble = node(&t, &format!("content:{id}")).expect("prompt bubble");
+        let column = node(&t, &format!("column:{id}")).unwrap();
+        ensure!(bubble["width"].as_f64().unwrap() < column["width"].as_f64().unwrap() * 0.5);
+        stable(right(bubble), right(column) - 16.)?;
         for distance in [1, 8, 36] {
             w.call("scroll", &["timeline", &distance.to_string()])?;
             pause(180);
@@ -259,15 +276,24 @@ fn seed(root: &Path) -> Result<()> {
     })
 }
 fn inject(root: &Path, name: &str, entry: V) -> Result<()> {
+    let reply = local_request(
+        root,
+        "testEntry",
+        json!({"sessionId":format!("local:codex:{name}"),"entry":entry}),
+    )?;
+    ensure!(reply == true);
+    Ok(())
+}
+pub(super) fn local_request(root: &Path, method: &str, data: V) -> Result<V> {
     let ep: Endpoint = serde_json::from_slice(&std::fs::read(root.join("endpoint.json"))?)?;
     let mut pipe = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(ep.path)?;
     pipe.write_all(&frame(
-        &json!({"method":"hello","token":ep.token,"testInject":true}),
+        &json!({"method":"hello","token":ep.token,"testInject":method=="testEntry"}),
     ))?;
-    pipe.write_all(&frame(&json!({"method":"testEntry","id":77,"data":{"sessionId":format!("local:codex:{name}"),"entry":entry}})))?;
+    pipe.write_all(&frame(&json!({"method":method,"id":77,"data":data})))?;
     loop {
         let mut header = [0; wire::HEADER];
         pipe.read_exact(&mut header)?;
@@ -275,8 +301,7 @@ fn inject(root: &Path, name: &str, entry: V) -> Result<()> {
         pipe.read_exact(&mut payload)?;
         let msg: V = serde_json::from_slice(&payload)?;
         if msg["id"] == 77 {
-            ensure!(msg["data"] == true);
-            return Ok(());
+            return Ok(msg["data"].clone());
         }
     }
 }
@@ -286,6 +311,9 @@ fn visible(t: &V) -> impl Iterator<Item = &V> {
         .unwrap()
         .iter()
         .filter(|n| n["visible"] == true)
+}
+fn right(n: &V) -> f64 {
+    n["x"].as_f64().unwrap() + n["width"].as_f64().unwrap()
 }
 fn y(t: &V, id: &str) -> Result<f64> {
     node(t, id)
@@ -668,7 +696,16 @@ fn output_image_preview() -> Result<()> {
                 < t["width"].as_f64().unwrap() / 2.
         );
         w.shot("output-image")?;
-        w.preview_image("image:row-2")
+        w.preview_image("image:row-2")?;
+        w.call("key", &["ctrl-f"])?;
+        w.wait(|t| node(t, "find-status").is_some())?;
+        w.click("image:row-2")?;
+        w.wait(|t| node(t, "image-viewer").is_some())?;
+        w.call("key", &["Escape"])?;
+        w.wait(|t| node(t, "image-viewer").is_none() && node(t, "find-status").is_some())?;
+        w.call("key", &["Escape"])?;
+        w.wait(|t| node(t, "find-status").is_none())?;
+        Ok(())
     })
 }
 #[test]
@@ -746,9 +783,12 @@ fn paginated_steer_layout() -> Result<()> {
             let image = node(&t, ids("image:")[0]).unwrap();
             let prompt = node(&t, "column:user:p2").unwrap();
             ensure!(prompt["width"].as_f64().unwrap() <= 801.);
+            stable(right(image), right(prompt) - 16.)?;
+            let bubble = node(&t, "content:user:p2").expect("steer bubble");
+            stable(right(bubble), right(image))?;
             ensure!(
-                image["x"].as_f64().unwrap() - prompt["x"].as_f64().unwrap() <= 60.,
-                "attachment separated from its prompt"
+                bubble["width"].as_f64().unwrap()
+                    <= (prompt["width"].as_f64().unwrap() - 32.) * 0.8 + 1.
             );
             ensure!(find_text(&t, "<image").is_none() && find_text(&t, "附件不可用").is_none());
             pause(350);
@@ -775,6 +815,60 @@ fn inline_title() -> Result<()> {
         w.call("key", &["Enter"])?;
         w.wait(|t| node(t, "header").is_some_and(|n| n["text"] == "新标题"))?;
         Ok(())
+    })
+}
+#[test]
+#[ignore = "hidden GPUI"]
+fn bubbles_narrow() -> Result<()> {
+    run(|w, root| {
+        open(w, "review", 6)?;
+        w.call("restore-size", &["1050", "690"])?;
+        w.wait(|t| t["width"] == 700.)?;
+        let prompt = "请检查多行提问的显示效果。\n    验证长消息能否连续换行，同时保证每一行从气泡左边开始，不会遮挡后面的回答。";
+        inject(root, "review", row(7, "user", prompt))?;
+        inject(root, "review", row(8, "assistant", "我会检查换行与对齐。"))?;
+        let t =
+            w.wait(|t| node(t, "content:assistant:row-8").is_some_and(|v| v["clipped"] != true))?;
+        let bubble = node(&t, "content:user:row-7").unwrap();
+        let answer = node(&t, "content:assistant:row-8").unwrap();
+        let width = answer["width"].as_f64().unwrap();
+        stable(right(answer), right(bubble))?;
+        ensure!(right(bubble) <= right(node(&t, "timeline").unwrap()) - 39.);
+        ensure!(bubble["width"].as_f64().unwrap() <= width * 0.8 + 1.);
+        ensure!(bubble["height"].as_f64().unwrap() > 60.);
+        w.call("hover", &["content:user:row-7"])?;
+        let after = w.call("tree", &[])?;
+        let spacing =
+            |tree: &V| -> Result<f64> { Ok(y(tree, "assistant:row-8")? - y(tree, "user:row-7")?) };
+        stable(spacing(&t)?, spacing(&after)?)?;
+        stable(
+            bubble["height"].as_f64().unwrap(),
+            node(&after, "content:user:row-7").unwrap()["height"]
+                .as_f64()
+                .unwrap(),
+        )?;
+        w.wait(|t| node(t, "copy-a:row-8").is_some_and(|v| v["clipped"] != true))?;
+        let start = std::time::Instant::now();
+        let mut previous = f64::INFINITY;
+        loop {
+            // Reading is intentionally passive. Drive the next hidden-window frame.
+            w.call("tree", &[])?;
+            let state = w.call("reading", &[])?;
+            let gap = state["gap"].as_f64().unwrap().abs();
+            ensure!(state["follow"] == true && gap <= previous + 2., "{state}");
+            if gap <= 2. {
+                break;
+            }
+            ensure!(
+                start.elapsed() < std::time::Duration::from_secs(2),
+                "{state}"
+            );
+            previous = gap;
+        }
+        let settled = w.call("tree", &[])?;
+        ensure!(node(&settled, "copy-a:row-8").is_some_and(|v| v["clipped"] != true));
+        stable(0., w.call("reading", &[])?["gap"].as_f64().unwrap())?;
+        w.shot("bubbles-narrow")
     })
 }
 #[test]
@@ -1041,7 +1135,7 @@ fn reading_and_questions() -> Result<()> {
     run(|w, _| {
         w.click("session:local:local:codex:reading")?;
         w.wait(|t| find_text(t, "最后一页").is_some())?;
-        pause(400);
+        w.wait(|t| visible(t).filter(|n| n["text"] == "换行").count() == 2)?;
         w.shot("reading-review")?;
         w.call("scroll", &["timeline", "1200"])?;
         pause(300);
@@ -1069,7 +1163,7 @@ fn reading_and_questions() -> Result<()> {
                     .is_some_and(|n| n["text"] == "未提交的草稿" && n["focused"] == true)
         })?;
         w.call("key", &["Ctrl+A"])?;
-        submit(w, "patch-approval")?;
+        replace_and_submit(w, "未提交的草稿", "patch-approval")?;
         w.wait(|t| node(t, "approval-panel").is_some())?;
         pause(400);
         w.shot("file-approval")?;
@@ -1208,6 +1302,9 @@ fn reverse_wheel_keeps_reading_position() -> Result<()> {
     run(|w, _| {
         w.click("session:local:local:codex:paged")?;
         w.wait(|t| node(t, "assistant:row-300").is_some())?;
+        let tree = w.call("tree", &[])?;
+        let inset = y(&tree, "content:assistant:row-300")? - y(&tree, "column:assistant:row-300")?;
+        ensure!((inset - 6.).abs() <= 1., "same speaker inset: {inset}");
         for (delta, expected) in [(36, 36), (-8, 28), (16, 44), (-100, 0), (1, 1)] {
             w.call("scroll", &["timeline", &delta.to_string()])?;
             for delay in [0, 240] {
@@ -1232,14 +1329,14 @@ fn reverse_wheel_keeps_reading_position() -> Result<()> {
 #[test]
 #[ignore = "hidden GPUI"]
 fn first_wheel_after_folded_page() -> Result<()> {
-    folded_page_wheel(&[36], 36.)
+    folded_page_wheel(&[36])
 }
 #[test]
 #[ignore = "hidden GPUI"]
 fn reverse_wheel_during_pagination() -> Result<()> {
-    folded_page_wheel(&[800, -400], 400.)
+    folded_page_wheel(&[800, -400])
 }
-fn folded_page_wheel(deltas: &[i32], expected: f64) -> Result<()> {
+fn folded_page_wheel(deltas: &[i32]) -> Result<()> {
     run(|w, root| {
         let mut tail = vec![row(301, "user", "最后的问题")];
         for i in 302..2550 {
@@ -1266,14 +1363,19 @@ fn folded_page_wheel(deltas: &[i32], expected: f64) -> Result<()> {
         }
         let before = w.call("reading", &[])?;
         ensure!(before["first"] == "row-503", "before: {before}");
+        stable(0., before["gap"].as_f64().unwrap())?;
         std::fs::remove_file(gate)?;
         w.wait(|t| node(t, "user:row-301").is_some())?;
         pause(250);
         let state = w.call("reading", &[])?;
         ensure!(
-            (state["gap"].as_f64().unwrap() - expected).abs() <= 2.,
-            "first wheel lost: {state}"
+            state["gap"].as_f64().unwrap().abs() <= 2. && state["follow"] == true,
+            "replayed input after pagination: {state}"
         );
+        for (delta, gap) in [("36", 36.), ("-8", 28.), ("-28", 0.)] {
+            w.call("scroll", &["timeline", delta])?;
+            stable(gap, w.call("reading", &[])?["gap"].as_f64().unwrap())?;
+        }
         w.click("new-session")?;
         open(w, "paged", 2550)?;
         w.wait(|t| node(t, "user:row-301").is_some())?;

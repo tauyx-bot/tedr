@@ -7,9 +7,58 @@ use gpui_component::{
 use tedr_protocol::control::{Action, Reply, submit};
 
 type Hit = (i64, String, String);
+struct SearchAnchor {
+    row_id: chat_list::EntryId,
+    entry_id: SharedString,
+    fallback_ix: usize,
+    offset_in_row: Pixels,
+}
+
+impl SearchAnchor {
+    fn capture(rows: &[model::Row], scroll_top: ListOffset) -> Option<Self> {
+        let fallback_ix = scroll_top.item_ix.min(rows.len().checked_sub(1)?);
+        let row = &rows[fallback_ix];
+        Some(Self {
+            row_id: row.key,
+            entry_id: row.id.clone(),
+            fallback_ix,
+            offset_in_row: scroll_top.offset_in_item,
+        })
+    }
+
+    fn resolve_exact(&self, rows: &[model::Row]) -> Option<ListOffset> {
+        let item_ix = rows.iter().position(|row| row.key == self.row_id)?;
+        Some(ListOffset {
+            item_ix,
+            offset_in_item: self.offset_in_row,
+        })
+    }
+
+    fn resolve(&self, rows: &[model::Row]) -> Option<ListOffset> {
+        if let Some(offset) = self.resolve_exact(rows) {
+            return Some(offset);
+        }
+
+        // A row can disappear when a streaming block is reshaped. Stay in the
+        // same message entry, choosing the surviving row nearest the old
+        // location; the intra-row offset is no longer meaningful in that case.
+        let item_ix = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.id == self.entry_id)
+            .min_by_key(|(ix, _)| ix.abs_diff(self.fallback_ix))
+            .map(|(ix, _)| ix)
+            .unwrap_or_else(|| self.fallback_ix.min(rows.len().saturating_sub(1)));
+        (!rows.is_empty()).then_some(ListOffset {
+            item_ix,
+            offset_in_item: px(0.0),
+        })
+    }
+}
+
 struct Origin {
     browsing: bool,
-    anchor: Option<viewport::ViewportAnchor>,
+    anchor: Option<SearchAnchor>,
     groups: HashSet<String>,
     expanded: HashSet<String>,
     window: Option<Transcript>,
@@ -32,7 +81,7 @@ pub(super) struct Navigator {
     shown: Option<(usize, bool)>,
     request: Option<Task<()>>,
     search: Option<Task<()>>,
-    locate: Option<Task<()>>,
+    pub(super) locate: Option<Task<()>>,
     older: bool,
     newer: bool,
     error: Option<String>,
@@ -409,7 +458,7 @@ impl Desk {
                 if c.nav.query.is_none() {
                     c.nav.origin = Some(Origin {
                         browsing: c.live.is_some(),
-                        anchor: viewport::ViewportAnchor::capture(
+                        anchor: SearchAnchor::capture(
                             &c.data.rows,
                             c.data.feed.list.logical_scroll_top(),
                         )

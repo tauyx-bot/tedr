@@ -25,12 +25,30 @@ impl View {
         }
     }
     fn cancel(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+        self.task = None;
         self.disconnect();
     }
 }
+#[tokio::test]
+async fn dropping_machine_view_stops_reconnect_task() {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        std::future::pending::<()>().await;
+        drop(tx);
+    });
+    let view = View {
+        task: Some(tokio_util::task::AbortOnDropHandle::new(task)),
+        ..Default::default()
+    };
+    drop(view);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), rx)
+            .await
+            .unwrap()
+            .is_err()
+    );
+}
+
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 impl Fleet {
     pub(super) fn status(
@@ -100,7 +118,7 @@ impl Fleet {
             return Ok(());
         }
         let core = core.clone();
-        view.task = Some(tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let mut delay = 1;
             loop {
                 core.fleet.status(
@@ -162,7 +180,8 @@ impl Fleet {
                 sleep(Duration::from_secs(delay)).await;
                 delay = (delay * 2).min(30);
             }
-        }));
+        });
+        view.task = Some(tokio_util::task::AbortOnDropHandle::new(task));
         Ok(())
     }
     pub async fn manage(&self, core: &Arc<Core>, operation: Management) -> Result<Managed> {
@@ -307,13 +326,12 @@ fn aliases(
                 };
                 if let (Some(dir), Some(name)) =
                     (p.parent(), p.file_name().and_then(|s| s.to_str()))
-                    && let Some((a, b)) = name.split_once('*')
+                    && name.contains(['*', '?', '['])
+                    && let Ok(pattern) = glob::Pattern::new(name)
                 {
                     if let Ok(entries) = std::fs::read_dir(dir) {
                         for e in entries.flatten() {
-                            let n = e.file_name();
-                            let n = n.to_string_lossy();
-                            if n.starts_with(a) && n.ends_with(b) {
+                            if pattern.matches_path(Path::new(&e.file_name())) {
                                 aliases(root, &e.path(), names, seen);
                             }
                         }
@@ -421,9 +439,19 @@ async fn inspect() -> Result<Managed> {
 fn explicit_hosts_and_includes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    std::fs::write(root.join("config"), "Host * !skip one\nInclude *.inc").unwrap();
+    std::fs::write(
+        root.join("config"),
+        "Host * !skip one\nInclude *.inc node-??.conf *-dev-*.cfg",
+    )
+    .unwrap();
+    std::fs::write(root.join("node-01.conf"), "Host three").unwrap();
+    std::fs::write(root.join("node-123.conf"), "Host skip").unwrap();
+    std::fs::write(root.join("a-dev-b.cfg"), "Host four").unwrap();
     std::fs::write(root.join("x.inc"), "Host two one\nInclude config").unwrap();
     let mut n = BTreeSet::new();
     aliases(root, &root.join("config"), &mut n, &mut BTreeSet::new());
-    assert_eq!(n.into_iter().collect::<Vec<_>>(), ["one", "two"]);
+    assert_eq!(
+        n.into_iter().collect::<Vec<_>>(),
+        ["four", "one", "three", "two"]
+    );
 }

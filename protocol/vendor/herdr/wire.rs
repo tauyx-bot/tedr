@@ -125,8 +125,6 @@ impl<R: AsyncRead + Unpin> AsyncRead for Watched<'_, R> {
 /// A framed connection as the rest of the core sees it: queue frames, wake the writer.
 #[derive(Default)]
 pub struct Conn {
-    pub(crate) network: bool,
-    pub(crate) peer_id: std::sync::OnceLock<String>,
     outbox: std::sync::Mutex<Outbox>,
     pub wake: tokio::sync::Notify,
     /// It fell too far behind (`MAX_CONTROL`): the connection must end.
@@ -144,13 +142,6 @@ pub struct Conn {
 }
 
 impl Conn {
-    pub(crate) fn for_network() -> Self {
-        Self {
-            network: true,
-            ..Self::default()
-        }
-    }
-
     pub fn outbox(&self) -> std::sync::MutexGuard<'_, Outbox> {
         self.outbox.lock().unwrap_or_else(|p| p.into_inner())
     }

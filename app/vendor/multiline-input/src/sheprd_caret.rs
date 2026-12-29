@@ -172,19 +172,6 @@ impl Carets {
         merged
     }
 
-    /// The leftmost and rightmost edges `range` covers, as one box for the
-    /// input method's candidate window; the caret's own place when empty.
-    pub(crate) fn extent(&self, range: Range<usize>) -> Range<Pixels> {
-        let spans = self.spans(range.clone());
-        match (spans.first(), spans.last()) {
-            (Some(first), Some(last)) => first.start..last.end,
-            _ => {
-                let x = self.x(range.start);
-                x..x
-            }
-        }
-    }
-
     fn start(&self) -> usize {
         self.clusters
             .first()

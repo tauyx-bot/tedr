@@ -20,7 +20,124 @@ pub struct Reading {
     selected: Selection,
     geometry: Geometry,
 }
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use core::prelude::v1::test;
+    #[test]
+    fn empty_copy_and_unknown_keys_propagate() {
+        let list = ListState::new(0, ListAlignment::Top, px(400.));
+        let glide = crate::glide::Glide::new(&list);
+        let mut reader = Reading::default();
+        for key in ["ctrl-a", "ctrl-c", "escape", "ctrl-f"] {
+            assert!(!reader.reader_key(
+                &Keystroke::parse(key).unwrap(),
+                &list,
+                &glide,
+                |_| panic!("unexpected copy")
+            ));
+        }
+        assert!(reader.reader_key(
+            &Keystroke::parse("home").unwrap(),
+            &list,
+            &glide,
+            |_| unreachable!()
+        ));
+        assert!(glide.stopped());
+    }
+    #[test]
+    fn selection_shortcuts_follow_document_lifetime() {
+        let list = ListState::new(2, ListAlignment::Top, px(400.));
+        let glide = crate::glide::Glide::new(&list);
+        let mut reader = Reading::default();
+        reader.sync(
+            0,
+            [
+                (EntryId(5), 1, "one", None, false),
+                (EntryId(2), 1, "two", None, false),
+            ]
+            .into_iter(),
+        );
+        let key = |reader: &mut Reading, key: &'static str| {
+            reader.reader_key(&Keystroke::parse(key).unwrap(), &list, &glide, |_| {
+                panic!("unexpected copy")
+            })
+        };
+        assert!(key(&mut reader, "ctrl-a"));
+        assert!(!reader.release());
+        let mut copied = None;
+        assert!(reader.reader_key(
+            &Keystroke::parse("ctrl-c").unwrap(),
+            &list,
+            &glide,
+            |text| copied = Some(text)
+        ));
+        assert_eq!(copied.as_deref(), Some("one\n\ntwo"));
+        assert!(key(&mut reader, "escape"));
+        assert!(!key(&mut reader, "escape"));
+        assert!(!key(&mut reader, "ctrl-c"));
+        reader.sync(0, std::iter::empty());
+        assert!(!key(&mut reader, "ctrl-a"));
+    }
+}
 impl Reading {
+    // chat/reader.rs: only consume commands handled by the focused reader.
+    pub fn reader_key(
+        &mut self,
+        key: &Keystroke,
+        list: &ListState,
+        glide: &crate::glide::Glide,
+        copy: impl FnOnce(String),
+    ) -> bool {
+        let edit = (key.modifiers.platform != key.modifiers.control)
+            && !key.modifiers.alt
+            && !key.modifiers.function;
+        match key.key.as_str() {
+            "c" if edit => {
+                let Some(text) = self.text().filter(|text| !text.is_empty()) else {
+                    return false;
+                };
+                copy(text);
+            }
+            "a" if edit => return self.selected.select_all(&self.document),
+            "escape" if !key.modifiers.modified() && self.active() => self.clear(),
+            "up" | "down" | "pageup" | "pagedown" | "space"
+                if !key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform =>
+            {
+                let direction = if key.key == "up"
+                    || key.key == "pageup"
+                    || (key.key == "space" && key.modifiers.shift)
+                {
+                    -1.
+                } else {
+                    1.
+                };
+                let amount = if key.key == "up" || key.key == "down" {
+                    36.
+                } else {
+                    f32::from(list.viewport_bounds().size.height) * 0.85
+                };
+                list.scroll_by(px(direction * amount));
+                glide.user_scrolled();
+            }
+            "home" if !key.modifiers.alt => {
+                list.scroll_to(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                });
+                glide.user_scrolled();
+            }
+            "end" if !key.modifiers.alt => {
+                list.scroll_to(ListOffset {
+                    item_ix: list.item_count(),
+                    offset_in_item: px(0.),
+                });
+                glide.user_scrolled();
+            }
+            _ => return false,
+        }
+        true
+    }
     pub fn sync<'a>(
         &mut self,
         first: usize,
@@ -38,7 +155,7 @@ impl Reading {
     }
     pub fn clear(&mut self) {
         self.text_drag = Default::default();
-        self.geometry.clear();
+        self.geometry.begin_frame();
         self.selected.clear();
     }
     pub fn active(&self) -> bool {
@@ -46,30 +163,33 @@ impl Reading {
     }
     pub fn press(&mut self, e: &MouseDownEvent) -> bool {
         self.text_drag = Default::default();
-        let Some(c) = self
-            .geometry
-            .start(e.position, e.click_count, e.modifiers.shift)
-        else {
+        let Some(c) = self.geometry.start(e.position) else {
             self.selected.clear();
             return false;
         };
         self.selected
             .press(&self.document, c, e.click_count, e.modifiers.shift)
     }
-    pub fn drag(&mut self, p: Point<Pixels>) -> bool {
-        if self.selected.is_selecting() {
-            self.text_drag.point = Some(p);
+    pub fn move_text(&mut self, event: &MouseMoveEvent) -> bool {
+        if !self.selected.is_selecting() {
+            return false;
         }
-        self.selected.is_selecting()
-            && self
-                .geometry
-                .hit(p)
-                .is_some_and(|c| self.selected.drag(&self.document, c))
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.release();
+            return true;
+        }
+        self.text_drag.point = Some(event.position);
+        if let Some(caret) = self.geometry.hit(event.position) {
+            self.selected.drag(&self.document, caret);
+        }
+        // The pointer may have reached the edge without crossing a caret.
+        true
     }
-    pub fn release(&mut self) {
+    pub fn release(&mut self) -> bool {
+        let selecting = self.selected.is_selecting();
         self.text_drag = Default::default();
-        self.geometry.release();
         self.selected.release();
+        selecting
     }
     pub fn tick_text_drag(&mut self, list: &ListState) -> bool {
         if !self.selected.is_selecting() {
@@ -106,9 +226,6 @@ impl Reading {
         let after = list.logical_scroll_top();
         selected || after.item_ix != before.item_ix || after.offset_in_item != before.offset_in_item
     }
-    pub fn select_all(&mut self) {
-        self.selected.select_all(&self.document);
-    }
     pub fn text(&self) -> Option<String> {
         self.selected.text(&self.document)
     }
@@ -131,6 +248,11 @@ impl Selectable<'_> {
     pub fn highlight(mut self, query: Option<SharedString>) -> Self {
         self.query = query;
         self
+    }
+    pub(super) fn code(&self, cell: Cell) -> Option<&super::CodeText> {
+        let doc = &self.reading.document;
+        doc.segment(doc.key(self.id, selection::Region::Body(0), cell)?)?
+            .code()
     }
     pub(super) fn fragment(&self, cell: Cell) -> Option<Fragment> {
         let mut f = Fragment::new(

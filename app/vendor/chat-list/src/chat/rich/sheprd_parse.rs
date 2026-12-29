@@ -260,12 +260,7 @@ impl<'a> Builder<'a> {
                     &mut self.maths,
                     self.visuals,
                 ) {
-                    Some((id, source)) => self.content.push(Inline::Math {
-                        id,
-                        source,
-                        mode: MathMode::Inline,
-                        scale,
-                    }),
+                    Some((id, source)) => self.content.push(Inline::Math { id, source, scale }),
                     None => self.text(&format!("${source}$")),
                 }
             }
@@ -496,12 +491,7 @@ impl<'a> Builder<'a> {
             return;
         };
         if self.table.is_some() {
-            self.content.push(Inline::Math {
-                id,
-                source,
-                mode: MathMode::Display,
-                scale,
-            });
+            self.content.push(Inline::Math { id, source, scale });
         } else {
             self.flush();
             self.blocks.push(Block::Math { id, source });

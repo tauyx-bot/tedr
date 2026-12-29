@@ -18,7 +18,7 @@ use crate::{
     FontConfig, Theme, actions,
     caret::Carets,
     input::ViewInputHandler,
-    text_editing::{Editing, Newlines, normalize},
+    text_editing::{Editing, normalize},
     words,
 };
 
@@ -28,8 +28,6 @@ mod handler;
 mod history;
 #[path = "multiline_input/sheprd_keys.rs"]
 mod keys;
-
-pub(crate) use history::MAX_HISTORY_BYTES;
 
 pub struct MultilineInput {
     pub focus: FocusHandle,
@@ -54,18 +52,12 @@ pub struct MultilineInput {
     /// Edits and caret moves reveal the caret; wheel scrolling must not.
     reveal_caret: bool,
     selecting: bool,
-    /// Text drawn dimmed after the caret, which the owner offers to complete
-    /// what is typed; shown only while the caret ends the text.
-    completion: Option<String>,
     /// The preferred x of a run of vertical moves, so Up and Down keep their
     /// screen column across rows of different widths.
     goal_x: Option<f32>,
     /// What Ctrl-K last cut, which Ctrl-Y puts back, kept apart from the
     /// clipboard as in a native macOS field.
     killed: String,
-    /// The field fills the height its owner gives it instead of growing
-    /// with its rows, as the chat's long-form editor does.
-    fill: bool,
 }
 
 /// Rows of text the field shows at once; past this it scrolls.
@@ -337,26 +329,9 @@ impl MultilineInput {
             scroll: px(0.),
             reveal_caret: true,
             selecting: false,
-            completion: None,
             goal_x: None,
             killed: String::new(),
-            fill: false,
         }
-    }
-
-    /// Whether the field fills its owner's height rather than growing with
-    /// its rows up to [`MAX_VISIBLE`].
-    pub(crate) fn set_fill(&mut self, fill: bool, cx: &mut Context<Self>) {
-        if self.fill != fill {
-            self.fill = fill;
-            self.reveal_caret = true;
-            cx.notify();
-        }
-    }
-
-    /// Height of one visual row in this field.
-    pub(crate) fn single_line_height(&self) -> f32 {
-        self.font.line_height()
     }
 
     /// Natural height of the field when not filling its container: its wrapped
@@ -372,11 +347,6 @@ impl MultilineInput {
         (self.font.line_height() * rows.clamp(1, MAX_VISIBLE) as f32).min(336.)
     }
 
-    /// The selected byte range, empty at the caret.
-    pub(crate) fn selection(&self) -> Range<usize> {
-        self.edit.selection()
-    }
-
     /// Replaces the whole text and selects `selected` in it, as an edit the
     /// person made: owners that rewrite the text around the selection, such
     /// as Markdown formatting, use it. Offsets snap to character boundaries.
@@ -384,7 +354,7 @@ impl MultilineInput {
         if self.is_composing() {
             return;
         }
-        let text = normalize(text, Newlines::Keep);
+        let text = normalize(text);
         let snap = |mut offset: usize| {
             offset = offset.min(text.len());
             while !text.is_char_boundary(offset) {
@@ -395,7 +365,7 @@ impl MultilineInput {
         let (anchor, cursor) = (snap(selected.start), snap(selected.end));
         let changed = self.edit.text != text;
         if changed {
-            self.checkpoint(None);
+            self.checkpoint();
         }
         self.edit = Editing {
             anchor,
@@ -411,36 +381,13 @@ impl MultilineInput {
         &self.edit.text
     }
 
-    pub(crate) fn line_height(&self) -> f32 {
-        self.font.line_height()
-    }
-
-    pub(crate) fn rendered_height(&self) -> Option<Pixels> {
-        self.bounds.map(|bounds| bounds.size.height)
-    }
-
-    /// `text` with `cursor` at its byte offset, for restoring a draft. The
-    /// text keeps its newlines; the cursor snaps to a grapheme boundary.
-    pub(crate) fn set_text_at(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {
-        self.replace_text_at(text, cursor, true, cx);
-    }
-
     /// Replaces the text with the cursor at the end without emitting `Changed`,
     /// for owners syncing field contents from model state.
     pub fn set_text_quiet(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.replace_text_at(text, text.len(), false, cx);
-    }
-
-    fn replace_text_at(&mut self, text: &str, cursor: usize, emit: bool, cx: &mut Context<Self>) {
-        let text = normalize(text, Newlines::Keep);
-        let mut cursor = cursor.min(text.len());
-        while !text.is_char_boundary(cursor) {
-            cursor -= 1;
-        }
-        let changed = emit && self.edit.text != text;
-        if changed {
-            self.checkpoint(None);
-        }
+        // A restored draft is a new baseline, not an edit of the previous draft.
+        self.reset_history(self.history.is_some());
+        let text = normalize(text);
+        let cursor = text.len();
         self.edit = Editing {
             anchor: cursor,
             cursor,
@@ -449,21 +396,13 @@ impl MultilineInput {
         };
         self.selecting = false;
         self.goal_x = None;
-        self.did_edit(changed, cx);
+        self.did_edit(false, cx);
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.clear_with_files(Vec::new(), cx);
-    }
-
-    pub(crate) fn clear_with_files(
-        &mut self,
-        files: Vec<std::path::PathBuf>,
-        cx: &mut Context<Self>,
-    ) {
         let changed = !self.edit.text.is_empty();
-        if changed || !files.is_empty() {
-            self.checkpoint((!files.is_empty()).then_some(files));
+        if changed {
+            self.checkpoint();
         }
         self.edit = Editing::default();
         self.scroll = px(0.);
@@ -495,24 +434,6 @@ impl MultilineInput {
         cx.notify();
     }
 
-    /// Offers `completion` after the typed text. Unchanged is a no-op, so the
-    /// owner may set it from its own render.
-    pub(crate) fn set_completion(&mut self, completion: Option<String>, cx: &mut Context<Self>) {
-        if self.completion != completion {
-            self.completion = completion;
-            cx.notify();
-        }
-    }
-
-    /// The completion to draw now: never while composing, or with the caret
-    /// anywhere but the end of the text.
-    fn shown_completion(&self) -> Option<&str> {
-        let selection = self.edit.selection();
-        (!self.is_composing() && selection.is_empty() && selection.end == self.edit.text.len())
-            .then_some(self.completion.as_deref())
-            .flatten()
-    }
-
     pub fn set_appearance(&mut self, font: FontConfig, theme: Theme, cx: &mut Context<Self>) {
         if self.font == font && self.theme == theme {
             return;
@@ -530,11 +451,6 @@ impl MultilineInput {
             cx.emit(Changed);
         }
         cx.notify();
-    }
-
-    /// The completion to draw after the text, dimmed.
-    fn completion(&self) -> Option<&str> {
-        self.shown_completion()
     }
 
     /// The byte offset nearest `position`, in unwrapped coordinates per
@@ -641,7 +557,6 @@ impl Render for MultilineInput {
         // The height follows the wrapped rows; until the first paint reports
         // the real width, assume a reasonable one.
         let height = px(self.natural_height(window));
-        let fills = self.fill;
         div()
             .id("multiline-input")
             .debug_selector(|| "chat-field".into())
@@ -652,7 +567,6 @@ impl Render for MultilineInput {
                 field.aria_placeholder(SharedString::from(self.placeholder.clone()))
             })
             .w_full()
-            .when(fills, |field| field.h_full())
             .text_color(rgb(self.theme.foreground))
             .font_family(".SystemUIFont")
             .text_size(px(font_size))
@@ -703,20 +617,13 @@ impl Render for MultilineInput {
                     },
                 )
                 .w_full()
-                .map(|canvas| {
-                    if fills {
-                        canvas.h_full()
-                    } else {
-                        canvas.h(height)
-                    }
-                }),
+                .h(height),
             )
     }
 }
 
 /// Paint the field's contents: the selection's background, the text, the
-/// marked range's wavy underline (carried by the text system), the ghost
-/// completion, and the caret. Registers the input method for the bounds.
+/// marked underline and caret. Registers the input method for the bounds.
 #[allow(clippy::too_many_arguments)]
 fn paint_field(
     input: &mut MultilineInput,
@@ -860,34 +767,6 @@ fn paint_field(
                     cx,
                 );
                 y += px(line_height_f * line.rows.len() as f32);
-            }
-            // The ghost completion, dimmed, past the end of the text.
-            if let Some(completion) = input.completion()
-                && let Some(spot) = caret_position(&shape, line_height, input.edit.text.len())
-            {
-                let row = &shape[spot.line].rows[spot.row];
-                let origin = row_left(bounds, row) + px(spot.x - row.start_x);
-                let top = bounds.top() + spot.y - scroll;
-                let run = TextRun {
-                    len: completion.len(),
-                    font: window.text_style().font(),
-                    color: rgb(input.theme.muted).into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let ghost =
-                    window
-                        .text_system()
-                        .shape_line(completion.into(), px(font_size), &[run], None);
-                let _ = ghost.paint(
-                    point(origin, top),
-                    line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
             }
         }
 

@@ -111,6 +111,8 @@ impl Core {
         edit(&mut row);
         let result = self.db.put("catalogs", agent, &json!(row)).await;
         if result.is_err() {
+            row = self.catalog(agent);
+            row.view.refreshing = false;
             row.view.failed = true;
             row.view.stale = true;
         }
@@ -213,4 +215,46 @@ fn refresh_and_preference_rules() {
     assert!(c.view.model.is_none() && c.view.thinking.is_none());
     c.restore(TTL + 50);
     assert!(c.view.stale);
+}
+
+#[tokio::test]
+async fn catalog_failure_keeps_last_confirmed_preference() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let core = Core::start(dir.path().into(), dir.path().into()).await?;
+    let models = ["a", "b"].map(|id| Model {
+        id: id.into(),
+        name: id.into(),
+        reasoning: vec!["low".into(), "high".into()],
+    });
+    core.change_catalog("codex", |c| c.refreshed(Some(models.to_vec()), 1))
+        .await?;
+    core.remember("codex", "a", Some("low"), true).await?;
+    core.db.query(|db| {
+        db.execute_batch("CREATE TEMP TRIGGER deny_catalog BEFORE INSERT ON kv WHEN new.bucket='catalogs' BEGIN SELECT RAISE(FAIL, 'test'); END;")?;
+        Ok(())
+    }).await?;
+    assert!(
+        core.remember("codex", "b", Some("high"), true)
+            .await
+            .is_err()
+    );
+    let failed = core.catalog("codex").view;
+    assert_eq!(failed.model.as_deref(), Some("a"));
+    assert_eq!(failed.thinking.as_deref(), Some("low"));
+    assert!(failed.failed && !failed.refreshing);
+    core.db
+        .query(|db| {
+            db.execute_batch("DROP TRIGGER deny_catalog")?;
+            Ok(())
+        })
+        .await?;
+    core.remember("codex", "b", Some("high"), true).await?;
+    for result in [None, Some(models.to_vec())] {
+        core.change_catalog("codex", |c| c.refreshed(result, 2))
+            .await?;
+        let view = core.catalog("codex").view;
+        assert_eq!(view.model.as_deref(), Some("b"));
+        assert_eq!(view.thinking.as_deref(), Some("high"));
+    }
+    Ok(())
 }

@@ -6,6 +6,10 @@
 const MAX_ROWS: usize = 512;
 const MAX_HEADER_BYTES: usize = 1_024;
 
+pub(crate) fn is_diff(language: &str) -> bool {
+    language.eq_ignore_ascii_case("diff") || language.eq_ignore_ascii_case("patch")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Context,
@@ -17,6 +21,7 @@ pub(crate) enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Row<'a> {
     pub(crate) kind: Kind,
+    pub(crate) number: Option<u32>,
     /// One source byte for a recognized content marker; zero for metadata or
     /// unrecognized text. It is a grammar offset, not permission to alter copy.
     pub(crate) prefix: usize,
@@ -24,11 +29,7 @@ pub(crate) struct Row<'a> {
     /// The file this row belongs to, the same for both sides of a change:
     /// its name after any rename, without the prefixes of a Git patch.
     pub(crate) file: Option<&'a str>,
-}
-
-/// Whether a code block in `language` shows a patch.
-pub(crate) fn is_diff(language: &str) -> bool {
-    language.eq_ignore_ascii_case("diff") || language.eq_ignore_ascii_case("patch")
+    pub(crate) quoted_git: bool,
 }
 
 #[derive(Default)]
@@ -38,6 +39,7 @@ enum Mode {
     Counted {
         old: u32,
         new: u32,
+        starts: (u32, u32),
     },
     Fragment,
     AddFile,
@@ -49,6 +51,7 @@ struct Parser<'a> {
     apply: bool,
     /// Under a `diff --git` header, whose sides carry `a/` and `b/`.
     git: bool,
+    quoted_git: bool,
     old: Option<&'a str>,
     new: Option<&'a str>,
 }
@@ -105,7 +108,7 @@ fn initial_path(source: &str) -> Option<&str> {
         return None;
     }
     let next = rest.split('\n').next()?;
-    let (old, new) = counts(next.strip_suffix('\r').unwrap_or(next))?;
+    let [(_, old), (_, new)] = counts(next.strip_suffix('\r').unwrap_or(next))?;
     (old > 0 || new > 0).then(|| path(first)).flatten()
 }
 
@@ -126,18 +129,22 @@ fn bare_row(line: &str) -> Row<'static> {
     };
     Row {
         kind,
+        number: None,
         prefix: 1,
         path: None,
         file: None,
+        quoted_git: false,
     }
 }
 
 fn unknown() -> Row<'static> {
     Row {
         kind: Kind::Context,
+        number: None,
         prefix: 0,
         path: None,
         file: None,
+        quoted_git: false,
     }
 }
 
@@ -145,9 +152,11 @@ impl<'a> Parser<'a> {
     fn meta(&self) -> Row<'a> {
         Row {
             kind: Kind::Meta,
+            number: None,
             prefix: 0,
             path: self.new.or(self.old),
             file: self.file(),
+            quoted_git: self.quoted_git,
         }
     }
 
@@ -212,8 +221,12 @@ impl<'a> Parser<'a> {
                 || (self.apply && self.new.is_some() && (line == "@@" || line.starts_with("@@ ")))
             {
                 Mode::Fragment
-            } else if let Some((old, new)) = counts(line) {
-                Mode::Counted { old, new }
+            } else if let Some([(before, old), (after, new)]) = counts(line) {
+                Mode::Counted {
+                    old,
+                    new,
+                    starts: (before, after),
+                }
             } else {
                 Mode::Outside
             };
@@ -221,7 +234,7 @@ impl<'a> Parser<'a> {
         }
         let first = line.as_bytes().first().copied();
         let kind = match (&mut self.mode, first) {
-            (Mode::Counted { old, new }, Some(b' ')) if *old > 0 && *new > 0 => {
+            (Mode::Counted { old, new, .. }, Some(b' ')) if *old > 0 && *new > 0 => {
                 *old -= 1;
                 *new -= 1;
                 Some(Kind::Context)
@@ -245,14 +258,32 @@ impl<'a> Parser<'a> {
             } else {
                 self.new.or(self.old)
             };
-            if matches!(self.mode, Mode::Counted { old: 0, new: 0 }) {
+            // review/diff/parse.rs::Open::line, projected to a single gutter.
+            let number = if let Mode::Counted {
+                starts: (old, new), ..
+            } = &mut self.mode
+            {
+                let number = if kind == Kind::Removed { *old } else { *new };
+                if kind != Kind::Added {
+                    *old = old.saturating_add(1);
+                }
+                if kind != Kind::Removed {
+                    *new = new.saturating_add(1);
+                }
+                Some(number)
+            } else {
+                None
+            };
+            if matches!(self.mode, Mode::Counted { old: 0, new: 0, .. }) {
                 self.mode = Mode::Outside;
             }
             return Row {
                 kind,
+                number,
                 prefix: 1,
                 path,
                 file: self.file(),
+                quoted_git: self.quoted_git,
             };
         }
         if line.starts_with("\\ ") {
@@ -262,10 +293,14 @@ impl<'a> Parser<'a> {
         if let Some(name) = line.strip_prefix("--- ") {
             self.old = path(name);
             self.new = None;
+            self.quoted_git = self.git && name.starts_with('"');
             return self.meta();
         }
         if let Some(name) = line.strip_prefix("+++ ") {
             self.new = path(name);
+            if self.new.is_some() {
+                self.quoted_git = self.git && name.starts_with('"');
+            }
             return self.meta();
         }
         unknown()
@@ -285,17 +320,17 @@ fn path(header: &str) -> Option<&str> {
     (!name.is_empty() && name != "/dev/null").then_some(name)
 }
 
-fn counts(header: &str) -> Option<(u32, u32)> {
+fn counts(header: &str) -> Option<[(u32, u32); 2]> {
     if header.len() > MAX_HEADER_BYTES {
         return None;
     }
     let mut parts = header.strip_prefix("@@ ")?.split(' ');
     let old = count(parts.next()?, '-')?;
     let new = count(parts.next()?, '+')?;
-    (parts.next()? == "@@").then_some((old, new))
+    (parts.next()? == "@@").then_some([old, new])
 }
 
-fn count(range: &str, sign: char) -> Option<u32> {
+fn count(range: &str, sign: char) -> Option<(u32, u32)> {
     let range = range.strip_prefix(sign)?;
     let (start, count) = range.split_once(',').unwrap_or((range, "1"));
     if !start.bytes().all(|byte| byte.is_ascii_digit())
@@ -303,8 +338,7 @@ fn count(range: &str, sign: char) -> Option<u32> {
     {
         return None;
     }
-    start.parse::<u32>().ok()?;
-    count.parse().ok()
+    Some((start.parse().ok()?, count.parse().ok()?))
 }
 
 #[cfg(test)]

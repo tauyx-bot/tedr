@@ -381,6 +381,26 @@ pub(super) fn event<'a>(
     }
 }
 
+fn handled(result: V) -> bool {
+    use pi_rpc::protocol::{Disposition, PromptDisposition};
+    serde_json::from_value::<Disposition<PromptDisposition>>(result)
+        .is_ok_and(|reply| reply.disposition == PromptDisposition::Handled)
+}
+
+#[test]
+fn only_confirmed_handled_input_finishes_without_streaming() {
+    assert!(handled(json!({"disposition":"handled","extra":true})));
+    for reply in [
+        json!({"disposition":"queued"}),
+        json!({"disposition":"started"}),
+        json!({"disposition":"unknown"}),
+        json!({}),
+        V::Null,
+    ] {
+        assert!(!handled(reply));
+    }
+}
+
 impl Agent {
     pub(crate) async fn pi_idle(pipe: &Pipe) -> Result<bool> {
         for attempt in 0..3 {
@@ -466,7 +486,7 @@ impl Agent {
             .pipe
             .call(method, json!({"message":message,"images":images}))
             .await?;
-        Ok(result["disposition"] == "handled")
+        Ok(handled(result))
     }
     pub(super) async fn interrupt_pi(&self) -> Result<()> {
         self.pipe.call("pi:abort", json!({})).await?;

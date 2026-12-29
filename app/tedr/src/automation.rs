@@ -164,9 +164,7 @@ fn execute(
     let size = w.viewport_size();
     let scale = w.scale_factor();
     match cmd {
-        #[cfg(windows)]
         "restore-size" => {
-            let h = crate::placement::handle(w).ok_or("missing window")?;
             let [width, height] = a else {
                 return Err("expected width and height");
             };
@@ -178,21 +176,10 @@ fn execute(
             ) {
                 return Err("unexpected resolution");
             }
-            use windows_sys::Win32::{
-                Foundation::RECT,
-                UI::WindowsAndMessaging::{GetClientRect, GetWindowRect},
-            };
-            let (mut outer, mut client) = (RECT::default(), RECT::default());
-            if unsafe { GetWindowRect(h, &mut outer) } == 0
-                || unsafe { GetClientRect(h, &mut client) } == 0
-            {
-                return Err("missing bounds");
-            }
-            let width = width + outer.right - outer.left - client.right;
-            let height = height + outer.bottom - outer.top - client.bottom;
-            if !crate::placement::schedule(h, [0, 0, width, height, 0]) {
-                return Err("could not schedule placement");
-            }
+            w.resize(gpui::size(
+                px(width as f32 / scale),
+                px(height as f32 / scale),
+            ));
             return Ok(json!({}));
         }
         "label-selection" => {
@@ -484,9 +471,11 @@ pub async fn run(handle: AnyWindowHandle, cx: &mut AsyncApp) {
                 continue;
             }
         };
-        let request = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+        let mut request = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+        let args = serde_json::from_value::<Vec<String>>(
+            request.get_mut("args").map(Value::take).unwrap_or_default(),
+        );
         let cmd = request["cmd"].as_str().unwrap_or_default();
-        let args = serde_json::from_value::<Vec<String>>(request["args"].clone());
         let mut started = std::time::Instant::now();
         let mut result = match args {
             Ok(args) => handle

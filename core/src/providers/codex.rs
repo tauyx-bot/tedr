@@ -376,7 +376,7 @@ pub(super) fn event(v: &V, native: &str, turn: &str) -> Event {
             Event::TextItem {
                 kind: "assistant",
                 item: text(&it["id"]).into(),
-                phase: serde_json::from_value(it["phase"].clone()).unwrap_or_default(),
+                phase: serde::Deserialize::deserialize(&it["phase"]).unwrap_or_default(),
                 body: if method == "item/completed" {
                     it["text"]
                         .as_str()

@@ -77,3 +77,20 @@ Orca `bab3c9a4` 的 `src/main/pi/rpc/rpc-turns.ts`、`rpc-idle-check.ts`、`rpc-
 |5.180|3.89 / 4.43|0.444|1.092|11.43 / 98.04|
 
 Windows 单次创建 2.229 ms，Job 0.041 ms，恢复阶段 0.006 ms，初始化另计 19.195 ms。回复计时从客户端发送至收到匹配文本，不含 GPUI 绘制或冷启动。不能据此推算真实模型耗时。跨机业务明文 TCP，仅建连时认证，不提供传输保密性。
+- `tedr_protocol::data_frame` 使用 Herdr `wire::decode_header` 读取 Tokio `LengthDelimitedCodec` 缓冲的完整帧，握手及桌面响应仅允许通道 0，Core 上传另允许通道 1。测试见 `protocol/src/reconnect.rs`。
+- 上传使用 Herdr `wire::encode` 直接生成队列帧。Core 通过 `bytes::Bytes` 传递已校验的 Tokio 完整帧，本地写入仅借用负载，远端直接转发，队列消费或关闭后释放。分块上限统一为 `tedr_protocol::UPLOAD_CHUNK`。回归：`upload_frames_preserve_binary_boundaries_and_abort`、`remote_upload_forwards_frame_and_aborts_on_disconnect`。
+- `transport/upload.rs` 使用已有 `tempfile` 的 `TempPath` 管理未提交附件，写入完整且刷新成功后才 `keep`。回归：`upload_task_cancellation_removes_uncommitted_file`。
+- `scopeguard` 1.2 的 `defer!` 绑定 `Link::call` 和 `Pipe::call` 的响应记录与请求生命周期。任务在排队或等待回复时被取消也释放对应记录，不重发请求。回归：`cancelled_call_releases_only_its_own_reply_slot`。
+- `process.rs` 的共享管道使用 `pi-rpc` 0.5.0 `codec::encode` 和 `JsonlReader` 处理 JSONL。发送上限 24 MiB（不含 LF），接收上限 16 MiB；编码器自带 512 层嵌套限制。各 Provider 仍负责原生消息结构。回归：`jsonl_requests_keep_wire_bytes_and_exclude_terminator_from_limit`。
+- Pi 模型目录及输入回执复用 `pi_rpc::protocol::{Models, Disposition, PromptDisposition}`。`Command` 不公开线格式，保留共用 Pipe；`SessionState` 要求当前部分响应缺失的队列字段，不用它拒绝有效历史。回归：`only_confirmed_handled_input_finishes_without_streaming`。
+- Cursor 实时与回放共用 ACP `SessionUpdate`，标准计划和 Markdown 直接借用输入。Schema 1.26.1 的 `VecSkipError` 会跳过缺字段的步骤，故仅对缺少 priority/status 的旧步骤补 SDK 枚举值；解析失败产生的空列表不视作显式清空。回归：`plan_updates_preserve_legacy_steps_and_reject_invalid_clears`。
+- Cursor 目录、会话确认与回放共用 ACP `SessionConfigOptionCategory`。精简选项可能缺少 `SessionConfigSelectOption` 要求的 `name`，保留原始选项，仅缺少字符串类别时取 ID；实时与回放只接收数组配置通知。回归：`partial_cursor_config_preserves_explicit_categories`。
+- [hashlink 0.11.1](https://github.com/djc/hashlink)（MIT 或 Apache-2.0）：`sessions.rs` 用 `LinkedHashSet` 保留最近 1024 个已提交 ID，查询不刷新顺序。回归：`submission_deduplication_expires_in_send_order`。
+- [tokio-util 0.7.20](https://docs.rs/tokio-util/0.7.20/tokio_util/task/struct.AbortOnDropHandle.html)（MIT，`rt`）：机器视图用 `AbortOnDropHandle` 绑定重连任务生命周期，清空句柄或释放视图时取消任务。远端上传退出仍需异步发送 abort，不共用该策略。回归：`dropping_machine_view_stops_reconnect_task`。
+- 历史前插沿用 `futures::abortable`，由 `scopeguard` 在订阅释放或首页重载时取消。下次轮询优先识别取消，即使旧结果已就绪。回归：`discarded_page_cannot_win_a_ready_result_race`。
+- 本地和远端连接信息统一用 `tempfile::NamedTempFile::persist` 在目标目录原子替换，写入失败时由库清理未发布文件。回归：`endpoint_replacement_keeps_last_valid_file_on_failure`。
+- [memchr 2.8.4](https://docs.rs/memchr/2.8.4/)（MIT 或 Unlicense）：Codex 超大压缩记录用 `memmem::find` 定位 payload，`memchr` 搜索缓冲区换行；保留 Orca 的物理字节计数及未完成尾行语义。回归：`oversized_checkpoint_waits_for_newline_across_buffers`。
+- `history/orca_lineage.rs` 使用 Serde 校验超大压缩记录头部及顶层 `payload` 对象边界，允许元数据换序与 JSON 空白，拒绝重复字段、未知字段和非压缩消息。回归：`checkpoint_header_uses_json_fields_without_discarding_visible_records`、`checkpoint_payload_boundary_obeys_json_syntax`。
+- [image 0.25.10](https://docs.rs/image/0.25.10/)（MIT 或 Apache-2.0）：发送附件用 `guess_format` 和 `to_mime_type` 识别文件头，Core 单独构建不启用默认解码器。保留四种格式白名单、声明类型校验与传输预算。回归：`attachment_headers_reject_partial_and_unsupported_formats`。
+- 历史内嵌图片使用 `base64` 0.22.1 的 `DecoderReader` 和标准库 `io::sink` 流式校验，不保留整张解码副本。回归：`streamed_image_validation_matches_standard_base64`。
+- 本地附件读取使用 Tokio `AsyncReadExt::take`，允许额外读取一个字节判定超限。发送前用 `base64::encoded_len` 计算含填充的编码长度，连同 URI 前缀一起计入预算。回归：`growing_attachment_stops_at_first_excess_byte`、`attachment_budget_includes_prefix_and_padding`。

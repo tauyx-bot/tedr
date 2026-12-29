@@ -8,8 +8,8 @@ fn preview(raw: &str) -> Option<String> {
     if raw.is_empty() || raw.len() > MAX_REFERENCE {
         return None;
     }
-    let (mime, data) = if let Some(uri) = raw.strip_prefix("data:") {
-        uri.split_once(";base64,")?
+    let (mime, data) = if raw.starts_with("data:") {
+        tedr_protocol::inline_image::parts(raw)?
     } else {
         ("image/png", raw)
     };

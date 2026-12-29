@@ -32,6 +32,22 @@ fn unified_headers_are_neutral_and_counts_end_each_hunk() {
     assert_eq!(classified[5].path, Some("b/first.rs"));
     assert_eq!(classified[9].path, Some("b/next.py"));
     assert_eq!(classified[10].prefix, 0);
+    assert_eq!(
+        classified.iter().map(|r| r.number).collect::<Vec<_>>(),
+        [
+            None,
+            None,
+            None,
+            Some(2),
+            Some(3),
+            Some(3),
+            None,
+            None,
+            None,
+            Some(1),
+            None
+        ]
+    );
 }
 
 #[test]
@@ -170,6 +186,45 @@ fn git_file_boundary_resets_partial_counts_and_path_hints() {
     assert_eq!(classified[4].path, None);
     assert_eq!(classified[5], unknown());
     assert_eq!(classified[9].path, Some("b/next.py"));
+    assert_eq!(
+        classified.iter().map(|r| r.number).collect::<Vec<_>>(),
+        [
+            None,
+            None,
+            None,
+            Some(1),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(1)
+        ]
+    );
+}
+
+#[test]
+fn gutter_numbers_belong_only_to_validated_hunks() {
+    let source = "@@ -12,2 +34,2 @@ -90 +91\r\n same\r\n-old\n\\ No newline at end of file\n+new\ntrailing\n@@ broken -3 +4 @@\n+outside\n@@ Provided text @@\n+fragment";
+    let numbers = rows(source, MAX_ROWS)
+        .into_iter()
+        .map(|r| r.number)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        numbers,
+        [
+            None,
+            Some(34),
+            Some(13),
+            None,
+            Some(35),
+            None,
+            None,
+            None,
+            None,
+            None
+        ]
+    );
 }
 
 #[test]

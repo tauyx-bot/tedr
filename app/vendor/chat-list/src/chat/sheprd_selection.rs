@@ -16,20 +16,6 @@ pub(crate) enum Region {
     /// One prepared body part, by index. An entry drawn without prepared
     /// parts, such as a notice or a folded summary, has its text in `Body(0)`.
     Body(usize),
-    /// The original record behind a notice, shown when it is expanded.
-    Details,
-    /// The header above historical Q&A or a tool call.
-    Label,
-    /// The earlier text above a change too large to compare.
-    ToolBefore(usize),
-    /// An expanded tool call's locations, one row each.
-    ToolLocations,
-    /// One content item's source in an expanded tool call.
-    ToolPreview(usize),
-    /// The label above one content item's source.
-    ToolPreviewLabel(usize),
-    /// An expanded tool call's full title.
-    ToolTitle,
 }
 
 /// Where a segment sits in its region: the block, the row within it, and
@@ -45,13 +31,6 @@ impl Cell {
     pub(crate) fn block(block: usize) -> Self {
         Self {
             block,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn row(row: usize) -> Self {
-        Self {
-            row,
             ..Self::default()
         }
     }

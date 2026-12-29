@@ -7,7 +7,13 @@ use std::ops::Range;
 
 pub(super) type Marks = Vec<(Range<usize>, u32)>;
 
-// The selection renderer uses UTF-8 byte offsets on tab-expanded lines.
+// Sheprd chat/view/rich/code.rs: map grammar bytes through the selected line.
+pub(super) fn shown(code: &CodeText, range: &Range<usize>) -> Option<Range<usize>> {
+    let start = code.shown(range.start)?;
+    let end = code.shown(range.end.min(code.end))?;
+    (start < end).then_some(start..end)
+}
+
 pub(super) fn lines(source: &str, language: &str) -> Vec<Marks> {
     let hint = language
         .split_whitespace()
@@ -27,7 +33,7 @@ pub(super) fn lines(source: &str, language: &str) -> Vec<Marks> {
     let mut ranges = Vec::new();
     for line in source.lines().take(MAX_CODE_LINES) {
         let start = text.len();
-        text.push_str(&CodeText::expand(line).text);
+        text.push_str(line);
         ranges.push(start..text.len());
         text.push('\n');
     }
@@ -80,13 +86,29 @@ fn configured_grammars_produce_colors() {
 }
 #[test]
 fn grammar_spans_are_utf8_aligned() {
-    let source = "let 中文 = 42; /* first\nsecond */";
+    let source = "\tlet 中文 = 42; /* first\r\n\tsecond */";
     let colors = lines(source, "rs");
+    assert!(
+        colors[0]
+            .iter()
+            .any(|(r, _)| source.get(r.clone()) == Some("let"))
+    );
     assert!(colors.iter().all(|row| !row.is_empty()));
     for (line, row) in source.lines().zip(colors) {
+        let code = CodeText::expand(line);
         for (r, _) in row {
-            assert!(line.get(r).is_some());
+            let drawn = shown(&code, &r).unwrap();
+            assert_eq!(code.text[drawn].trim(), line[r].trim());
         }
     }
     assert!(lines(source, "not-a-language").iter().all(Vec::is_empty));
+}
+
+#[test]
+fn shown_clips_at_the_drawn_end_and_rejects_partial_characters() {
+    let code = CodeText::expand(&format!("中\t{}", "x".repeat(4100)));
+    assert_eq!(shown(&code, &(1..3)), None);
+    assert_eq!(shown(&code, &(0..2)), None);
+    assert_eq!(shown(&code, &(4..4104)), Some(5..code.text.len()));
+    assert_eq!(shown(&code, &(code.end..4104)), None);
 }

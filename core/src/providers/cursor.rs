@@ -1,6 +1,7 @@
 use super::events::Event;
 use super::*;
 use crate::error::AgentError;
+use acp::SessionConfigOptionCategory as Category;
 use agent_client_protocol::{JsonRpcMessage, schema::ProtocolVersion, v1::schema as acp};
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
@@ -299,33 +300,34 @@ pub(super) fn event(v: &V, native: &str, request: &str, previous: Option<&Entry>
     update(p, previous)
 }
 
+pub(super) fn config_update(u: &V) -> Option<&V> {
+    (u["sessionUpdate"] == "config_option_update" && u["configOptions"].is_array())
+        .then(|| &u["configOptions"])
+}
+
 pub(super) fn update(p: &V, previous: Option<&Entry>) -> Event {
     use acp::SessionUpdate::*;
     let u = &p["update"];
+    if let Some(options) = config_update(u) {
+        return Event::Config(options.clone());
+    }
     match text(&u["sessionUpdate"]) {
         "user_message_chunk" => {
             return prompt_id(p).map_or(Event::Boundary, |id| Event::Receipt(id.into()));
         }
-        "config_option_update" => return Event::Config(u["configOptions"].clone()),
         "tool_call" | "tool_call_update" => return tool(u, previous),
         _ => {}
     }
-    let normalized;
-    let u = if matches!(text(&u["sessionUpdate"]), "plan" | "plan_update") {
-        normalized = normalize_plan(u.clone());
-        &normalized
-    } else {
-        u
-    };
-    match acp::SessionUpdate::deserialize(u) {
+    let normalized = cursor_update(u);
+    match acp::SessionUpdate::deserialize(normalized.as_ref()) {
         Ok(UsageUpdate(usage)) => Event::Usage(tedr_protocol::Usage {
             used: usage.used as f64,
             limit: usage.size as f64,
         }),
-        Ok(Plan(p)) => plan(None, p.entries, String::new()),
+        Ok(Plan(p)) => checklist(None, p.entries, u),
         Ok(PlanRemoved(p)) => plan(Some(p.plan_id), Vec::new(), String::new()),
         Ok(PlanUpdate(p)) => match p.plan {
-            acp::PlanUpdateContent::Items(p) => plan(Some(p.plan_id), p.entries, String::new()),
+            acp::PlanUpdateContent::Items(p) => checklist(Some(p.plan_id), p.entries, &u["plan"]),
             acp::PlanUpdateContent::Markdown(p) => plan(Some(p.plan_id), Vec::new(), p.content),
             _ => Event::Ignore,
         },
@@ -629,19 +631,41 @@ pub(super) fn replay_chunk(p: &V) -> Event {
 }
 
 // Cursor omits priority and sometimes status on historical step lists.
-fn normalize_plan(mut raw: V) -> V {
-    let data = if raw["sessionUpdate"] == "plan_update" {
-        &mut raw["plan"]
-    } else {
-        &mut raw
+fn cursor_update(raw: &V) -> std::borrow::Cow<'_, V> {
+    use std::borrow::Cow;
+    let mut update = Cow::Borrowed(raw);
+    let path = match text(&raw["sessionUpdate"]) {
+        "plan_update" => "/plan/entries",
+        "plan" => "/entries",
+        _ => return update,
     };
-    if let Some(entries) = data.get_mut("entries").and_then(V::as_array_mut) {
-        for step in entries.iter_mut().filter_map(V::as_object_mut) {
-            step.entry("priority").or_insert_with(|| json!("medium"));
-            step.entry("status").or_insert_with(|| json!("pending"));
+    if let Some(steps) = raw.pointer(path).and_then(V::as_array)
+        && steps
+            .iter()
+            .filter_map(V::as_object)
+            .any(|s| !s.contains_key("priority") || !s.contains_key("status"))
+        && let Some(entries) = update.to_mut().pointer_mut(path).and_then(V::as_array_mut)
+    {
+        for fields in entries.iter_mut().filter_map(V::as_object_mut) {
+            fields
+                .entry("priority")
+                .or_insert_with(|| json!(acp::PlanEntryPriority::Medium));
+            fields
+                .entry("status")
+                .or_insert_with(|| json!(acp::PlanEntryStatus::Pending));
         }
     }
-    raw
+    update
+}
+
+fn checklist(id: Option<acp::PlanId>, entries: Vec<acp::PlanEntry>, raw: &V) -> Event {
+    // ACP skips malformed entries. Only an explicit empty list clears a checklist.
+    if entries.iter().all(|e| e.content.trim().is_empty())
+        && !raw["entries"].as_array().is_some_and(Vec::is_empty)
+    {
+        return Event::Ignore;
+    }
+    plan(id, entries, String::new())
 }
 
 fn plan(id: Option<acp::PlanId>, entries: Vec<acp::PlanEntry>, body: String) -> Event {
@@ -677,6 +701,41 @@ fn plan(id: Option<acp::PlanId>, entries: Vec<acp::PlanEntry>, body: String) -> 
         row.status = Some("removed".into());
     }
     Event::Tool(vec![row])
+}
+
+#[test]
+fn plan_updates_preserve_legacy_steps_and_reject_invalid_clears() {
+    use tedr_protocol::timeline::{ContentBlock::PlanStep, StepState};
+    let p = json!({"update":{"sessionUpdate":"plan","entries":[
+        {"content":"done","priority":"high","status":"completed"},
+        {"content":"next"}
+    ]}});
+    for event in [update(&p, None), replay_chunk(&p)] {
+        let Event::Tool(rows) = event else {
+            panic!("expected steps")
+        };
+        assert!(matches!(
+            rows[0].blocks.as_slice(),
+            [
+                PlanStep {
+                    state: StepState::Completed,
+                    ..
+                },
+                PlanStep {
+                    state: StepState::Pending,
+                    ..
+                }
+            ]
+        ));
+    }
+    for entries in [
+        json!([{"content":42}]),
+        json!("invalid"),
+        json!([{"content":" "}]),
+    ] {
+        let p = json!({"update":{"sessionUpdate":"plan","entries":entries}});
+        assert!(matches!(replay_chunk(&p), Event::Ignore));
+    }
 }
 
 #[test]
@@ -925,7 +984,9 @@ impl Agent {
             && let Some(options) = replay.config()
         {
             let current = self.settings.model.as_deref();
-            if current.is_none() || option(options, "model").and_then(value) == current {
+            if current.is_none()
+                || options_of(options, Category::Model).next().and_then(value) == current
+            {
                 self.config(options);
             }
         }
@@ -953,8 +1014,8 @@ impl Agent {
         if !options.is_array() {
             return (None, None);
         }
-        let model = option(options, "model");
-        let thinking = option(options, "thought_level");
+        let model = options_of(options, Category::Model).next();
+        let thinking = options_of(options, Category::ThoughtLevel).next();
         let id = |o: &V| {
             o["id"]
                 .as_str()
@@ -1034,10 +1095,40 @@ impl Agent {
     }
 }
 
-fn option<'a>(options: &'a V, category: &str) -> Option<&'a V> {
-    items(options)
-        .iter()
-        .find(|o| o["category"].as_str().unwrap_or(text(&o["id"])) == category)
+pub(super) fn options_of(options: &V, expected: Category) -> impl Iterator<Item = &V> {
+    items(options).iter().filter(move |o| {
+        let key = if o["category"].is_string() {
+            &o["category"]
+        } else {
+            &o["id"]
+        };
+        Category::deserialize(key).is_ok_and(|c| c == expected)
+    })
+}
+
+#[test]
+fn partial_cursor_config_preserves_explicit_categories() {
+    let p = json!({"update":{"sessionUpdate":"config_option_update","configOptions":[
+        {"id":"model","category":"extension","currentValue":"ignore"},
+        {"id":"model","currentValue":"a"},
+        {"id":"effort","category":"thought_level","options":[{"value":"low"}]}
+    ]}});
+    let Event::Config(options) = update(&p, None) else {
+        panic!("missing config")
+    };
+    assert_eq!(config_update(&p["update"]), Some(&options));
+    assert_eq!(
+        options_of(&options, Category::Model).next().and_then(value),
+        Some("a")
+    );
+    assert_eq!(
+        options_of(&options, Category::ThoughtLevel)
+            .flat_map(models::levels)
+            .collect::<Vec<_>>(),
+        ["low"]
+    );
+    let invalid = json!({"update":{"sessionUpdate":"config_option_update","configOptions":null}});
+    assert!(matches!(update(&invalid, None), Event::Ignore));
 }
 
 fn value(option: &V) -> Option<&str> {

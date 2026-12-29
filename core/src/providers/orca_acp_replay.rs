@@ -72,9 +72,7 @@ impl Replay {
         self.frames
             .iter()
             .rev()
-            .map(|p| &p["update"])
-            .find(|u| u["sessionUpdate"] == "config_option_update" && u["configOptions"].is_array())
-            .map(|u| &u["configOptions"])
+            .find_map(|p| cursor::config_update(&p["update"]))
     }
 
     pub fn project(self) -> Result<Vec<Entry>, tedr_protocol::timeline::HistoryIssue> {

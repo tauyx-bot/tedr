@@ -157,7 +157,7 @@ fn decode(v: &Value) -> Reply {
         Some(true) => {}
         None => return Reply::Unconfirmed,
     }
-    match serde_json::from_value(v.clone()) {
+    match Response::deserialize(v) {
         Ok(Response::Outline { hits, more }) => Reply::Outline(hits, more),
         Ok(Response::Located {
             entries,
@@ -201,9 +201,9 @@ async fn upload(machine: &str, path: &std::path::Path, epoch: u64) -> io::Result
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let result = async {
-        let mut chunk = vec![0u8; 32769];
+        let mut chunk = vec![0u8; UPLOAD_CHUNK];
         loop {
-            let len = file.read(&mut chunk[1..]).await?;
+            let len = file.read(&mut chunk).await?;
             if EPOCH.load(Ordering::Acquire) != epoch {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
@@ -211,7 +211,10 @@ async fn upload(machine: &str, path: &std::path::Path, epoch: u64) -> io::Result
                 break;
             }
             let (tx, rx) = oneshot::channel();
-            if !send(Command::Binary(Bytes::copy_from_slice(&chunk[..=len]), tx)) {
+            if !send(Command::UploadFrame(
+                wire::encode(1, wire::DATA, &chunk[..len]),
+                tx,
+            )) {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
             tokio::time::timeout(Duration::from_secs(5), rx)

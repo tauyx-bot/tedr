@@ -110,8 +110,7 @@ async fn run() -> Result<()> {
         pid: std::process::id(),
         path: path.clone(),
     };
-    fs::write(dir.join("endpoint.tmp"), serde_json::to_vec(&info)?)?;
-    fs::rename(dir.join("endpoint.tmp"), dir.join("endpoint.json"))?;
+    tedr_core::machines::publish_endpoint(&dir.join("endpoint.json"), &info)?;
     loop {
         #[cfg(windows)]
         let socket = {

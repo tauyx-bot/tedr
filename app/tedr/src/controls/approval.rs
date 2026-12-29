@@ -36,13 +36,23 @@ impl Desk {
         }
         for (i, change) in request.changes.iter().enumerate() {
             body = body.child(
-                self.tracked(div(), &format!("approval-path:{i}"), "text", &change.path, false)
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(change.path.clone()),
+                self.tracked(
+                    div(),
+                    &format!("approval-path:{i}"),
+                    "text",
+                    &change.path,
+                    false,
+                )
+                .font_weight(FontWeight::MEDIUM)
+                .child(change.path.clone()),
             );
             if !change.diff.is_empty() {
                 body = body.child(
-                    chat_list::rows::diff(&change.diff, p.sidebar, p.online, 0xc93a3a, p.muted)
+                    chat_list::rows::patch(&change.diff)
+                        .render(chat_list::Ink {
+                            surface: p.sidebar,
+                            ..self.chat_ink()
+                        })
                         .rounded_md(),
                 );
             }

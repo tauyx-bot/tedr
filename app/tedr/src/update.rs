@@ -1,4 +1,48 @@
 use std::{io, path::PathBuf};
+
+#[cfg(not(feature = "automation"))]
+pub fn desktop_lock(deadline: std::time::Instant) -> io::Result<std::fs::File> {
+    acquire(std::env::temp_dir().join("tedr-desktop.lock"), deadline)
+}
+
+#[cfg(any(test, not(feature = "automation")))]
+fn acquire(path: PathBuf, deadline: std::time::Instant) -> io::Result<std::fs::File> {
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+#[test]
+fn instance_lock_distinguishes_contention_from_open_failure() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("instance.lock");
+    let now = std::time::Instant::now();
+    let held = acquire(path.clone(), now)?;
+    assert_eq!(
+        acquire(path.clone(), now).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(held);
+    drop(acquire(path, now)?);
+    assert_eq!(
+        acquire(temp.path().join("missing/lock"), now)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    temp.close()
+}
 fn staged() -> io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let dir = exe
@@ -37,24 +81,9 @@ pub fn apply() -> io::Result<()> {
     }
     let dest = target.join("release");
     let started = std::time::Instant::now();
-    let acquire = |path: PathBuf| -> io::Result<std::fs::File> {
-        let file = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path)?;
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(file),
-                Err(std::fs::TryLockError::WouldBlock) if started.elapsed().as_secs() < 15 => {
-                    std::thread::sleep(std::time::Duration::from_millis(100))
-                }
-                Err(e) => return Err(e.into()),
-            }
-        }
-    };
-    let desktop = acquire(std::env::temp_dir().join("tedr-desktop.lock"))?;
-    let core = acquire(tedr_protocol::endpoint::root().join("core.lock"))?;
+    let deadline = started + std::time::Duration::from_secs(15);
+    let desktop = desktop_lock(deadline)?;
+    let core = acquire(tedr_protocol::endpoint::root().join("core.lock"), deadline)?;
     for name in ["tedr.exe", "tedr-core.exe"] {
         std::fs::copy(source.join(name), dest.join(format!("{name}.new")))?;
     }
@@ -92,17 +121,22 @@ fn replace_pair(dir: &std::path::Path, started: std::time::Instant) -> io::Resul
     std::fs::remove_file(prior)
 }
 #[test]
-fn missing_desktop_leaves_old_pair() {
-    let dir = std::env::temp_dir().join(tedr_protocol::new_machine_id());
-    std::fs::create_dir(&dir).unwrap();
+fn missing_desktop_leaves_old_pair() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
     for file in ["tedr-core.exe", "tedr.exe"] {
-        std::fs::write(dir.join(file), b"old").unwrap();
+        std::fs::write(dir.join(file), b"old")?;
     }
-    std::fs::write(dir.join("tedr-core.exe.new"), b"new").unwrap();
-    assert!(replace_pair(&dir, std::time::Instant::now()).is_err());
+    std::fs::write(dir.join("tedr-core.exe.new"), b"new")?;
+    assert_eq!(
+        replace_pair(dir, std::time::Instant::now())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
     for file in ["tedr-core.exe", "tedr.exe"] {
-        assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"old");
-        std::fs::remove_file(dir.join(file)).unwrap();
+        assert_eq!(std::fs::read(dir.join(file))?, b"old");
     }
-    std::fs::remove_dir(dir).unwrap();
+    assert_eq!(dir.read_dir()?.count(), 2);
+    temp.close()
 }

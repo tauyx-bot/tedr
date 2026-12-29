@@ -75,7 +75,6 @@ pub(in crate::chat) fn draw(source: &str, mode: MathMode, size: f32, color: u32)
         width,
         height,
         baseline: Some((list.height as f32 * size + PADDING) * stretch),
-        encoded: None,
     })
 }
 

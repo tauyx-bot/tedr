@@ -21,6 +21,42 @@ use tokio::{
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<V>>>>;
 
+fn encode_request(value: &V, limit: usize) -> Result<Vec<u8>> {
+    pi_rpc::codec::encode(value, limit).map_err(|error| match error {
+        pi_rpc::Error::Capacity("record bytes") => anyhow::anyhow!("请求过大"),
+        _ => anyhow::anyhow!("请求编码失败"),
+    })
+}
+
+#[tokio::test]
+async fn jsonl_requests_keep_wire_bytes_and_exclude_terminator_from_limit() -> Result<()> {
+    let messages = [
+        json!({"jsonrpc":"2.0","id":1,"method":"turn/start","params":{"text":"中文\r\nnext"}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"prompt":[{"type":"text","text":"a\nb"}]}}),
+        json!({"type":"prompt","id":"3","message":"\"[{}]\""}),
+        json!({"type":"control_request","request_id":"4","request":{"subtype":"initialize"}}),
+    ];
+    let mut stream = Vec::new();
+    for message in &messages {
+        let expected = serde_json::to_vec(message)?;
+        let encoded = encode_request(message, expected.len())?;
+        assert_eq!(encoded.strip_suffix(b"\n"), Some(expected.as_slice()));
+        assert_eq!(
+            encode_request(message, expected.len() - 1)
+                .unwrap_err()
+                .to_string(),
+            "请求过大"
+        );
+        stream.extend(encoded);
+    }
+    let mut reader = pi_rpc::codec::JsonlReader::new(stream.as_slice(), 4096);
+    for message in messages {
+        assert_eq!(reader.next().await?.unwrap().0, message);
+    }
+    assert!(reader.next().await?.is_none());
+    Ok(())
+}
+
 // Pipe issues positive sequence numbers. Pi echoes their decimal representation.
 pub(crate) fn response_id(id: &V) -> Option<u64> {
     id.as_u64().or_else(|| {
@@ -34,6 +70,61 @@ pub enum Incoming {
     Idle(u64, Result<bool>),
 }
 pub type Notifications = mpsc::Receiver<Incoming>;
+
+fn route_reply(replies: &Pending, claude: bool, frame: &mut V) -> bool {
+    let response = if claude {
+        if frame["type"] != "control_response" {
+            return false;
+        }
+        &mut frame["response"]
+    } else if frame.get("method").is_none()
+        && (frame.get("result").is_some()
+            || frame.get("error").is_some()
+            || frame["type"] == "response")
+    {
+        frame
+    } else {
+        return false;
+    };
+    let Some(id) = response_id(&response[if claude { "request_id" } else { "id" }]) else {
+        return claude;
+    };
+    if let Some(sender) = replies.lock().unwrap().remove(&id) {
+        let _ = sender.send(response.take());
+    }
+    // A cancelled call's late reply is still a reply, never a notification.
+    true
+}
+
+#[test]
+fn late_replies_do_not_become_notifications() {
+    let replies = Pending::default();
+    let (tx, mut rx) = oneshot::channel();
+    replies.lock().unwrap().insert(2, tx);
+    for mut frame in [
+        json!({"id":1,"result":null}),
+        json!({"id":"1","type":"response","success":false}),
+    ] {
+        assert!(route_reply(&replies, false, &mut frame));
+    }
+    assert!(route_reply(
+        &replies,
+        true,
+        &mut json!({"type":"control_response","response":{"request_id":"1"}})
+    ));
+    for mut frame in [
+        json!({"method":"request","id":2,"result":1}),
+        json!({"type":"message_update","id":2}),
+    ] {
+        assert!(!route_reply(&replies, false, &mut frame));
+    }
+    assert!(route_reply(
+        &replies,
+        false,
+        &mut json!({"id":2,"result":"current"})
+    ));
+    assert_eq!(rx.try_recv().unwrap()["result"], "current");
+}
 
 fn try_notify(
     tx: &mpsc::Sender<Incoming>,
@@ -228,23 +319,7 @@ impl Pipe {
                     continue;
                 }
                 observer.observe(&v);
-                if claude && v["type"] == "control_response" {
-                    if let Some(id) = response_id(&v["response"]["request_id"])
-                        && let Some(sender) = replies.lock().unwrap().remove(&id)
-                    {
-                        let _ = sender.send(v["response"].take());
-                    }
-                    continue;
-                }
-                if !claude
-                    && v.get("method").is_none()
-                    && (v.get("result").is_some()
-                        || v.get("error").is_some()
-                        || v["type"] == "response")
-                    && let Some(id) = response_id(&v["id"])
-                    && let Some(sender) = replies.lock().unwrap().remove(&id)
-                {
-                    let _ = sender.send(v);
+                if route_reply(&replies, claude, &mut v) {
                     continue;
                 }
                 if let Some(bytes) = &budget {
@@ -279,9 +354,7 @@ impl Pipe {
         ))
     }
     pub async fn write(&self, v: V) -> Result<()> {
-        let mut bytes = serde_json::to_vec(&v)?;
-        ensure!(bytes.len() <= 24 << 20, "请求过大");
-        bytes.push(b'\n');
+        let bytes = encode_request(&v, 24 << 20)?;
         timeout(
             Duration::from_secs(5),
             self.input
@@ -323,7 +396,8 @@ impl Pipe {
         };
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, tx);
-        let result = timeout(Duration::from_secs(25), async {
+        scopeguard::defer! { self.pending.lock().unwrap().remove(&id); }
+        timeout(Duration::from_secs(25), async {
             self.write(msg).await?;
             let mut v = rx.await.map_err(|_| AgentError::Disconnected)?;
             if method.starts_with("claude:") {
@@ -343,9 +417,8 @@ impl Pipe {
                 v["result"].take()
             })
         })
-        .await;
-        self.pending.lock().unwrap().remove(&id);
-        result.map_err(|_| AgentError::Timeout)?
+        .await
+        .map_err(|_| AgentError::Timeout)?
     }
 }
 impl Drop for Pipe {

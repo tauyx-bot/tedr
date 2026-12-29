@@ -1,5 +1,6 @@
 //! Adapted from Orca bab3c9a4: rpc-model-options, cursor-model-catalog and listCodexModelPages.
 use super::*;
+use agent_client_protocol::v1::schema::SessionConfigOptionCategory;
 use std::collections::HashSet;
 
 pub(super) fn levels(option: &V) -> Vec<String> {
@@ -26,6 +27,45 @@ pub fn pi_levels(m: &V) -> Vec<&'static str> {
         })
         .collect()
 }
+fn pi_models(data: V) -> Result<Vec<tedr_protocol::Model>> {
+    let catalog: pi_rpc::protocol::Models =
+        serde_json::from_value(data).map_err(|_| anyhow::anyhow!("Pi 模型目录格式无效"))?;
+    Ok(catalog
+        .models
+        .iter()
+        .filter_map(|m| {
+            let (p, id) = (text(&m["provider"]), text(&m["id"]));
+            if p.is_empty() || id.is_empty() {
+                return None;
+            }
+            Some(tedr_protocol::Model {
+                id: format!("{p}/{id}"),
+                name: format!("{} · {p}", m["name"].as_str().unwrap_or(id)),
+                reasoning: pi_levels(m).into_iter().map(str::to_owned).collect(),
+            })
+        })
+        .collect())
+}
+
+#[test]
+fn pi_catalog_preserves_provider_and_native_levels() -> Result<()> {
+    let rows = pi_models(json!({"models":[
+        {"provider":"a","id":"same","reasoning":true,"thinkingLevelMap":{"high":null,"max":"max"}},
+        {"provider":"b","id":"same"}, {"id":"missing-provider"}
+    ]}))?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "a/same");
+    assert_eq!(
+        rows[0].reasoning,
+        ["off", "minimal", "low", "medium", "max"]
+    );
+    assert_eq!(rows[1].id, "b/same");
+    assert!(rows[1].reasoning.is_empty());
+    assert!(pi_models(json!({"models":null})).is_err());
+    assert!(pi_models(json!({"models":[]}))?.is_empty());
+    Ok(())
+}
+
 impl Agent {
     pub async fn models(kind: &str, pipe: &Pipe) -> Result<Vec<tedr_protocol::Model>> {
         let mut rows = vec![];
@@ -69,17 +109,7 @@ impl Agent {
             }
             "pi" => {
                 let data = pipe.call("pi:get_available_models", json!({})).await?;
-                for m in items(&data["models"]) {
-                    let (p, id) = (text(&m["provider"]), text(&m["id"]));
-                    if p.is_empty() || id.is_empty() {
-                        continue;
-                    }
-                    rows.push(tedr_protocol::Model {
-                        id: format!("{p}/{id}"),
-                        name: format!("{} · {p}", m["name"].as_str().unwrap_or(id)),
-                        reasoning: pi_levels(m).into_iter().map(str::to_owned).collect(),
-                    });
-                }
+                rows = pi_models(data)?;
             }
             _ => {
                 let data =
@@ -90,12 +120,13 @@ impl Agent {
                     if id.is_empty() {
                         continue;
                     }
-                    let effort = items(&m["configOptions"])
-                        .iter()
-                        .filter(|o| o["category"] == "thought_level")
-                        .map(levels)
-                        .max_by_key(Vec::len)
-                        .unwrap_or_default();
+                    let effort = cursor::options_of(
+                        &m["configOptions"],
+                        SessionConfigOptionCategory::ThoughtLevel,
+                    )
+                    .map(levels)
+                    .max_by_key(Vec::len)
+                    .unwrap_or_default();
                     rows.push(tedr_protocol::Model {
                         id: id.into(),
                         name: m["name"].as_str().unwrap_or(id).into(),

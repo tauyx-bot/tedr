@@ -345,14 +345,16 @@ impl Render for Desk {
             .children(self.project_dialog(cx))
             .children(self.search_dialog(cx))
             .capture_key_down(cx.listener(|d, e: &KeyDownEvent, w, cx| {
-                if d.model_keydown(e, w, cx) {
+                if d.input.as_ref().is_some_and(|f| f.read(cx).is_composing())
+                    || d.preview_open()
+                    || d.model_keydown(e, w, cx)
+                {
                     return;
                 }
-                if d.input.as_ref().is_some_and(|f| f.read(cx).is_composing())
-                    || d.state
-                        .current
-                        .as_ref()
-                        .is_some_and(|s| s.questionnaire.is_some())
+                if d.state
+                    .current
+                    .as_ref()
+                    .is_some_and(|s| s.questionnaire.is_some())
                 {
                     return;
                 }

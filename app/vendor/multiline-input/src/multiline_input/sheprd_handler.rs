@@ -1,11 +1,6 @@
 //! The platform text input boundary and the focus handle for the field.
 
-use std::{
-    ops::Range,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Instant,
-};
+use std::{ops::Range, time::Instant};
 
 use gpui::{
     App, Bounds, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Pixels, Point,
@@ -13,7 +8,7 @@ use gpui::{
 };
 
 use super::{CaretSpot, Changed, MultilineInput, caret_position, row_left};
-use crate::text_editing::{Newlines, byte_range, to_utf16};
+use crate::text_editing::{byte_range, to_utf16};
 
 impl EventEmitter<Changed> for MultilineInput {}
 
@@ -36,39 +31,21 @@ impl MultilineInput {
         !self.is_composing() && self.history.as_ref().is_some_and(|h| h.available(redo))
     }
 
-    pub(crate) fn restore(&mut self, redo: bool, files: &mut Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(crate) fn restore(&mut self, redo: bool, cx: &mut Context<Self>) {
         if !self.is_composing()
             && let Some(history) = &mut self.history
-            && history.restore(redo, &mut self.edit, files)
+            && history.restore(redo, &mut self.edit)
         {
             self.selecting = false;
             self.did_edit(true, cx);
         }
     }
 
-    pub(super) fn checkpoint(&mut self, files: Option<Vec<PathBuf>>) {
+    pub(super) fn checkpoint(&mut self) {
         if !self.is_composing()
             && let Some(history) = &mut self.history
         {
-            history.record(self.edit.clone(), files);
-        }
-    }
-
-    pub(crate) fn begin_paste(&mut self, text: &Arc<String>) {
-        if let Some(history) = &mut self.history {
-            history.begin_paste(&self.edit, text);
-        }
-    }
-
-    pub(crate) fn files_changed(
-        &mut self,
-        files: Vec<PathBuf>,
-        paste: Option<(Arc<String>, &Path)>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(history) = &mut self.history {
-            history.files_changed(files, paste);
-            cx.notify();
+            history.record(self.edit.clone());
         }
     }
 
@@ -84,11 +61,11 @@ impl MultilineInput {
         if self.edit.selection().is_empty() && offset == self.edit.cursor {
             return;
         }
-        self.checkpoint(None);
+        self.checkpoint();
         if self.edit.selection().is_empty() {
             self.edit.select_to(offset, true);
         }
-        let changed = self.edit.replace(None, "", false, None, Newlines::Keep);
+        let changed = self.edit.replace(None, "", false, None);
         self.did_edit(changed, cx);
     }
 
@@ -106,9 +83,8 @@ impl MultilineInput {
         cx: &mut Context<Self>,
     ) {
         let was_composing = self.is_composing();
-        let change = |edit: &mut crate::text_editing::Editing| {
-            edit.replace(range, text, marking, selection, Newlines::Keep)
-        };
+        let change =
+            |edit: &mut crate::text_editing::Editing| edit.replace(range, text, marking, selection);
         let changed = match &mut self.history {
             Some(history) => history.apply(&mut self.edit, typing, Instant::now(), change),
             None => change(&mut self.edit),

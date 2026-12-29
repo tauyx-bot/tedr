@@ -93,13 +93,7 @@ fn a_selection_across_a_direction_change_is_two_stretches() {
     assert_eq!(spans(&carets, 3..7), [(30., 50.)]);
     // From ב into "c": ב on one side, the space and c on the other.
     assert_eq!(spans(&carets, 5..9), [(30., 40.), (50., 70.)]);
-    // The input method's box covers both.
-    let extent = carets.extent(5..9);
-    assert_eq!((f32::from(extent.start), f32::from(extent.end)), (30., 70.));
-    // An empty range is the caret.
-    let caret = carets.extent(5..5);
-    assert_eq!(caret.start, caret.end);
-    assert_eq!(f32::from(caret.start), 40.);
+    assert_eq!(f32::from(carets.x(5)), 40.);
 }
 
 #[test]

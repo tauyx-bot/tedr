@@ -6,6 +6,8 @@
 #[cfg(feature = "automation")]
 mod automation;
 mod controls;
+#[cfg(test)]
+mod headless;
 
 fn diagnostic(
     id: impl Into<gpui::ElementId>,
@@ -18,7 +20,7 @@ fn diagnostic(
 mod desk;
 mod desktop;
 mod drafts;
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "automation")))]
 mod placement;
 mod rich;
 mod settings;
@@ -93,11 +95,6 @@ impl AssetSource for DesktopAssets {
 }
 
 fn main() {
-    // Only the automation process receives scripted composition, before any HWND exists.
-    #[cfg(all(windows, feature = "automation"))]
-    unsafe {
-        windows_sys::Win32::UI::Input::Ime::ImmDisableIME(u32::MAX);
-    }
     #[cfg(all(windows, not(feature = "automation")))]
     if std::env::args().nth(1).as_deref() == Some("--apply-built-update") {
         if let Err(err) = update::apply() {
@@ -107,22 +104,21 @@ fn main() {
     }
     #[cfg(not(feature = "automation"))]
     let _instance = {
-        let path = std::env::temp_dir().join("tedr-desktop.lock");
-        let Ok(file) = std::fs::File::options().create(true).write(true).open(path) else {
-            return;
-        };
         let restarting = std::env::args().any(|a| a == "--restart-desktop");
-        let start = std::time::Instant::now();
-        while file.try_lock().is_err() {
-            if restarting && start.elapsed() < Duration::from_secs(10) {
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
+        let deadline =
+            std::time::Instant::now() + Duration::from_secs(if restarting { 10 } else { 0 });
+        match update::desktop_lock(deadline) {
+            Ok(file) => file,
+            Err(e) => {
+                #[cfg(windows)]
+                if e.kind() == std::io::ErrorKind::WouldBlock {
+                    tray::activate_existing();
+                    return;
+                }
+                eprintln!("桌面实例锁不可用：{e}");
+                return;
             }
-            #[cfg(windows)]
-            tray::activate_existing();
-            return;
         }
-        file
     };
     #[cfg(feature = "automation")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--compare-png")) {
@@ -133,6 +129,10 @@ fn main() {
         return;
     }
     let auto = cfg!(feature = "automation");
+    if auto && std::env::var("TEDR_NATIVE_UI_TEST").as_deref() != Ok("1") {
+        eprintln!("Native UI tests require a dedicated desktop. Use cargo test -p tedr headless.");
+        std::process::exit(2);
+    }
     if auto && std::env::var_os("TEDR_RUST_HOME").is_none() {
         eprintln!("automation requires an isolated TEDR_RUST_HOME");
         return;
@@ -252,7 +252,7 @@ struct Desk {
     preferences: Option<Drafts>,
     preference_error: bool,
     rich: rich::Cache,
-    bookmarks: std::collections::VecDeque<timeline::Bookmark>,
+    bookmarks: hashlink::LinkedHashMap<(String, String), timeline::Bookmark>,
     chat: Option<timeline::Chat>,
     controls: controls::Controls,
     #[cfg(feature = "automation")]

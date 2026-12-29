@@ -19,6 +19,47 @@ async fn busy_writer_does_not_block_readers() -> Result<()> {
 }
 
 #[tokio::test]
+async fn outline_only_lists_user_messages_including_attachments() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path())?;
+    db.upsert(
+        "a",
+        vec![
+            json!({"id":"9","kind":"user","text":"# 第一条"}),
+            json!({"id":"2","kind":"assistant","text":"忽略".repeat(4096)}),
+            json!({"id":"1","kind":"user"}),
+        ],
+    )
+    .await?;
+    let result = db.outline("a".into(), String::new(), 0).await?;
+    let hits = result["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0][2], "第一条");
+    assert_eq!(hits[1][2], "（附件）");
+    Ok(())
+}
+
+#[tokio::test]
+async fn search_summary_uses_the_sqlite_match_in_mixed_text() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path())?;
+    db.upsert(
+        "a",
+        vec![
+            json!({"id":"1","kind":"assistant","text":"Äbc"}),
+            json!({"id":"2","kind":"assistant","text":format!("Äbc{}中文äBC", "段落".repeat(100))}),
+        ],
+    )
+    .await?;
+    let result = db.outline("a".into(), "äbc".into(), 0).await?;
+    let hits = result["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0][1], "2");
+    assert!(hits[0][2].as_str().unwrap().ends_with("中文äBC"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn older_search_result_can_be_located() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Store::open(dir.path())?;
@@ -33,6 +74,16 @@ async fn older_search_result_can_be_located() -> Result<()> {
     .await?;
     let result = db.outline("a".into(), "第 2 条回答".into(), 0).await?;
     assert_eq!(result["hits"][0][1], "2");
+    let first = db.outline("a".into(), "回答".into(), 0).await?;
+    let hits = first["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 256);
+    assert_eq!(first["more"], true);
+    assert_eq!(hits[255][1], "256");
+    let after = hits[255][0].as_i64().unwrap();
+    let next = db.outline("a".into(), "回答".into(), after).await?;
+    assert_eq!(next["hits"][0][1], "257");
+    assert_eq!(next["hits"].as_array().unwrap().len(), 44);
+    assert_eq!(next["more"], false);
     let window = db.locate("a".into(), "2".into(), 0).await?;
     assert_eq!(window["entries"][1]["id"], "2");
     assert_eq!(window["newer"], true);
@@ -45,19 +96,23 @@ impl Store {
     pub async fn outline(&self, key: String, query: String, after: i64) -> Result<V> {
         ensure!(query.len() <= 4096);
         Self::run(&self.search,move |db| {
-            let mut stmt = db.prepare("SELECT seq,id,json_extract(body,'$.text') FROM messages
-                WHERE session=?1 AND seq>?2 AND ((?3='' AND json_extract(body,'$.kind')='user') OR
-                (?3<>'' AND json_extract(body,'$.kind') IN ('user','assistant','thinking','plan','tool','result','diff','error')
-                AND instr(lower(json_extract(body,'$.text')),lower(?3))>0)) ORDER BY seq LIMIT 257")?;
+            // BLOB instr returns a one-based byte position, even for multibyte text.
+            let mut stmt = db.prepare("SELECT seq,id,json_extract(body,'$.text'),hit FROM (
+                SELECT seq,id,body,
+                    CASE WHEN ?3='' THEN 1 ELSE instr(CAST(lower(json_extract(body,'$.text')) AS BLOB),
+                        CAST(lower(?3) AS BLOB)) END AS hit
+                FROM messages WHERE session=?1 AND seq>?2 AND
+                    ((?3='' AND json_extract(body,'$.kind')='user') OR
+                    (?3<>'' AND json_extract(body,'$.kind') IN ('user','assistant','thinking','plan','tool','result','diff','error')))
+            ) WHERE hit>0 ORDER BY seq LIMIT 257")?;
             let mut rows = stmt.query(params![key,after,query])?;
             let mut hits = Vec::new();
             let mut more = false;
             while let Some(row) = rows.next()? {
                 if hits.len() == 256 { more = true; break; }
-                let text = row.get::<_,Option<String>>(2)?.unwrap_or_default();
-                let start = if query.is_empty() {0} else {
-                    text.floor_char_boundary(text.to_ascii_lowercase().find(&query.to_ascii_lowercase()).unwrap_or(0).saturating_sub(30))
-                };
+                let text = row.get_ref(2)?.as_str_or_null()?.unwrap_or_default();
+                let hit = usize::try_from(row.get::<_,i64>(3)? - 1)?;
+                let start = text.floor_char_boundary(hit.saturating_sub(30));
                 let summary:String = text[start..].chars().take(140).filter(|c| !matches!(c,'`'|'#'|'*')).collect();
                 let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
                 hits.push((row.get::<_,i64>(0)?, row.get::<_,String>(1)?, if summary.is_empty() {"（附件）".to_owned()} else {summary}));

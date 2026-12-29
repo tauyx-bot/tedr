@@ -1,44 +1,25 @@
 //! The editing model the app's text fields share: grapheme-aware caret and
 //! selection, UTF-16 mapping for the platform's input APIs, and replacing
-//! text with or without newlines. Single-line fields drop line breaks; the
-//! multi-line composer keeps them.
+//! multi-line text with normalized line endings.
 
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Whether replaced text keeps its newlines.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Newlines {
-    /// Every line break and carriage return is dropped.
-    Strip,
-    /// Line endings are normalized to `\n`.
-    Keep,
-}
-
-/// What replaced text becomes for `newlines`.
-pub(crate) fn normalize(text: &str, newlines: Newlines) -> String {
-    match newlines {
-        Newlines::Strip => text
-            .chars()
-            .filter(|ch| !matches!(ch, '\r' | '\n'))
-            .collect(),
-        Newlines::Keep => {
-            let mut out = String::with_capacity(text.len());
-            let mut chars = text.chars().peekable();
-            while let Some(ch) = chars.next() {
-                match ch {
-                    '\r' => {
-                        out.push('\n');
-                        if chars.peek() == Some(&'\n') {
-                            chars.next();
-                        }
-                    }
-                    _ => out.push(ch),
+pub(crate) fn normalize(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                out.push('\n');
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
                 }
             }
-            out
+            _ => out.push(ch),
         }
     }
+    out
 }
 
 // Internal offsets are UTF-8 boundaries; only the platform input API uses UTF-16.
@@ -136,13 +117,12 @@ impl Editing {
         text: &str,
         composing: bool,
         selection: Option<Range<usize>>,
-        newlines: Newlines,
     ) -> bool {
         let range = range
             .map(|r| byte_range(&self.text, r))
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selection());
-        let inserted = normalize(text, newlines);
+        let inserted = normalize(text);
         let changed = self.text[range.clone()] != inserted;
         self.text.replace_range(range.clone(), &inserted);
         self.marked = (composing && !inserted.is_empty())
@@ -155,7 +135,7 @@ impl Editing {
         if composing && let Some(selection) = selection {
             // IME selection is relative to the supplied text, not the whole buffer.
             // Map through newline handling as well as UTF-16 conversion.
-            let upto = |end: usize| normalize(&text[..from_utf16(text, end)], newlines).len();
+            let upto = |end: usize| normalize(&text[..from_utf16(text, end)]).len();
             self.anchor = range.start + upto(selection.start);
             self.cursor = range.start + upto(selection.end);
         }
@@ -166,6 +146,18 @@ impl Editing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composition_tracks_utf16_across_normalized_line_breaks() {
+        let mut edit = Editing::default();
+        edit.replace(None, "前", false, None);
+        edit.replace(None, "\r\n𠀀中\r尾", true, Some(2..5));
+        assert_eq!(edit.text, "前\n𠀀中\n尾");
+        assert_eq!(&edit.text[edit.selection()], "𠀀中");
+        edit.replace(None, "确定", false, None);
+        assert_eq!(edit.text, "前确定");
+        assert!(edit.marked.is_none());
+    }
 
     #[test]
     fn input_methods_read_text_in_utf16_units() {

@@ -185,8 +185,8 @@ pub struct Mark {
     pi_leaf: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     claude_leaf: Option<String>,
-    #[serde(skip_serializing_if="HashMap::is_empty")]
-    claude_blocks:HashMap<String,u64>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    claude_blocks: HashMap<String, u64>,
     pi_owner: Option<String>,
     pi_notify: Option<String>,
     pi_tree: bool,

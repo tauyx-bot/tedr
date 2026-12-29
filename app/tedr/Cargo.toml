@@ -5,9 +5,14 @@ edition = "2024"
 publish = false
 
 [features]
-automation = ["gpui_platform/test-support", "gpui/test-support", "dep:serde_json", "dep:image", "windows-sys/Win32_UI_Input_Ime"]
+automation = ["gpui_platform/test-support", "gpui/test-support", "dep:serde_json", "dep:image"]
+
+[dev-dependencies]
+tempfile = "3"
+gpui = { workspace = true, features = ["test-support"] }
 
 [dependencies]
+hashlink = "0.11.1"
 unicode-segmentation = "=1.14.0"
 chat-list = { path = "../vendor/chat-list" }
 pulldown-cmark = { version = "=0.13.6", default-features = false }

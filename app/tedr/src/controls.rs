@@ -259,6 +259,9 @@ impl Desk {
             && !self.controls.busy(key)
             && self.controls.pending.len() < 64
     }
+    pub(crate) fn can_resend(&self) -> bool {
+        !self.is_home() && current(&self.state).is_some_and(|key| self.action_enabled(&key, "send"))
+    }
     fn draft_ready(&self, key: &DraftKey, cx: &App) -> bool {
         let Some(input) = &self.input else {
             return false;
@@ -302,13 +305,7 @@ impl Desk {
         self.start_action(key, Action::Send { text, images }, true, cx);
     }
     pub(crate) fn resend(&mut self, source: String, cx: &mut Context<Self>) {
-        if self.is_home()
-            || source.is_empty()
-            || self.state.current.as_ref().is_none_or(|s| {
-                s.write_state != tedr_protocol::WriteState::Writable
-                    || !s.capabilities.iter().any(|v| v == "send")
-            })
-        {
+        if self.is_home() || source.is_empty() {
             return;
         }
         if let Some(key) = current(&self.state) {

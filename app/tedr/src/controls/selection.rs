@@ -6,6 +6,29 @@ pub(super) struct Target {
     pub thinking: Option<String>,
 }
 
+impl Target {
+    fn failed_write_applies(&self, requested: &Self, model_only: bool) -> bool {
+        self.model == requested.model && (model_only || self.thinking == requested.thinking)
+    }
+}
+
+#[::core::prelude::v1::test]
+fn stale_failure_does_not_discard_new_selection() {
+    let target = |m: &str, t: &str| Target {
+        model: m.into(),
+        thinking: Some(t.into()),
+    };
+    let first = target("a", "low");
+    for model_only in [false, true] {
+        assert!(first.failed_write_applies(&first, model_only));
+        assert!(!target("b", "low").failed_write_applies(&first, model_only));
+        assert_eq!(
+            target("a", "high").failed_write_applies(&first, model_only),
+            model_only
+        );
+    }
+}
+
 impl Desk {
     pub(super) fn selecting(&self) -> Option<&Target> {
         if self.controls.selections.is_empty() {
@@ -80,6 +103,7 @@ impl Desk {
                 } else {
                     break;
                 };
+                let requested = wanted.clone();
                 if model_only {
                     // The model acknowledgement does not confirm a queued effort.
                     wanted.thinking = None;
@@ -91,22 +115,26 @@ impl Desk {
                 .await;
                 let next = this.update(cx, |desk, cx| {
                     let pending = desk.controls.selections.get(&dest)?.clone();
-                    if matches!(result, Reply::Submitted) && pending != wanted {
-                        return Some(pending);
-                    }
-                    desk.controls.selections.remove(&dest);
-                    if !matches!(result, Reply::Submitted) {
+                    if matches!(result, Reply::Submitted) {
+                        applied = Some(wanted.clone());
+                    } else if pending.failed_write_applies(&requested, model_only) {
+                        desk.controls.selections.remove(&dest);
                         let message = match result {
                             Reply::Failed(e) => e,
                             _ => "配置未确认".into(),
                         };
                         desk.controls.notice(&key, message);
+                        cx.notify();
+                        return None;
                     }
+                    if applied.as_ref() != Some(&pending) {
+                        return Some(pending);
+                    }
+                    desk.controls.selections.remove(&dest);
                     cx.notify();
                     None
                 });
                 let Ok(Some(next)) = next else { return };
-                applied = Some(wanted);
                 wanted = next;
             }
             let _ = this.update(cx, |desk, cx| {
