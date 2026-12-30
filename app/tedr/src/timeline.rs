@@ -5,6 +5,8 @@ mod navigation;
 mod sheprd_interaction;
 mod sheprd_pictures;
 mod sheprd_view;
+#[cfg(test)]
+mod tests;
 mod viewport;
 mod zeron_groups;
 use crate::{Desk, Link, Palette, Session};

@@ -16,7 +16,7 @@ pub(super) struct Pane {
     focus: Option<FocusHandle>,
 }
 
-fn name(s: &Session) -> String {
+fn label(s: &Session) -> std::borrow::Cow<'_, str> {
     let Some(short) = s.task_label() else {
         return if s.relation.as_ref().is_some_and(|r| r.side_chat) {
             "旁聊"
@@ -25,12 +25,13 @@ fn name(s: &Session) -> String {
         }
         .into();
     };
-    let mut chars = short.chars();
-    let mut title: String = chars.by_ref().take(60).collect();
-    if chars.next().is_some() {
-        title.push('…');
+    if let Some((end, _)) = short.char_indices().nth(60) {
+        return format!("{}…", &short[..end]).into();
     }
-    title
+    short.into()
+}
+fn name(s: &Session) -> String {
+    label(s).into_owned()
 }
 
 #[derive(Default)]
@@ -181,11 +182,11 @@ impl Desk {
     pub(crate) fn child_labels<'a>(
         &'a self,
         parent: &'a Session,
-    ) -> impl Iterator<Item = (String, String)> + 'a {
+    ) -> impl Iterator<Item = (&'a str, std::borrow::Cow<'a, str>)> + 'a {
         self.right.links.iter().filter_map(move |&(i, _)| {
             let row = self.state.data.sessions.get(i)?;
             (row.relation.as_ref()?.parent.as_ref()? == &parent.id)
-                .then(|| (row.id.clone(), name(row)))
+                .then(|| (row.id.as_str(), label(row)))
         })
     }
     fn task_state(&self, s: &Session, cx: &App) -> (tedr_protocol::SessionStatus, &'static str) {
@@ -355,6 +356,19 @@ impl Desk {
             return;
         }
         let group = self.right.groups.entry(key).or_default();
+        if group.open
+            && !group.picker
+            && group.selected.as_ref() == Some(&id)
+            && self
+                .right
+                .visible
+                .as_ref()
+                .and_then(|v| v.upgrade())
+                .is_some_and(|current| group.items.iter().any(|(k, v)| k == &id && v == &current))
+        {
+            group.reveal();
+            return;
+        }
         if !group.items.iter().any(|(k, _)| k == &id) {
             let view = Desk::new_reader(self.p, Some(&self.reader), cx);
             group.items.push((id.clone(), view));

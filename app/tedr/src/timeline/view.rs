@@ -222,20 +222,25 @@ impl Desk {
         #[cfg(feature = "automation")]
         let interactive = interactive && std::env::var_os("TEDR_AUDIT_READ_ONLY").is_none();
         view.update(cx, |v, cx| {
-            v.session = s.map(|s| ReaderSession {
-                machine_id: s.machine_id.clone(),
-                id: s.id.clone(),
-                cwd: s.cwd.clone(),
-                status: s.status,
-                timeline: s.capabilities.iter().any(|v| v == "timeline"),
-                external: s
-                    .external_turn
-                    .as_ref()
-                    .filter(|t| t.status == tedr_protocol::timeline::TurnStatus::Running)
-                    .map(|t| t.id.clone()),
-            });
+            let timeline = s.is_some_and(|s| s.capabilities.iter().any(|v| v == "timeline"));
+            let external = s
+                .and_then(|s| s.external_turn.as_ref())
+                .filter(|t| t.status == tedr_protocol::timeline::TurnStatus::Running)
+                .map(|t| t.id.as_str());
+            let same = match (&v.session, s) {
+                (Some(old), Some(s)) => {
+                    old.machine_id == s.machine_id
+                        && old.id == s.id
+                        && old.cwd == s.cwd
+                        && old.status == s.status
+                        && old.timeline == timeline
+                        && old.external.as_deref() == external
+                }
+                (None, None) => true,
+                _ => false,
+            };
             v.update_font(self.state.font, cx);
-            v.online = self.state.link == Link::Live
+            let online = self.state.link == Link::Live
                 && s.is_some_and(|s| {
                     self.state
                         .data
@@ -243,25 +248,68 @@ impl Desk {
                         .iter()
                         .any(|m| m.id == s.machine_id && m.online)
                 });
-            v.mode = if interactive {
+            let mode = if interactive {
                 WatchMode::Interactive
             } else {
                 WatchMode::ReadOnly
             };
-            v.resend = primary && self.can_resend();
-            v.draft = if primary && s.is_none() {
+            let resend = primary && self.can_resend();
+            let draft = if primary && s.is_none() {
                 self.composer_key()
             } else {
                 None
             };
-            v.children.clear();
-            if let Some(parent) = s {
-                v.children.extend(self.child_labels(parent));
-            }
             #[cfg(feature = "automation")]
             if primary {
                 v.layout = self.layout.clone();
             }
+            let mut count = 0;
+            let labels_changed = s
+                .into_iter()
+                .flat_map(|parent| self.child_labels(parent))
+                .any(|(id, label)| {
+                    count += 1;
+                    v.children.get(id).map(String::as_str) != Some(label.as_ref())
+                })
+                || count != v.children.len();
+            if labels_changed {
+                v.children.clear();
+                if let Some(parent) = s {
+                    v.children.extend(
+                        self.child_labels(parent)
+                            .map(|(id, title)| (id.to_owned(), title.into_owned())),
+                    );
+                }
+            }
+            if same
+                && v.online == online
+                && v.mode == mode
+                && v.resend == resend
+                && v.draft == draft
+                && v.chat.as_ref().is_some_and(|chat| {
+                    s.is_some_and(|s| chat.key.0 == s.machine_id && chat.key.1 == s.id)
+                        && (!online || !timeline || chat.active && chat.mode == mode)
+                })
+            {
+                if labels_changed {
+                    cx.notify();
+                }
+                return;
+            }
+            if !same {
+                v.session = s.map(|s| ReaderSession {
+                    machine_id: s.machine_id.clone(),
+                    id: s.id.clone(),
+                    cwd: s.cwd.clone(),
+                    status: s.status,
+                    timeline,
+                    external: external.map(str::to_owned),
+                });
+            }
+            v.online = online;
+            v.mode = mode;
+            v.draft = draft;
+            v.resend = resend;
             v.sync_chat(cx);
             cx.notify();
         });

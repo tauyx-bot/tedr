@@ -495,6 +495,28 @@ impl Transcript {
                 return;
             }
         }
+        // Only independent snapshots can discard a prefix before resolving identities.
+        let mut prepared = false;
+        if (reset || self.messages.is_empty() && !prepend) && batch.entries.len() > MAX_ENTRIES {
+            let mut ids = HashSet::with_capacity(batch.entries.len());
+            if batch.entries.iter().all(|e| {
+                !e.id.is_empty() && !e.is_patch() && e.offset.is_none() && ids.insert(e.id.as_str())
+            }) {
+                let mut total = 0;
+                let mut keep = 0;
+                for e in batch.entries.iter_mut().rev().take(MAX_ENTRIES) {
+                    e.prepare_for_reading();
+                    total += bytes(e);
+                    if keep > 0 && total > MAX_BYTES {
+                        break;
+                    }
+                    keep += 1;
+                }
+                batch.entries.drain(..batch.entries.len() - keep);
+                prepared = true;
+                self.has_more = true;
+            }
+        }
         let original = self.messages.len();
         let mut old = HashMap::new();
         if reset {
@@ -506,6 +528,10 @@ impl Transcript {
             .enumerate()
             .map(|(i, m)| (m.entry.id.clone(), i))
             .collect();
+        if batch.entries.len() >= MAX_ENTRIES {
+            self.messages
+                .reserve_exact((MAX_ENTRIES + CHUNK).saturating_sub(self.messages.len()));
+        }
         let mut changed = reset;
         for mut entry in batch.entries {
             if entry.kind == "toolUpdate" {
@@ -521,7 +547,9 @@ impl Transcript {
                 }
                 continue;
             }
-            entry.prepare_for_reading();
+            if !prepared {
+                entry.prepare_for_reading();
+            }
             if entry.id.is_empty() {
                 continue;
             }
@@ -563,7 +591,9 @@ impl Transcript {
                 continue;
             }
             changed = true;
-            indices.insert(entry.id.clone(), self.messages.len());
+            if !prepared {
+                indices.insert(entry.id.clone(), self.messages.len());
+            }
             if let Some(mut m) = old.remove(&entry.id) {
                 if m.entry != entry {
                     update_blocks(&entry, &mut m.blocks);
@@ -606,7 +636,9 @@ impl Transcript {
             self.has_more = true;
         }
         // Keep room for a full prepend, not an oversized import's high-water mark.
-        self.messages.shrink_to(2 * MAX_ENTRIES);
+        if self.messages.capacity() > 2 * MAX_ENTRIES {
+            self.messages.shrink_to(MAX_ENTRIES + CHUNK);
+        }
         self.size = total;
         self.helpers.clear();
         let prune = !self.folds.details.is_empty() || !self.folds.groups.is_empty();

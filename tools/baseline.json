@@ -1,0 +1,334 @@
+{
+  "revision": "cc1c2d40cca84fa95d1499e72baeaf093d5cf8cd",
+  "dirty": true,
+  "environment": {
+    "dataset": 2,
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700",
+    "os": "Microsoft Windows 10.0.26300",
+    "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "profile": "release automation",
+    "samples": 5
+  },
+  "metrics": {
+    "lifecycle.select_us": {
+      "min": 8,
+      "median": 9,
+      "max": 11
+    },
+    "lifecycle.pause_us": {
+      "min": 320,
+      "median": 327,
+      "max": 348
+    },
+    "lifecycle.restore_us": {
+      "min": 1341,
+      "median": 1372,
+      "max": 1438
+    },
+    "lifecycle.subscribe_ns": {
+      "min": 17300,
+      "median": 17600,
+      "max": 20200
+    },
+    "lifecycle.subscriptions": {
+      "min": 1,
+      "median": 1,
+      "max": 1
+    },
+    "layout.first_us": {
+      "min": 650,
+      "median": 684,
+      "max": 730
+    },
+    "layout.stable_us": {
+      "min": 549,
+      "median": 558,
+      "max": 625
+    },
+    "sessions_1000.switches": {
+      "min": 100,
+      "median": 100,
+      "max": 100
+    },
+    "sessions_1000.tabs": {
+      "min": 10,
+      "median": 10,
+      "max": 10
+    },
+    "sessions_1000.active": {
+      "min": 1,
+      "median": 1,
+      "max": 1
+    },
+    "sessions_1000.combined_us": {
+      "min": 8097,
+      "median": 8503,
+      "max": 9189
+    },
+    "sessions_1000.switch_us": {
+      "min": 843,
+      "median": 954,
+      "max": 1097
+    },
+    "sessions_1000.refresh_us": {
+      "min": 84,
+      "median": 87,
+      "max": 97
+    },
+    "sessions_1000.repeat_us": {
+      "min": 19,
+      "median": 20,
+      "max": 23
+    },
+    "rich.readers": {
+      "min": 2,
+      "median": 2,
+      "max": 2
+    },
+    "rich.jobs": {
+      "min": 1,
+      "median": 1,
+      "max": 1
+    },
+    "rich.parse_us": {
+      "min": 19482,
+      "median": 19843,
+      "max": 20533
+    },
+    "rich.hits100_us": {
+      "min": 55,
+      "median": 56,
+      "max": 58
+    },
+    "rich.entries": {
+      "min": 1,
+      "median": 1,
+      "max": 1
+    },
+    "rich.texture_bytes": {
+      "min": 20700,
+      "median": 20700,
+      "max": 20700
+    },
+    "png.thumbnail_bytes": {
+      "min": 4,
+      "median": 4,
+      "max": 4
+    },
+    "png.preview_bytes": {
+      "min": 4,
+      "median": 4,
+      "max": 4
+    },
+    "projection_100.load_us": {
+      "min": 120,
+      "median": 124,
+      "max": 134
+    },
+    "projection_100.ten_patches_us": {
+      "min": 1135,
+      "median": 1167,
+      "max": 1204
+    },
+    "projection_100.retained": {
+      "min": 600,
+      "median": 600,
+      "max": 600
+    },
+    "projection_100.payload_bytes": {
+      "min": 9420,
+      "median": 9420,
+      "max": 9420
+    },
+    "projection_100.vec_bytes": {
+      "min": 387264,
+      "median": 387264,
+      "max": 387264
+    },
+    "projection_10000.load_us": {
+      "min": 10297,
+      "median": 10899,
+      "max": 11937
+    },
+    "projection_10000.ten_patches_us": {
+      "min": 954,
+      "median": 975,
+      "max": 1055
+    },
+    "projection_10000.retained": {
+      "min": 10500,
+      "median": 10500,
+      "max": 10500
+    },
+    "projection_10000.payload_bytes": {
+      "min": 191670,
+      "median": 191670,
+      "max": 191670
+    },
+    "projection_10000.vec_bytes": {
+      "min": 9825024,
+      "median": 9825024,
+      "max": 9825024
+    },
+    "projection_100000.load_us": {
+      "min": 21439,
+      "median": 22021,
+      "max": 22877
+    },
+    "projection_100000.ten_patches_us": {
+      "min": 957,
+      "median": 973,
+      "max": 1018
+    },
+    "projection_100000.retained": {
+      "min": 16384,
+      "median": 16384,
+      "max": 16384
+    },
+    "projection_100000.payload_bytes": {
+      "min": 317518,
+      "median": 317518,
+      "max": 317518
+    },
+    "projection_100000.vec_bytes": {
+      "min": 10076160,
+      "median": 10076160,
+      "max": 10076160
+    },
+    "turns_2.deltas_us": {
+      "min": 378,
+      "median": 412,
+      "max": 766
+    },
+    "turns_10.deltas_us": {
+      "min": 339,
+      "median": 396,
+      "max": 644
+    },
+    "turns_100.deltas_us": {
+      "min": 353,
+      "median": 363,
+      "max": 593
+    },
+    "turns_1000.deltas_us": {
+      "min": 451,
+      "median": 457,
+      "max": 472
+    },
+    "history_100.page_us": {
+      "min": 681,
+      "median": 702,
+      "max": 940
+    },
+    "history_100.outline_us": {
+      "min": 371,
+      "median": 391,
+      "max": 450
+    },
+    "history_100.search_us": {
+      "min": 130,
+      "median": 133,
+      "max": 152
+    },
+    "history_100.locate_us": {
+      "min": 92,
+      "median": 104,
+      "max": 155
+    },
+    "history_100.write_us": {
+      "min": 339,
+      "median": 368,
+      "max": 384
+    },
+    "history_10000.page_us": {
+      "min": 147,
+      "median": 152,
+      "max": 162
+    },
+    "history_10000.outline_us": {
+      "min": 1058,
+      "median": 1090,
+      "max": 1114
+    },
+    "history_10000.search_us": {
+      "min": 2002,
+      "median": 2028,
+      "max": 2149
+    },
+    "history_10000.locate_us": {
+      "min": 101,
+      "median": 115,
+      "max": 177
+    },
+    "history_10000.write_us": {
+      "min": 13683,
+      "median": 13808,
+      "max": 13961
+    },
+    "history_100000.page_us": {
+      "min": 207,
+      "median": 209,
+      "max": 235
+    },
+    "history_100000.outline_us": {
+      "min": 1047,
+      "median": 1053,
+      "max": 1162
+    },
+    "history_100000.search_us": {
+      "min": 19901,
+      "median": 20110,
+      "max": 22077
+    },
+    "history_100000.locate_us": {
+      "min": 140,
+      "median": 186,
+      "max": 368
+    },
+    "history_100000.write_us": {
+      "min": 180331,
+      "median": 184618,
+      "max": 190150
+    },
+    "sqlite.allocated_bytes": {
+      "min": 12402688,
+      "median": 12402688,
+      "max": 12402688
+    },
+    "query_mixed.search_us": {
+      "min": 19698,
+      "median": 20009,
+      "max": 21216
+    },
+    "query_none.search_us": {
+      "min": 18329,
+      "median": 18715,
+      "max": 19556
+    },
+    "query_many.search_us": {
+      "min": 509,
+      "median": 576,
+      "max": 650
+    },
+    "statements.page": {
+      "min": 1,
+      "median": 1,
+      "max": 1
+    },
+    "statements.outline": {
+      "min": 1,
+      "median": 1,
+      "max": 1
+    },
+    "statements.search": {
+      "min": 1,
+      "median": 1,
+      "max": 1
+    },
+    "statements.locate": {
+      "min": 5,
+      "median": 5,
+      "max": 5
+    }
+  }
+}

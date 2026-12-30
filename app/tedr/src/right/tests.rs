@@ -664,6 +664,168 @@ fn orphan_parse(text: String) {
 }
 
 #[test]
+#[ignore = "in-memory reader lifecycle timing"]
+fn baseline_lifecycle() {
+    use std::time::Instant;
+    let mut app = TestAppContext::single();
+    app.update(gpui_component::init);
+    let (host, view) = app.add_window_view(|_, cx| {
+        let mut state = State::new(Snapshot::default(), Link::Demo);
+        state.current = Some(session("root", None));
+        let mut child = session("child", Some("root"));
+        child.capabilities.push("timeline".into());
+        state.data.sessions = vec![session("root", None), child];
+        state.data.machines.push(tedr_protocol::Machine {
+            id: "local".into(),
+            name: "mock".into(),
+            online: true,
+            providers: vec![],
+            detail: None,
+        });
+        let mut d = Desk::workspace(state, palette(), cx);
+        d.nav.home = false;
+        d.sync_children();
+        d.sync_chat(cx);
+        d.open_child("child".into(), cx);
+        d
+    });
+    view.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(780.)));
+    let list=host.update(view,|d,cx| {
+        let key=d.right_key().unwrap();
+        let tabs=d.right.groups.get_mut(&key).unwrap();
+        let reader=tabs.items[0].1.clone();
+        let start=Instant::now();
+        for _ in 0..100 {tabs.select("child".into());}
+        let select_us=start.elapsed().as_micros();
+        let list=reader.update(cx,|v,cx|v.fixture_chat(cx));
+        let mut pause=std::time::Duration::ZERO;
+        let mut restore=pause;
+        for _ in 0..100 {
+            let start=Instant::now();
+            reader.update(cx,|v,cx|v.remember_chat(cx));
+            pause+=start.elapsed();
+            let start=Instant::now();
+            d.sync_right(cx);
+            restore+=start.elapsed();
+            assert!(reader.read(cx).chat.is_some());
+        }
+        d.state.link=Link::Live;
+        let start=Instant::now();
+        d.sync_right(cx);
+        let subscribe_ns=start.elapsed().as_nanos();
+        assert!(reader.read(cx).active_subscription().is_some());
+        eprintln!("baseline lifecycle select_us={select_us} pause_us={} restore_us={} subscribe_ns={subscribe_ns} subscriptions=1",pause.as_micros(),restore.as_micros());
+        list
+    });
+    let start = Instant::now();
+    view.update(|w, cx| w.draw(cx).clear(cx));
+    let first = start.elapsed().as_micros();
+    assert!(list.viewport_bounds().size.height > gpui::px(0.));
+    view.run_until_parked();
+    let start = Instant::now();
+    view.update(|w, cx| w.draw(cx).clear(cx));
+    eprintln!(
+        "baseline layout first_us={first} stable_us={}",
+        start.elapsed().as_micros()
+    );
+}
+
+#[test]
+fn headless_history_tabs_send_reopen() {
+    let mut app = TestAppContext::single();
+    app.update(gpui_component::init);
+    let (host, view) = app.add_window_view(|_, cx| {
+        let mut state = State::new(Snapshot::default(), Link::Demo);
+        state.current = Some(session("root", None));
+        state.data.sessions = (0..10)
+            .map(|i| session(&format!("local:codex:{i}"), Some("root")))
+            .collect();
+        let mut d = Desk::workspace(state, palette(), cx);
+        d.nav.home = false;
+        d.sync_children();
+        d.sync_chat(cx);
+        d
+    });
+    view.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(780.)));
+    let main = host.update(view, |d, _| d.reader.clone());
+    let list = main.update(view, |v, cx| {
+        let list = v.fixture_chat(cx);
+        v.fixture_history_pages();
+        list
+    });
+    view.update(|w, cx| {
+        w.focus(&main.read(cx).reading_focus().unwrap(), cx);
+        w.draw(cx).clear(cx);
+    });
+    let before = list.logical_scroll_top();
+    view.simulate_keystrokes("ctrl-f");
+    main.update(view, |v, _| {
+        assert!(v.reading_overlay());
+        v.fixture_reveal("past-2-0");
+    });
+    view.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(list.logical_scroll_top().item_ix < before.item_ix);
+    view.simulate_keystrokes("escape");
+    view.update(|w, cx| w.draw(cx).clear(cx));
+    let after = list.logical_scroll_top();
+    assert_eq!(before.item_ix, after.item_ix);
+    assert!((after.offset_in_item - before.offset_in_item).abs() <= gpui::px(2.));
+    host.update(view, |d, cx| {
+        for i in 0..20 {
+            d.open_child(format!("local:codex:{}", i % 10), cx);
+            let child = d.right.visible.as_ref().unwrap().upgrade().unwrap();
+            child.update(cx, |v, cx| v.fixture_chat(cx));
+            d.state.data.sessions[(i + 1) % 10].status = tedr_protocol::SessionStatus::Working;
+            d.sync_chat(cx);
+        }
+        assert_eq!(d.right.groups[&d.right_key().unwrap()].items.len(), 10);
+    });
+    main.update(view, |v, cx| {
+        v.fixture_latest();
+        v.fixture_delegate(false, cx);
+        v.fixture_delegate(true, cx);
+        v.remember_chat(cx);
+    });
+    host.update(view, |d, cx| d.sync_chat(cx));
+    main.update(view, |v, _| v.fixture_reveal("final"));
+}
+
+#[test]
+fn headless_unrelated_refresh_skips_reader_notifications() {
+    let mut app = TestAppContext::single();
+    let host = app.new(|cx| {
+        let mut state = State::new(Snapshot::default(), Link::Demo);
+        state.current = Some(session("root", None));
+        state.data.sessions = vec![
+            session("root", None),
+            session("child", Some("root")),
+            session("other", None),
+        ];
+        let mut d = Desk::workspace(state, palette(), cx);
+        d.nav.home = false;
+        d.index_children();
+        d.sync_chat(cx);
+        d.reader.update(cx, |v, cx| v.fixture_chat(cx));
+        d
+    });
+    let notices = std::rc::Rc::new(std::cell::Cell::new(0));
+    host.update(&mut app, |d, cx| {
+        let count = notices.clone();
+        cx.observe(&d.reader, move |_, _, _| count.set(count.get() + 1))
+            .detach();
+        d.state.data.sessions[2].title = "background".into();
+        d.sync_chat(cx);
+    });
+    assert_eq!(notices.get(), 0);
+    host.update(&mut app, |d, cx| {
+        d.state.data.sessions[1].title = "new title".into();
+        d.sync_chat(cx);
+        assert_eq!(d.reader.read(cx).rich.docs.borrow().outstanding(), (0, 0));
+    });
+    assert_eq!(notices.get(), 1);
+}
+
+#[test]
 #[ignore = "in-memory session and tab baseline"]
 fn baseline_readers() {
     let mut app = TestAppContext::single();
@@ -682,8 +844,12 @@ fn baseline_readers() {
     host.update(&mut app,|d,cx|{
         let key=d.right_key().unwrap();
         let start=std::time::Instant::now();
+        let mut switch = std::time::Duration::ZERO;
         for i in 0..100 {
-            d.open_child((i%10).to_string(),cx);
+            let id=(i%10).to_string();
+            let now=std::time::Instant::now();
+            d.open_child(id,cx);
+            switch+=now.elapsed();
             let reader=&d.right.groups[&key].items[i%10].1;
             reader.update(cx,|v,cx|v.fixture_chat(cx));
         }
@@ -694,7 +860,10 @@ fn baseline_readers() {
         assert_eq!(readers,1);
         let start=std::time::Instant::now();
         for _ in 0..100 {d.sync_chat(cx);d.sync_right(cx);}
-        eprintln!("baseline sessions=1000 switches=100 tabs=10 active={readers} switch_us={switch_us} refresh_us={}",start.elapsed().as_micros());
+        let refresh=start.elapsed().as_micros();
+        let start=std::time::Instant::now();
+        for _ in 0..100 {d.open_child("9".into(),cx);}
+        eprintln!("baseline sessions=1000 switches=100 tabs=10 active={readers} combined_us={switch_us} switch_us={} refresh_us={refresh} repeat_us={}",switch.as_micros(),start.elapsed().as_micros());
     });
     let text = format!(
         "{}\n$$x^2+y^2$$\n\n```rust\n{}```\n",
@@ -807,6 +976,8 @@ fn headless_read_only_watch_resumes_once_after_disconnect() {
         let a = d.right.visible.as_ref().unwrap().upgrade().unwrap();
         let mut sub = a.read(cx).active_subscription().unwrap();
         for _ in 0..3 {
+            d.open_child("a".into(), cx);
+            d.state.data.sessions[1].status = tedr_protocol::SessionStatus::Working;
             d.sync_right(cx);
             assert_eq!(a.read(cx).active_subscription(), Some(sub));
             d.state.link = Link::Offline;

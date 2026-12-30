@@ -356,6 +356,41 @@ fn interrupted_notice_is_not_a_search_result() {
 }
 
 #[test]
+fn oversized_snapshots_resolve_duplicates_and_offsets_before_trimming() {
+    let mut t = Transcript::default();
+    let mut b = batch("a");
+    b.entries.extend((1..MAX_ENTRIES).map(|i| Entry {
+        id: i.to_string(),
+        kind: "user".into(),
+        text: "x".into(),
+        ..Default::default()
+    }));
+    b.entries.push(batch("replacement").entries.remove(0));
+    let mut delta = batch("!").entries.remove(0);
+    delta.offset = Some(11);
+    b.entries.push(delta);
+    t.apply(b);
+    assert_eq!(t.messages.len(), MAX_ENTRIES);
+    assert_eq!(t.messages[0].entry.text, "replacement!");
+    assert!(!t.has_more && !t.gap);
+    let mut b = batch("");
+    b.reset = true;
+    b.entries = (0..=MAX_ENTRIES)
+        .map(|i| Entry {
+            id: i.to_string(),
+            kind: "user".into(),
+            text: "a".into(),
+            ..Default::default()
+        })
+        .collect();
+    b.entries[MAX_ENTRIES - 1].image = Some("x".repeat(MAX_BYTES));
+    t.apply(b);
+    assert_eq!(t.messages.len(), 1);
+    assert!(t.has_more);
+    assert_eq!(t.edge_id(1), Some(MAX_ENTRIES.to_string()));
+}
+
+#[test]
 fn full_history_window_keeps_the_requested_edge() {
     let mut t = Transcript::default();
     let mut b = batch("");
@@ -454,7 +489,10 @@ fn stream_cost() {
             delta.entries[0].offset = Some(i);
             data.apply(delta);
         }
-        eprintln!("{turns} turns, 100 deltas: {:?}", start.elapsed());
+        eprintln!(
+            "baseline turns={turns} deltas_us={}",
+            start.elapsed().as_micros()
+        );
         assert_eq!(data.rows.last().unwrap().body.len(), 101);
         let before: Vec<_> = data.rows.iter().map(|r| (r.key, r.revision)).collect();
         data.prepare(true);

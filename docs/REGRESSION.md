@@ -6,13 +6,36 @@
 
 - `quick`：内存窗口、阅读回放和工具补丁；不连接真实桌面。
 - `full`：格式、默认配置检查、automation 全目标 Clippy（警告即失败）、工作区 lib/bin 和模拟 workflow；不运行忽略的 LAN 或原生窗口测试。
-- `bench`：单测试线程，固定样本三轮。比较同机中位数，不把耗时作为正确性断言。SQL 计数在计时后独立采样，包含定位事务；只对测试启用 trace。
+- `bench`：PowerShell 7，单测试线程，预热一次、正式五次，写入 `target/timeline-check/current.json`。单位由字段后缀标明，报告最小值、中位数、最大值。SQL 计数在计时后独立采样，包含定位事务；只对测试启用 trace。
+- `compare`：重新采样并与 `tools/baseline.json` 比较，输出 `comparison.json`。环境或数据集不同不判退化。耗时中位数增加 ≥10% 提醒，>20% 自动补一组完整采样，保留初测及 `retry.json`，不以时间阻断。以报告的 retry 字段判断本轮是否补测。行为断言、缺失指标或资源约束失败则阻断。只有审核后才可手工以 `current.json` 替换仓库基线。改变测量口径须更新 dataset，并先用旧生产代码复测。
 - 排查发送时仅在隔离进程设置 `TEDR_TRACE_SEND=1`，按 stderr 的 `request` 短码及 `ts_ms` 对齐阶段，时间差仅在时钟一致时有效。`desktop.applied` 表示投影更新，不代表 GPU 完成绘制。模拟工作流的 `recent` 只保留最近 16 个响应类别，不包含消息正文。
 
 - `trace`：隔离 Core 重启工作流，四个模拟协议各一次新建、两次继续，检查 12 个请求均按接收、提交、返回、落库、发布顺序出现。仅检查 Core，不代表真实 Agent 耗时或桌面绘制。工具事件回放见 `timeline/model/tests/recording.rs`：一行一个 Protocol Batch，测试中只保存白名单字段，身份按首次出现编号。
 - `upstream`：只读本地 Sheprd Git 对象，默认 `../tedr-study/sheprd`，可传 `-Sheprd`。只比较固定提交的 Glide，允许已审阅的可见性、滚动信号访问和时间源差异；其他模块仍按 `app/vendor/chat-list/UPSTREAM.md` 人工审查。正式构建不依赖参考库。
 
-### 0767f9e 与本轮基建治理后的同机对照
+### S161–S180：数据集 2，同机五轮中位数
+
+优化前为 `cc1c2d4` 生产代码加同口径采样，优化后基线为该提交上的工作区修改（`dirty=true`），没有另建提交。时间单位 μs。新增加的生命周期分段只建立初值，不与旧版混比。
+
+| 工作负载 | 优化前 | 优化后 |
+|---|---:|---:|
+| 10 万输入加载 / 10 次工具状态补丁 | 61061 / 995 | 22021 / 973 |
+| 1000 轮、100 次流式增量 | 496 | 457 |
+| 10 万行 SQLite 分页 / 目录 / 定位 | 247 / 1202 / 179 | 209 / 1053 / 186 |
+| 搜索尾部 / 首部和中部混合 / 无结果 | 61328 / 62868 / 61832 | 20110 / 20009 / 18715 |
+| 大量命中首批 256 条 | 499 | 576 |
+| 10 万行合成写入（含 SQL 数据构造） | 195077 | 184618 |
+| 100 次标签切换（含重建 / 仅切换） | 9266 / 979 | 8503 / 954 |
+| 100 次刷新 / 重复选择 | 141 / 71 | 87 / 20 |
+
+10 万条投影保留 16384 条，两个 Vec 的分配容量 14548992 → 10076160 字节，非 RSS。SQLite 逻辑页占用均为 12402688 字节，不含 WAL。查询先过滤原始 JSON，转义行仍按正文复核；密集命中有额外过滤开销。没有增加索引或迁移。常规打开走分页，超长批次计时不代表首次绘制。含重建的切换未达到 7 ms；单独切换约 0.95 ms，不含后台数据返回及绘制。首次比较中 1 万行定位增加 34.78%，自动补测增加 9.57%，保留两次观察。
+
+- S161–S166：`baseline_projection`、`oversized_snapshots_resolve_duplicates_and_offsets_before_trimming`、`full_history_window_keeps_the_requested_edge`、`stream_cost` 和 `tool_patch_replay`，检查窗口两端、字节预算、身份、乱序与增量。
+- S167–S170：`baseline_history`、`navigation_uses_session_range_without_sorting`、`search_reopened_history_matches_literal_text_only`、`older_search_result_can_be_located`、`busy_writer_does_not_block_readers`，覆盖旧格式重开、查询计划、字面匹配、256 条翻页与读写并发。
+- S171–S176：`baseline_readers`、`baseline_lifecycle`、`headless_unrelated_refresh`、`headless_read_only_watch` 和现有双栏资源回归。选择、暂停和恢复各计 100 次，订阅为单次本地建立，首次与稳定绘制为 TestAppContext 显式 draw；不是实机 GPU 帧时间。
+- S177–S180：`headless_history_tabs_send_reopen` 连续前插 3×4000 条、Ctrl+F 后按模拟命中 ID 定位、退出恢复（≤2px）、十标签切换、后台状态更新、回到最新、模拟委派和完成、重开及最终回答定位。SQLite 搜索与 Core 重启由独立测试验证。`tools/benchmark.tests.ps1` 在 full 中检查提醒、补测、环境和异常阻断。
+
+### 历史记录：0767f9e 与 cc1c2d4 的三轮对照
 
 | 固定负载 | 优化前 μs | 优化后 μs |
 |---|---:|---:|

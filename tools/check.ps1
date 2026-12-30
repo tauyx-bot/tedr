@@ -1,4 +1,4 @@
-param([ValidateSet('quick','full','bench','upstream','trace')][string]$Mode='quick', [string]$Sheprd='../tedr-study/sheprd')
+param([ValidateSet('quick','full','bench','compare','upstream','trace')][string]$Mode='quick', [string]$Sheprd='../tedr-study/sheprd')
 $ErrorActionPreference='Stop'
 function Check-Cargo {
     $timer=[Diagnostics.Stopwatch]::StartNew()
@@ -46,13 +46,23 @@ try {
             Write-Host "Glide matches reviewed adaptations of $pin"
         }
         'quick' { Check-Cargo test @suite --lib --bins '--' headless reading_replay tool_patch_replay --quiet }
-        'bench' {
-            foreach ($i in 1..3) {
-                Write-Host "sample=$i"
-                Check-Cargo test @suite --lib --bins '--' baseline_ stream_cost --ignored --nocapture --test-threads=1
+        {$_ -in 'bench','compare'} {
+            . "$PSScriptRoot/benchmark.ps1"
+            $result=Measure-Suite
+            $result | ConvertTo-Json -Depth 6 | Set-Content target/timeline-check/current.json -Encoding utf8
+            if ($Mode -eq 'compare') {
+                $reference=Get-Content -Raw tools/baseline.json | ConvertFrom-Json -AsHashtable
+                $report=Compare-Suite $reference $result
+                if ($report.retry) {
+                    $retry=Measure-Suite
+                    $retry | ConvertTo-Json -Depth 6 | Set-Content target/timeline-check/retry.json -Encoding utf8
+                    $report.retryResult=Compare-Suite $reference $retry
+                }
+                $report | ConvertTo-Json -Depth 6 | Set-Content target/timeline-check/comparison.json -Encoding utf8
             }
         }
         'full' {
+            & "$PSScriptRoot/benchmark.tests.ps1"
             Check-Cargo fmt --all '--' --check
             Check-Cargo check @base --workspace
             Check-Cargo clippy @suite --all-targets '--' -D warnings
